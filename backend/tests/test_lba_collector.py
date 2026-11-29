@@ -4,6 +4,7 @@ MCP 取数层 mock 掉（``patrol._fetch_stream``），只测合并与读数逻�
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
 
 import pytest
@@ -280,3 +281,46 @@ def test_profile_store_timeline_not_blank(db, monkeypatch):
     assert profile["requests"] >= 3
     assert len(profile["timeline"]) == 3
     assert profile["timeline"][0]["url"].startswith("/api/p")
+
+
+def test_store_device_merge_across_classification_versions(db, monkeypatch):
+    """判定树换版：旧桶 class=feishu、新桶 class=feishu_mobile，同一 UA
+    读路径必须归并成一个设备（同一指纹），且跨桶设备 IP 明细 union。"""
+    bucket_old = NOW.replace(minute=0) - timedelta(hours=2)
+    bucket_new = NOW.replace(minute=0)
+    la_old = (bucket_old + timedelta(minutes=30)).isoformat(sep=" ")
+    la_new = (bucket_new + timedelta(minutes=10)).isoformat(sep=" ")
+    ua = ("Mozilla/5.0 (Linux; Android 16; PLA110) AppleWebKit/537.36 "
+          "Chrome/144.0.7559.59 Mobile Safari/537.36 Lark/8.7.8")
+    legacy_key = lba.device_key_of("zhang", "feishu", "chrome", "144")
+    new_key = lba.device_key_of("zhang", "feishu_mobile", "chrome", "144")
+    assert legacy_key != new_key
+
+    r_old = LbaUserHourly(username="zhang", bucket=bucket_old, requests=1,
+                          fails=0, last_active=bucket_old + timedelta(minutes=30))
+    r_old.devices = json.dumps({
+        legacy_key: {"ua_class": "feishu", "browser": "chrome", "browser_ver": "144",
+                     "ua_raw": ua, "last_active": la_old,
+                     "ips": {"183.211.64.86": {"first_seen": la_old, "last_seen": la_old,
+                                               "internal": False, "country": "中国",
+                                               "city": "苏州市", "isp": "移动"}}}})
+    r_new = LbaUserHourly(username="zhang", bucket=bucket_new, requests=1,
+                          fails=0, last_active=bucket_new + timedelta(minutes=10))
+    r_new.devices = json.dumps({
+        new_key: {"ua_class": "feishu_mobile", "browser": "chrome", "browser_ver": "144",
+                  "ua_raw": ua, "last_active": la_new,
+                  "ips": {"183.211.64.86": {"first_seen": la_new, "last_seen": la_new,
+                                            "internal": False, "country": "中国",
+                                            "city": "苏州市", "isp": "移动"}}}})
+    db.add_all([r_old, r_new])
+    db.flush()
+
+    monkeypatch.setattr(lba, "utcnow", lambda: NOW)
+    users, _ = lba._users_from_store(db, NOW, timedelta(days=7))
+    user = users[0]
+    assert user["device_count"] == 1
+    dev = next(iter(user["devices"].values()))
+    assert dev["ua_class"] == "feishu_mobile"
+    assert dev["last_active"] == la_new
+    ip_meta = dev["ips"]["183.211.64.86"]
+    assert ip_meta["first_seen"] == la_old and ip_meta["last_seen"] == la_new

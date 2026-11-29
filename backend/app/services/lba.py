@@ -107,26 +107,31 @@ def parse_ua(ua_raw: str | None) -> dict[str, str]:
     return {"browser": browser, "browser_ver": ver, "os": os_name}
 
 
+def classify_ua_raw(ua_raw: str) -> str:
+    """纯 UA 字符串判定（2026-11-29 判定树）。
+
+    ua_class_of 与 store 读路径的设备归一化共用：判定树升级前后同一 UA
+    会以不同 ua_class 入库，读路径必须能从 ua_raw 重算统一口径。
+    """
+    lowered = ua_raw.lower()
+    is_feishu = any(w in lowered for w in _FEISHU_UA_WORDS)
+    is_mobile = any(w in lowered for w in _MOBILE_UA_WORDS)
+    if is_feishu:
+        return "feishu_mobile" if is_mobile else "feishu_pc"
+    return "mobile" if is_mobile else "pc"
+
+
 def ua_class_of(record: dict[str, Any]) -> str:
     """客户端判定（2026-11-29 判定树，ua_raw 优先）。
 
     为什么不信配置值：真机管道把 ua_is_pc=true 统一标 pc，而飞书 PC 客户端
     的 ua_is_pc 也是 true——配置值会把飞书埋没。仅 ua_raw 缺失时回退旧词表。
 
-    判定顺序：
-    1. UA 含 lark/feishu（不分大小写）→ 飞书客户端；
-    2.   飞书内含 Mobile/iPhone/Android/OpenHarmony 等 → feishu_mobile；
-    3.   否则（Windows NT/Macintosh 及其它桌面形态）→ feishu_pc；
-    4. 无飞书：含移动词（android/ipad/iphone/mobile 等）→ mobile，否则 pc。
+    判定顺序见 :func:`classify_ua_raw`。
     """
     ua_raw = str(record.get("ua_raw") or "").strip()
     if ua_raw:
-        lowered = ua_raw.lower()
-        is_feishu = any(w in lowered for w in _FEISHU_UA_WORDS)
-        is_mobile = any(w in lowered for w in _MOBILE_UA_WORDS)
-        if is_feishu:
-            return "feishu_mobile" if is_mobile else "feishu_pc"
-        return "mobile" if is_mobile else "pc"
+        return classify_ua_raw(ua_raw)
     value = str(record.get("ua_class") or "").strip().lower()
     if value in UA_CLASSES and value != "unknown":
         return value
@@ -137,6 +142,27 @@ def device_key_of(username: str, ua_class: str, browser: str, browser_ver: str) 
     """设备指纹：sha1(username + ua_class + browser + 主版本)，口径同 spec §3.4。"""
     raw = f"{username}|{ua_class}|{browser}|{browser_ver}"
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+def canonical_device(username: str, dkey: str, meta_d: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """store 设备条目读时归一化（2026-11-29 同一设备分裂两张卡修复）。
+
+    背景：设备指纹含 ua_class，worker 容器滚动更新后判定树换版，同一 UA
+    在旧小时桶以 ``feishu``、新桶以 ``feishu_mobile`` 入库 → 指纹不同 →
+    用户详情出现两张同 UA 设备卡。设备 JSON 里存有 ua_raw，读路径按判定树
+    重算 class 并重算指纹，历史数据自愈，无需清表。
+    """
+    ua_raw = str(meta_d.get("ua_raw") or "").strip()
+    old_cls = str(meta_d.get("ua_class") or "").strip().lower()
+    if ua_raw:
+        cls = classify_ua_raw(ua_raw)
+    else:                                # 无 ua_raw 的更老数据：保持原值兜底
+        cls = old_cls if old_cls in UA_CLASSES and old_cls != "unknown" else "unknown"
+    if cls == old_cls:
+        return dkey, meta_d
+    new_key = device_key_of(username, cls, str(meta_d.get("browser") or ""),
+                            str(meta_d.get("browser_ver") or ""))
+    return new_key, {**meta_d, "ua_class": cls}
 
 
 # ---------------------------------------------------------------- 取数
@@ -421,14 +447,29 @@ def _users_from_store(db: Session, now: datetime, window: timedelta,
                 if client not in entry["clients"]:
                     entry["clients"].append(client)
         for dkey, meta_d in devices.items():
-            # last_active 统一按字符串比较（store JSON 里是字符串；缺失当最小）
-            new_la = str(meta_d.get("last_active") or "")
-            old_la = str(user["devices"].get(dkey, {}).get("last_active") or "")
-            if dkey not in user["devices"] or new_la > old_la:
+            # 判定树换版修复：按 ua_raw 重算 class + 指纹，旧桶/新桶同一设备
+            # 归并到同一指纹；跨小时桶合并 ips union、last_active 取最新
+            # （旧逻辑按 last_active 整条覆盖，会丢掉其它小时桶的 IP 明细）
+            ckey, cmeta = canonical_device(row.username, dkey, meta_d)
+            old = user["devices"].get(ckey)
+            if old is None:
                 # 老版本 store 行的设备 JSON 没有 ips/managed——补默认值，
                 # 设备卡片 payload 才能安全渲染（KeyError 'ips' 修复）
-                user["devices"][dkey] = {
-                    "device_key": dkey, "managed": "unknown", "ips": {}, **meta_d}
+                user["devices"][ckey] = {
+                    "device_key": ckey, "managed": "unknown", "ips": {}, **cmeta}
+                continue
+            if str(cmeta.get("last_active") or "") > str(old.get("last_active") or ""):
+                old["last_active"] = cmeta.get("last_active")
+            for ip, dip in (cmeta.get("ips") or {}).items():
+                o = old.setdefault("ips", {}).setdefault(ip, dict(dip))
+                if o is dip:
+                    continue
+                o["first_seen"] = min(str(o.get("first_seen") or ""),
+                                      str(dip.get("first_seen") or ""))
+                o["last_seen"] = max(str(o.get("last_seen") or ""),
+                                     str(dip.get("last_seen") or ""))
+                if not o.get("country") and dip.get("country"):
+                    o["country"] = dip["country"]
 
     result: list[dict[str, Any]] = []
     for user in users.values():

@@ -286,3 +286,17 @@ def test_fmt_converts_utc_to_beijing():
     assert lba._fmt("2026-11-29 03:30:00") == "2026-11-29 11:30:00"   # store 字符串同样转换
     assert lba._fmt("") == "" and lba._fmt(None) == ""
     assert lba._ts_ms(datetime(1970, 1, 1, 0, 0, 0)) == 0              # epoch 口径不变
+
+
+def test_canonical_device_reclassifies_legacy_feishu():
+    """判定树换版自愈：store 设备条目按 ua_raw 重算 class 与指纹。"""
+    ua = "Mozilla/5.0 (Linux; Android 16; PLA110) Chrome/144 Mobile Safari/537.36 Lark/8.7.8"
+    legacy_key = lba.device_key_of("zhang", "feishu", "chrome", "144")
+    key, meta = lba.canonical_device("zhang", legacy_key, {
+        "ua_class": "feishu", "browser": "chrome", "browser_ver": "144", "ua_raw": ua})
+    assert meta["ua_class"] == "feishu_mobile"
+    assert key == lba.device_key_of("zhang", "feishu_mobile", "chrome", "144")
+    # class 已是新版口径 / 无 ua_raw 的更老数据 → 原样返回不重算
+    k2, m2 = lba.canonical_device("zhang", legacy_key, {
+        "ua_class": "feishu", "browser": "chrome", "browser_ver": "144"})
+    assert k2 == legacy_key and m2["ua_class"] == "feishu"
