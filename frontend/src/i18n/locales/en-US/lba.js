@@ -18,6 +18,7 @@ export default {
     col: { user: 'User ID', name: 'Name', device: 'Devices', ipChange: 'IP changes', risk: 'Risk', pending: 'Pending events', lastActive: 'Last active', action: 'Actions' },
     devices: '{n} device(s)',
     ipChange: '{n} IP(s) / {m} countr(ies)',
+    internalOnly: 'Internal-only (no risk signal)',
     filterRisk: 'Risk level',
     viewDetail: 'View detail',
     empty: 'No anomalous users under current filter',

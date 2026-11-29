@@ -18,6 +18,7 @@ export default {
     col: { user: '用户ID', name: '用户名', device: '设备', ipChange: 'IP 变化', risk: '风险', pending: '待处置事件', lastActive: '最近活跃', action: '操作' },
     devices: '{n} 台设备',
     ipChange: '{n} 个IP / {m} 个国家',
+    internalOnly: '仅内网访问（不计风险信号）',
     filterRisk: '风险等级',
     viewDetail: '查看详情',
     empty: '当前筛选条件下没有异常用户',

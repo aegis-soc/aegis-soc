@@ -62,7 +62,10 @@
           </template>
         </el-table-column>
         <el-table-column :label="t('lba.anomaly.col.ipChange')" min-width="180">
-          <template #default="{ row }">{{ t('lba.anomaly.ipChange', { n: row.ip_count_7d, m: row.country_count_7d }) }}</template>
+          <template #default="{ row }">
+            <span v-if="!row.ip_count_7d" class="internal-only">{{ t('lba.anomaly.internalOnly') }}</span>
+            <span v-else>{{ t('lba.anomaly.ipChange', { n: row.ip_count_7d, m: row.country_count_7d }) }}</span>
+          </template>
         </el-table-column>
         <el-table-column :label="t('lba.anomaly.col.risk')" width="100">
           <template #default="{ row }"><el-tag :type="riskTag(row.risk)">{{ riskLabel(row.risk) }}</el-tag></template>
@@ -152,4 +155,5 @@ function openDetail(row) {
 .kpi-label { color: #909399; font-size: 13px; margin-top: 4px; }
 .card-head { display: flex; justify-content: space-between; align-items: center; }
 :deep(.clickable) { cursor: pointer; }
+.internal-only { color: var(--el-text-color-secondary); }
 </style>
