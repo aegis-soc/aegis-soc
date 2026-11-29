@@ -231,3 +231,52 @@ def test_run_collect_backfills_when_truncated(db, monkeypatch):
     assert state.watermark == newest             # 水位仍是最新
     buckets = {r.bucket for r in db.query(LbaUserHourly).all()}
     assert lba_collector._bucket_of(older) in buckets   # 老数据已入库
+
+
+def test_fit_json_guards_text_column():
+    """真机回归：重度用户 JSON 超 64KB 被截断成非法串 → 时间线空白。"""
+    import json as _json
+
+    from app.services.lba_collector import JSON_SAFE_BYTES, _fit_json
+
+    # 200 条长事件（url/domain 各 255 字符）→ 必超 TEXT 限
+    big = [{"k": f"k{i}", "ts": i, "url": "x" * 255, "domain": "域" * 100,
+            "method": "GET", "status_code": 200, "src_ip": "8.8.8.8", "app_id": ""}
+           for i in range(200)]
+    text = _fit_json(big)
+    assert len(text.encode("utf-8")) <= JSON_SAFE_BYTES
+    parsed = _json.loads(text)                  # 必须仍是合法 JSON
+    assert 0 < len(parsed) < 200                # 丢最旧保最新，非空
+    assert parsed[0]["ts"] == big[0]["ts"]      # 裁剪保头部（调用方已按最新在前排序）
+
+    small = _fit_json([{"k": "a", "ts": 1}])
+    assert _json.loads(small) == [{"k": "a", "ts": 1}]    # 未超限原样保留
+
+    big_dict = {f"10.0.0.{i}": {"first": "2026-11-29 10:00:00", "last": "2026-11-29 11:00:00",
+                                "internal": True, "country": "", "city": "", "isp": "",
+                                "clients": ["pc"]} for i in range(500)}
+    text = _fit_json(big_dict)
+    assert len(text.encode("utf-8")) <= JSON_SAFE_BYTES and _json.loads(text)
+
+
+def test_profile_store_timeline_not_blank(db, monkeypatch):
+    """profile 走 store 路径时时间线必须非空（24h 空白回归）。"""
+    from app.database import utcnow as real_utcnow
+
+    from app.services import lba_collector as col
+
+    now = NOW
+    recs = [_norm_rec("zhang", now - timedelta(minutes=i), url=f"/api/p{i}")
+            for i in range(3)]
+    col.merge_records(db, recs)
+    db.flush()
+
+    # NOW 固定，页面用真实 utcnow()——放宽新鲜度窗口让 store 路径生效
+    monkeypatch.setattr(lba, "STORE_FRESH_AFTER", timedelta(days=3650))
+    db.add(LbaCollectState(source_code="ztna", watermark=NOW, last_run_at=NOW,
+                           last_status="ok"))           # merge_records 不写状态行，需手工给
+    db.flush()
+    profile = lba.user_profile(db, "zhang", range_key="24h")
+    assert profile["requests"] >= 3
+    assert len(profile["timeline"]) == 3
+    assert profile["timeline"][0]["url"].startswith("/api/p")

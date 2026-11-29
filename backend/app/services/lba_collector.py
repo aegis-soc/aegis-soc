@@ -56,6 +56,36 @@ def _load_json(text: str | None, default: Any) -> Any:
         return default
 
 
+JSON_SAFE_BYTES = 60000   # events/keys/ips/devices/domains 均为 TEXT 列（上限 64KB），留余量
+
+
+def _fit_json(payload: Any) -> str:
+    """序列化并保证不超过 TEXT 列容量。
+
+    真机事故（2026-11-29）：重度用户单小时 200 条事件（url/domain 各最长 255
+    字符，多设备×50IP）JSON 超 64KB 被 MySQL 静默截断 → 非法 JSON →
+    _load_json 解析失败返回空 → requests 计数正常但**时间线一片空白**。
+    超限时按半数逐级丢内容（list 丢尾部=最旧，dict 丢排序靠后的），
+    宁可丢明细也不能让列变成非法 JSON（去重键丢了还会导致重复计数）。
+    """
+    def dump(obj: Any) -> str:
+        return json.dumps(obj, ensure_ascii=False, default=str)
+
+    text = dump(payload)
+    if len(text.encode("utf-8")) <= JSON_SAFE_BYTES:
+        return text
+    trimmed = payload
+    while len(text.encode("utf-8")) > JSON_SAFE_BYTES:
+        if isinstance(trimmed, list):
+            trimmed = trimmed[:max(1, len(trimmed) // 2)]
+        elif isinstance(trimmed, dict):
+            trimmed = dict(list(trimmed.items())[:max(1, len(trimmed) // 2)])
+        else:
+            break
+        text = dump(trimmed)
+    return text
+
+
 def _bucket_of(seen_at: datetime) -> datetime:
     return seen_at.replace(minute=0, second=0, microsecond=0)
 
@@ -162,15 +192,13 @@ def _merge_group(db: Session, username: str, bucket: datetime,
 
     row.requests += requests_delta
     row.fails += fails_delta
-    row.events = json.dumps(
-        sorted(events, key=lambda e: e["ts"], reverse=True)[:EVENTS_CAP],
-        ensure_ascii=False, default=str)
-    row.event_keys = json.dumps(keys[-KEYS_CAP:], ensure_ascii=False)
+    row.events = _fit_json(sorted(events, key=lambda e: e["ts"], reverse=True)[:EVENTS_CAP])
+    row.event_keys = _fit_json(keys[-KEYS_CAP:])
     # 明细列有封顶：TEXT 上限 64KB，重度用户（NAT 出口等）一小时也可能出几百 IP，
     # 超限写入会让整轮采集失败——按最近活跃保留 N 条，聚合层 union 不受影响
-    row.ips = json.dumps(_cap_by(ips, IPS_CAP), ensure_ascii=False, default=str)
-    row.devices = json.dumps(_cap_by(devices, DEVICES_CAP), ensure_ascii=False, default=str)
-    row.domains = json.dumps(_cap_by(domains, DOMAINS_CAP), ensure_ascii=False)
+    row.ips = _fit_json(_cap_by(ips, IPS_CAP))
+    row.devices = _fit_json(_cap_by(devices, DEVICES_CAP))
+    row.domains = _fit_json(_cap_by(domains, DOMAINS_CAP))
     row.last_active = max(row.last_active, last_active)
     if not row.display_name:
         for rec in group:
