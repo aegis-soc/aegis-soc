@@ -6,6 +6,7 @@ export default {
   },
   windowDesc: 'Window {start} ~ {end} · fetched {n} records · data span {first} ~ {last} · source {src}',
   source: { store: 'pre-aggregated store', live: 'live query' },
+  clientRow: 'Client mix (devices in window)',
   kpi: {
     activeUsers: 'Active users today',
     devices: 'Devices identified',
@@ -47,7 +48,8 @@ export default {
     blockConfirm: 'Submit this IP for blocking? (demo only, nothing is sent)',
     blockDone: 'Block request submitted (demo)',
     managedValue: { managed: 'Managed (inferred)', unknown: 'Unknown' },
-    deviceClassValue: { pc: 'PC', mobile: 'Mobile', feishu: 'Feishu client', unknown: 'Unknown' },
+    deviceClassValue: { pc: 'PC', mobile: 'Mobile', feishu: 'Feishu client',
+                      feishu_mobile: 'Feishu Mobile', feishu_pc: 'Feishu PC', tablet: 'Tablet', unknown: 'Unknown' },
     browserValue: { chrome: 'Chrome', edge: 'Edge', firefox: 'Firefox', safari: 'Safari', feishu: 'Feishu', wecom: 'WeCom', other: 'Other' },
   },
 }

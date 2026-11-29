@@ -35,11 +35,16 @@ def test_parse_ua_matches_pipeline_vocab():
     assert lba.parse_ua("")["browser"] == "other"
 
 
-def test_ua_class_of_derives_from_raw_when_missing():
-    assert lba.ua_class_of({"ua_class": "pc", "ua_raw": "x"}) == "pc"
-    assert lba.ua_class_of({"ua_raw": "iPhone Safari"}) == "mobile"
-    assert lba.ua_class_of({"ua_raw": "LvmiFeishu/7.0"}) == "feishu"
+def test_ua_class_of_follows_decision_tree():
+    """客户端判定树（2026-11-29）：ua_raw 优先——真机 ua_is_pc=true 会把飞书误标 pc。"""
+    assert lba.ua_class_of({"ua_class": "pc", "ua_raw": "Lark/7.0 Windows NT"}) == "feishu_pc"
+    assert lba.ua_class_of({"ua_raw": "Lark Android; Mobile"}) == "feishu_mobile"
+    assert lba.ua_class_of({"ua_raw": "LvmiFeishu/7.0 iPhone"}) == "feishu_mobile"
+    assert lba.ua_class_of({"ua_raw": "LvmiFeishu/7.0 Macintosh"}) == "feishu_pc"
+    assert lba.ua_class_of({"ua_raw": "Mozilla/5.0 (iPhone; Safari)"}) == "mobile"
+    assert lba.ua_class_of({"ua_raw": "Mozilla/5.0 (iPad; Safari)"}) == "mobile"
     assert lba.ua_class_of({"ua_raw": "Mozilla/5.0 Firefox"}) == "pc"
+    assert lba.ua_class_of({"ua_class": "feishu"}) == "feishu"     # 旧词表读取兼容
     assert lba.ua_class_of({}) == "unknown"
 
 
@@ -181,6 +186,7 @@ def test_overview_contract(client, auth_headers, lba_users):
     assert data["range"] == "24h"                 # 默认 24h 窗口
     assert data["active_users"] == 2
     assert data["devices_total"] == 2
+    assert data["client_breakdown"] == {"pc": 1, "feishu": 1}   # 客户端分布（fixture 设备类型）
     assert data["pending_anomaly_users"] == 1
     assert data["high_risk_users"] == 1
     assert data["requests_total"] == 15           # 10 + 5
@@ -249,7 +255,7 @@ def test_coop_client_feishu_multi_ip_not_high_risk(monkeypatch):
     """协同客户端豁免：飞书客户端多 IP（办公网 NAT 出口）不再判高风险（2026-11-29 反馈）。"""
     now = datetime(2026, 11, 26, 12, 0, 0)
     recs = [_rec("zhang", ip=f"58.1.2.{n}", ts=now - timedelta(hours=n + 1),
-                 ua_class="feishu") for n in range(5)]
+                 ua="Mozilla/5.0 Lark/7.0 (Windows NT 10.0)") for n in range(5)]
     monkeypatch.setattr(lba, "_fetch_window", lambda *a, **k: recs)
     monkeypatch.setattr(lba.geoip, "lookup", lambda ip: None)
     users, _ = lba._aggregate(None, None, now)

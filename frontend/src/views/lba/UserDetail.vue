@@ -42,7 +42,7 @@
       <el-empty v-if="!detail.devices || !detail.devices.length" />
       <div v-for="dev in detail.devices" :key="dev.device_key" class="device-card">
         <div class="device-head">
-          <el-tag :type="dev.ua_class === 'feishu' ? 'success' : 'info'">{{ pick('lba.detail.deviceClassValue', dev.ua_class) }}</el-tag>
+          <el-tag :type="dev.ua_class.startsWith('feishu') ? 'success' : 'info'">{{ pick('lba.detail.deviceClassValue', dev.ua_class) }}</el-tag>
           <span class="device-browser">{{ pick('lba.detail.browserValue', dev.browser) }} {{ dev.browser_ver }}</span>
           <el-tag size="small" :type="dev.managed === 'managed' ? 'success' : 'info'">{{ pick('lba.detail.managedValue', dev.managed) }}</el-tag>
           <span class="dim" style="margin-left: auto">{{ t('lba.detail.lastActive') }}: {{ dev.last_active }}</span>

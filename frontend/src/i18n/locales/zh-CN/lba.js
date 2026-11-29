@@ -6,6 +6,7 @@ export default {
   },
   windowDesc: '统计窗口 {start} ~ {end} · 取回 {n} 条 · 数据跨度 {first} ~ {last} · 来源 {src}',
   source: { store: '本地预聚合', live: '实时查询' },
+  clientRow: '客户端分布（窗口内设备数）',
   kpi: {
     activeUsers: '今日活跃用户',
     devices: '识别设备数量',
@@ -47,7 +48,8 @@ export default {
     blockConfirm: '确认将该 IP 提交封禁流程？（演示环境仅提示，不真正下发）',
     blockDone: '已提交封禁申请（演示）',
     managedValue: { managed: '受管（推断）', unknown: '未识别' },
-    deviceClassValue: { pc: 'PC', mobile: '移动端', feishu: '飞书客户端', unknown: '未知终端' },
+    deviceClassValue: { pc: 'PC端', mobile: '移动端', feishu: '飞书客户端',
+                      feishu_mobile: '飞书·移动端', feishu_pc: '飞书·PC端', tablet: '平板', unknown: '未知终端' },
     browserValue: { chrome: 'Chrome', edge: 'Edge', firefox: 'Firefox', safari: 'Safari', feishu: '飞书', wecom: '企业微信', other: '其他' },
   },
 }

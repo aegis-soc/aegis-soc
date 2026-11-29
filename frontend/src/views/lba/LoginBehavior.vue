@@ -28,6 +28,14 @@
         src: windowDesc.source === 'store' ? t('lba.source.store') : t('lba.source.live') }) }}
     </div>
 
+    <div v-if="range && clientBreakdown.length" class="client-row">
+      <span class="client-label">{{ t('lba.clientRow') }}</span>
+      <el-tag v-for="c in clientBreakdown" :key="c.type" size="small" effect="plain"
+              :type="c.type.startsWith('feishu') ? 'success' : 'info'" class="client-tag">
+        {{ c.label }} {{ c.count }}
+      </el-tag>
+    </div>
+
     <el-empty v-if="!range" :description="t('lba.range.pickHint')" />
 
     <el-card v-else shadow="never" style="margin-top: 16px">
@@ -88,6 +96,15 @@ const range = ref('')   // 空 = 未选择：进入页面不自动打 Graylog，
 
 const windowDesc = computed(() => overview.value.window_desc || {})
 
+// 客户端分布（判定树：飞书移动/飞书PC/移动/PC…），窗口内设备数
+const clientBreakdown = computed(() => {
+  const cb = overview.value.client_breakdown || {}
+  const order = ['feishu_mobile', 'feishu_pc', 'mobile', 'pc', 'feishu', 'tablet', 'unknown']
+  return order.filter((k) => cb[k]).map((k) => ({
+    type: k, count: cb[k], label: pick('lba.detail.deviceClassValue', k),
+  }))
+})
+
 const pick = (ns, v) => (v ? (te(`${ns}.${v}`) ? t(`${ns}.${v}`) : v) : '-')
 const riskLabel = (v) => pick('enums.risk', v)
 const riskTag = (v) => ({ high: 'danger', medium: 'warning', low: 'success' }[v] || 'info')
@@ -125,6 +142,9 @@ function openDetail(row) {
 .range-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
 .range-label { color: var(--el-text-color-secondary); font-size: 14px; }
 .kpi-card { text-align: center; }
+.client-row { margin: 6px 0 14px; }
+.client-label { color: var(--el-text-color-secondary); font-size: 12px; margin-right: 8px; }
+.client-tag { margin-right: 6px; }
 .window-desc { color: #909399; font-size: 12px; margin: 8px 4px 0; }
 .kpi-num { font-size: 28px; font-weight: 600; line-height: 1.3; }
 .kpi-num.warn { color: #e6a23c; }

@@ -37,10 +37,14 @@ from app.services.patrol_settings import PatrolConfig, load as load_config
 logger = logging.getLogger("aegis")
 
 RISK_LEVELS = ("low", "medium", "high")
-UA_CLASSES = {"pc", "mobile", "tablet", "feishu", "other", "unknown"}
-# 协同客户端：出口固定走办公网/NAT，一个用户多 IP 属正常现象，
-# 跨 IP / 跨国不作为风险依据（2026-11-29 用户反馈：飞书客户端多 IP 误判高风险）
-COOP_CLIENTS = {"feishu"}
+# 客户端判定树（2026-11-29 用户定义）：feishu_mobile / feishu_pc / mobile / pc 四类；
+# feishu / tablet 为历史存储值仅作读取兼容，新判定不再产出
+UA_CLASSES = {"feishu_mobile", "feishu_pc", "mobile", "pc", "feishu", "tablet", "other", "unknown"}
+COOP_CLIENTS = {"feishu", "feishu_mobile", "feishu_pc"}   # 飞书全系 = 协同客户端
+_FEISHU_UA_WORDS = ("lark", "feishu")                     # 不区分大小写
+_MOBILE_UA_WORDS = ("mobile", "iphone", "ipad", "android", "openharmony")
+# 客户端分布展示顺序（overview.client_breakdown 按此排序，零值不返回）
+CLIENT_ORDER = ("feishu_mobile", "feishu_pc", "mobile", "pc", "feishu", "tablet", "unknown")
 
 # 窗口与限额：页面按需选 1 小时 / 24 小时 / 7 天，点击后才取数分析；
 # 单次聚合最多拉 5000 条，配合缓存控制 MCP 压力
@@ -104,19 +108,29 @@ def parse_ua(ua_raw: str | None) -> dict[str, str]:
 
 
 def ua_class_of(record: dict[str, Any]) -> str:
-    """ua_class 优先取配置值（映射/归一流），缺失时从 ua_raw 弱派生。"""
+    """客户端判定（2026-11-29 判定树，ua_raw 优先）。
+
+    为什么不信配置值：真机管道把 ua_is_pc=true 统一标 pc，而飞书 PC 客户端
+    的 ua_is_pc 也是 true——配置值会把飞书埋没。仅 ua_raw 缺失时回退旧词表。
+
+    判定顺序：
+    1. UA 含 lark/feishu（不分大小写）→ 飞书客户端；
+    2.   飞书内含 Mobile/iPhone/Android/OpenHarmony 等 → feishu_mobile；
+    3.   否则（Windows NT/Macintosh 及其它桌面形态）→ feishu_pc；
+    4. 无飞书：含移动词（android/ipad/iphone/mobile 等）→ mobile，否则 pc。
+    """
+    ua_raw = str(record.get("ua_raw") or "").strip()
+    if ua_raw:
+        lowered = ua_raw.lower()
+        is_feishu = any(w in lowered for w in _FEISHU_UA_WORDS)
+        is_mobile = any(w in lowered for w in _MOBILE_UA_WORDS)
+        if is_feishu:
+            return "feishu_mobile" if is_mobile else "feishu_pc"
+        return "mobile" if is_mobile else "pc"
     value = str(record.get("ua_class") or "").strip().lower()
     if value in UA_CLASSES and value != "unknown":
         return value
-    ua_raw = str(record.get("ua_raw") or "")
-    if not ua_raw:
-        return "unknown"
-    lowered = ua_raw.lower()
-    if "feishu" in lowered or "lark" in lowered:
-        return "feishu"
-    if any(word in lowered for word in _MOBILE_UA_WORDS):
-        return "mobile"
-    return "pc"
+    return "unknown"
 
 
 def device_key_of(username: str, ua_class: str, browser: str, browser_ver: str) -> str:
@@ -512,10 +526,16 @@ def login_overview(db: Session | None = None, range_key: str = "") -> dict[str, 
         users, meta = _collect_users(db, cfg, now, window=window)
         device_keys = {d["device_key"] for u in users for d in u["devices"].values()}
         pending = [u for u in users if u["risk"] in ("medium", "high")]
+        # 客户端分布：窗口内设备数按判定树类型统计（飞书移动/飞书PC/移动/PC…）
+        breakdown: dict[str, int] = {}
+        for u in users:
+            for d in u["devices"].values():
+                breakdown[d["ua_class"]] = breakdown.get(d["ua_class"], 0) + 1
         return {
             "range": range_key,
             "active_users": len({u["username"] for u in users}),
             "devices_total": len(device_keys),
+            "client_breakdown": {k: breakdown[k] for k in CLIENT_ORDER if breakdown.get(k)},
             "pending_anomaly_users": len(pending),
             "high_risk_users": len([u for u in users if u["risk"] == "high"]),
             "requests_total": sum(u["requests_window"] for u in users),
