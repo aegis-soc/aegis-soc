@@ -35,6 +35,10 @@ RUN set -eu; \
 COPY app ./app
 COPY plugins ./plugins
 COPY workers ./workers
+# data/ 在 git 里只有 .gitkeep；若构建机已跑 scripts/fetch_geoip.py，则把
+# ip2region_v4.xdb 一并带上（compose 已用 ./backend/data 挂载覆盖，此处兜底）。
+# 缺失时 geoip 按可降级设计返回空归属地，不阻断启动。
+COPY data ./data
 
 # 构建时间落在镜像里，页面「运行状态」据此显示
 RUN date -u +%Y-%m-%dT%H:%M:%SZ > /app/.build_time && cat /app/.build_time

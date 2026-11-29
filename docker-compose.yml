@@ -19,6 +19,11 @@ x-backend-common: &backend-common
       GIT_TAG: ${AEGIS_GIT_TAG:-}
   env_file:
     - .env
+  volumes:
+    # IP 归属地离线库（宿主机 scripts/fetch_geoip.py 下载到 backend/data/）。
+    # 必须挂载：镜像构建不含数据文件（仅 .gitkeep），不挂载则容器内查不到库，
+    # 归属地静默留空（geoip 可降级设计）。geoip 按文件 mtime 热加载，换库免重启。
+    - ./backend/data:/app/data:ro
   restart: unless-stopped
   depends_on:
     mysql:
@@ -73,6 +78,7 @@ services:
       - "8000"
     volumes:
       - api-logs:/app/logs
+      - ./backend/data:/app/data:ro   # 服务级 volumes 会整体覆盖锚点，这里必须重复声明
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/healthz', timeout=3)"]
       interval: 10s
