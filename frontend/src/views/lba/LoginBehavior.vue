@@ -24,7 +24,8 @@
     <div v-if="range && windowDesc.fetched !== undefined" class="window-desc">
       {{ t('lba.windowDesc', {
         start: windowDesc.window_start || '-', end: windowDesc.window_end || '-',
-        n: windowDesc.fetched, first: windowDesc.data_first_seen || '-', last: windowDesc.data_last_seen || '-' }) }}
+        n: windowDesc.fetched, first: windowDesc.data_first_seen || '-', last: windowDesc.data_last_seen || '-',
+        src: windowDesc.source === 'store' ? t('lba.source.store') : t('lba.source.live') }) }}
     </div>
 
     <el-empty v-if="!range" :description="t('lba.range.pickHint')" />
