@@ -271,3 +271,12 @@ def test_domain_fallback_from_absolute_url():
     # 纯路径派生不出，保持空（此时仍需在数据源补 dst_domain 字段）
     rec2 = _rec("zhang", url="/portal/index", domain="")
     assert lba._norm_records([rec2], now)[0]["domain"] == ""
+
+
+def test_fmt_converts_utc_to_beijing():
+    """展示层时区回归：内部 UTC naive（含 store JSON 时间串）显示为北京时间 +8。"""
+    utc_dt = datetime(2026, 11, 29, 3, 30, 0)          # UTC 03:30 = 北京 11:30
+    assert lba._fmt(utc_dt) == "2026-11-29 11:30:00"
+    assert lba._fmt("2026-11-29 03:30:00") == "2026-11-29 11:30:00"   # store 字符串同样转换
+    assert lba._fmt("") == "" and lba._fmt(None) == ""
+    assert lba._ts_ms(datetime(1970, 1, 1, 0, 0, 0)) == 0              # epoch 口径不变

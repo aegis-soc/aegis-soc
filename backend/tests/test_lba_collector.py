@@ -178,14 +178,15 @@ def test_device_payload_tolerates_legacy_store_rows():
               "browser_ver": "131", "ua_raw": "u", "last_active": "2026-11-28 18:00:00"}
     out = lba._device_payload(legacy)
     assert out["ips"] == [] and out["managed"] == "unknown"
-    assert out["last_active"] == "2026-11-28 18:00:00"
+    # store JSON 时间串是 UTC，payload 展示层转北京时间（+8）
+    assert out["last_active"] == "2026-11-29 02:00:00"
 
     # collector 新格式（first_seen/last_seen）与旧 ips 明细（first/last）都兼容
     new = {**legacy, "ips": {"8.8.8.8": {"first_seen": "2026-11-28 17:00:00",
                                          "last_seen": "2026-11-28 18:00:00",
                                          "internal": False, "country": "美国"}}}
     out = lba._device_payload(new)
-    assert out["ips"][0]["ip"] == "8.8.8.8" and out["ips"][0]["last_seen"] == "2026-11-28 18:00:00"
+    assert out["ips"][0]["ip"] == "8.8.8.8" and out["ips"][0]["last_seen"] == "2026-11-29 02:00:00"
 
 
 def test_merge_stores_device_ips(db):

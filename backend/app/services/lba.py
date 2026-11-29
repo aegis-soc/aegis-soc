@@ -160,13 +160,26 @@ def _ts_ms(seen_at: datetime) -> int:
     return int(seen_at.replace(tzinfo=timezone.utc).timestamp() * 1000)
 
 
+# 展示时区：中国标准时间（UTC+8，无夏令时）。存储口径统一 UTC naive
+# （bucket/水位/JSON 时间串都是 UTC），只在展示边界转换——用户反馈
+# 「窗口时间比本地晚 8 小时」的根因就是 _fmt 直出 UTC。
+DISPLAY_TZ = timezone(timedelta(hours=8))
+
+
+def _to_display(seen_at: Any) -> datetime:
+    """任意口径时间 → 北京时间 aware。字符串（store JSON 里的 UTC 时间串）按 UTC 解析。"""
+    if isinstance(seen_at, str):
+        seen_at = datetime.strptime(seen_at, "%Y-%m-%d %H:%M:%S")
+    if seen_at.tzinfo is None:
+        seen_at = seen_at.replace(tzinfo=timezone.utc)
+    return seen_at.astimezone(DISPLAY_TZ)
+
+
 def _fmt(seen_at: Any) -> str:
-    """时间转显示串；预聚合 JSON 里的时间已是字符串，原样返回。"""
+    """时间转显示串（北京时间）。预聚合 JSON 里的 UTC 时间串同样转换。"""
     if not seen_at:
         return ""
-    if isinstance(seen_at, str):
-        return seen_at
-    return seen_at.strftime("%Y-%m-%d %H:%M:%S")
+    return _to_display(seen_at).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _record_username(record: dict[str, Any]) -> str | None:

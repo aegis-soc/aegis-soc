@@ -258,12 +258,13 @@ def run_collect(db: Session, trigger: str = "cron",
     state.last_status = "ok"
     state.fetched_total += total_fetched
     state.last_message = (
-        f"fetched={total_fetched} users={users} window={fetch_start:%m-%d %H:%M}~{end:%H:%M}"
+        f"fetched={total_fetched} users={users} "
+        f"window={lba._fmt(fetch_start)}~{lba._fmt(end)}"
         + (f" 回溯{rounds}轮" if rounds else "")
         + ("（仍有缺口，下轮继续补）" if truncated else ""))[:250]
     db.commit()
     return {"fetched": total_fetched, "users": users,
-            "watermark": state.watermark.strftime("%Y-%m-%d %H:%M:%S"),
+            "watermark": lba._fmt(state.watermark),
             "truncated": truncated, "trigger": trigger}
 
 
@@ -288,8 +289,8 @@ def collect_status(db: Session) -> dict[str, Any]:
                 "last_message": "", "fetched_total": 0}
     return {
         "configured": True, "source": state.source_code, "rows": rows,
-        "watermark": state.watermark.strftime("%Y-%m-%d %H:%M:%S") if state.watermark else "",
-        "last_run_at": state.last_run_at.strftime("%Y-%m-%d %H:%M:%S") if state.last_run_at else "",
+        "watermark": lba._fmt(state.watermark) if state.watermark else "",
+        "last_run_at": lba._fmt(state.last_run_at) if state.last_run_at else "",
         "last_status": state.last_status or "",
         "last_message": state.last_message or "",
         "fetched_total": state.fetched_total,
