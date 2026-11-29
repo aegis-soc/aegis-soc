@@ -243,3 +243,31 @@ def test_cached_roundtrip(client, auth_headers, lba_users):
     cache.set("lba:overview:24h", json.dumps(raw), ex=120)
     second = client.get("/api/v1/lba/login/overview", headers=auth_headers).json()["data"]
     assert second["active_users"] == 99999
+
+
+def test_coop_client_feishu_multi_ip_not_high_risk(monkeypatch):
+    """协同客户端豁免：飞书客户端多 IP（办公网 NAT 出口）不再判高风险（2026-11-29 反馈）。"""
+    now = datetime(2026, 11, 26, 12, 0, 0)
+    recs = [_rec("zhang", ip=f"58.1.2.{n}", ts=now - timedelta(hours=n + 1),
+                 ua_class="feishu") for n in range(5)]
+    monkeypatch.setattr(lba, "_fetch_window", lambda *a, **k: recs)
+    monkeypatch.setattr(lba.geoip, "lookup", lambda ip: None)
+    users, _ = lba._aggregate(None, None, now)
+    u = users[0]
+    assert u["ip_count_7d"] == 5 and u["coop_only"] is True
+    assert u["risk"] == "low"                    # 5 个公网 IP 也不判风险
+
+    # 混合客户端（飞书 + 浏览器）：多 IP 仍按正常口径判高风险
+    recs.append(_rec("zhang", ip="58.1.2.99", ts=now - timedelta(hours=6)))
+    users, _ = lba._aggregate(None, None, now)
+    assert users[0]["coop_only"] is False and users[0]["risk"] == "high"
+
+
+def test_domain_fallback_from_absolute_url():
+    """VM 旧配置缺 dst_domain 时从绝对 URL 派生域名（时间线显示修复）。"""
+    now = datetime(2026, 11, 26, 12, 0, 0)
+    rec = _rec("zhang", url="http://oa.xx.com/portal/index", domain="")
+    assert lba._norm_records([rec], now)[0]["domain"] == "oa.xx.com"
+    # 纯路径派生不出，保持空（此时仍需在数据源补 dst_domain 字段）
+    rec2 = _rec("zhang", url="/portal/index", domain="")
+    assert lba._norm_records([rec2], now)[0]["domain"] == ""

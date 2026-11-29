@@ -123,11 +123,15 @@ def _merge_group(db: Session, username: str, bucket: datetime,
             entry = ips.setdefault(rec["src_ip"], {
                 "first": seen, "last": seen,
                 "internal": rec["internal"], "country": rec["country"],
-                "city": rec["city"], "isp": rec["isp"]})
+                "city": rec["city"], "isp": rec["isp"], "clients": []})
             entry["first"] = min(entry["first"], seen)
             entry["last"] = max(entry["last"], seen)
             if not entry.get("country") and rec["country"]:
                 entry["country"] = rec["country"]
+            # 记录该 IP 的客户端类型（协同客户端豁免判定的素材；list 保 JSON 兼容）
+            ua_c = rec.get("ua_class") or ""
+            if ua_c and ua_c not in entry["clients"]:
+                entry["clients"].append(ua_c)
         dkey = lba.device_key_of(username, rec["ua_class"], rec["browser"], rec["browser_ver"])
         device = devices.setdefault(dkey, {
             "ua_class": rec["ua_class"], "browser": rec["browser"],

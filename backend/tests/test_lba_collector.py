@@ -77,6 +77,8 @@ def test_merge_hour_buckets_and_counters(db):
     assert "9.9.9.9" in lba_collector._load_json(rows[1].ips, {})
     events = lba_collector._load_json(rows[1].events, [])
     assert events[0]["domain"] == "mail.xx.com"
+    assert rows[1].ips and "9.9.9.9" in lba_collector._load_json(rows[1].ips, {})
+    assert lba_collector._load_json(rows[1].ips, {})["9.9.9.9"]["clients"] == ["pc"]
 
 
 def test_run_collect_advances_watermark(db, monkeypatch):

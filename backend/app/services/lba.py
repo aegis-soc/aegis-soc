@@ -31,12 +31,16 @@ from app.models import LbaCollectState, LbaUserHourly
 from app.services import geoip, patrol
 
 import ipaddress
+import urllib.parse
 from app.services.patrol_settings import PatrolConfig, load as load_config
 
 logger = logging.getLogger("aegis")
 
 RISK_LEVELS = ("low", "medium", "high")
 UA_CLASSES = {"pc", "mobile", "tablet", "feishu", "other", "unknown"}
+# 协同客户端：出口固定走办公网/NAT，一个用户多 IP 属正常现象，
+# 跨 IP / 跨国不作为风险依据（2026-11-29 用户反馈：飞书客户端多 IP 误判高风险）
+COOP_CLIENTS = {"feishu"}
 
 # 窗口与限额：页面按需选 1 小时 / 24 小时 / 7 天，点击后才取数分析；
 # 单次聚合最多拉 5000 条，配合缓存控制 MCP 压力
@@ -198,6 +202,13 @@ def _norm_records(records: list[dict[str, Any]], fallback: datetime) -> list[dic
         except ValueError:
             status_code = 0
         info = geoip.lookup(ip_value) if ip_value else None
+        # dst_domain 优先；缺失时从绝对 URL 兜底派生（VM 旧配置没配 dst_domain
+        # 时时间线仍有域名；request_uri 是纯路径时派生不出，仍需补字段）
+        domain_value = str(patrol._first(record, patrol.FIELD_ALIASES["domain"]) or "").strip().lower()
+        if not domain_value:
+            url_head = str(record.get("url") or "").strip()
+            if url_head:
+                domain_value = (urllib.parse.urlparse(url_head).hostname or "").lower()
         out.append({
             "username": _record_username(record),
             "display_name": str(record.get("display_name") or "").strip()[:64],
@@ -205,7 +216,7 @@ def _norm_records(records: list[dict[str, Any]], fallback: datetime) -> list[dic
             "src_ip": ip_value,
             "seen_at": seen_at,
             "url": str(record.get("url") or "")[:255],
-            "domain": str(patrol._first(record, patrol.FIELD_ALIASES["domain"]) or "")[:255],
+            "domain": domain_value[:255],
             "method": str(record.get("method") or "").upper()[:8],
             "status_code": status_code,
             "app_id": str(record.get("app_id") or ""),
@@ -221,7 +232,23 @@ def _norm_records(records: list[dict[str, Any]], fallback: datetime) -> list[dic
     return out
 
 
+def _coop_only(user: dict[str, Any]) -> bool:
+    """全部公网 IP 都来自协同客户端（如飞书）→ 跨 IP/跨国不作为风险依据。
+
+    判定素材：ip_7d 每项的 clients（实时路径是 set，预聚合路径是 list）。
+    无任何公网 IP 时返回 False（不豁免），与无数据时保守口径一致。
+    """
+    clients: set[str] = set()
+    for meta in user["ip_7d"].values():
+        if not meta.get("internal", True):
+            clients |= set(meta.get("clients") or ())
+    return bool(clients) and clients <= COOP_CLIENTS
+
+
 def _classify_risk(stats: dict[str, Any]) -> str:
+    if stats.get("coop_only"):
+        # 协同客户端豁免：出口 IP 固定，多 IP/跨国属正常；仅保留失败次数判定
+        return "high" if stats["fails_window"] >= 10 else "low"
     if (stats["ip_count_7d"] >= HIGH_IP_COUNT
             or stats["country_count_7d"] >= HIGH_COUNTRY_COUNT
             or stats["fails_window"] >= 10):
@@ -275,9 +302,11 @@ def _aggregate(db: Session | None, cfg: PatrolConfig, now: datetime,
             ip_entry = user["ip_7d"].setdefault(rec["src_ip"], {
                 "first_seen": rec["seen_at"], "last_seen": rec["seen_at"],
                 "internal": rec["internal"],
-                "country": rec["country"], "city": rec["city"], "isp": rec["isp"]})
+                "country": rec["country"], "city": rec["city"], "isp": rec["isp"],
+                "clients": set()})
             ip_entry["first_seen"] = min(ip_entry["first_seen"], rec["seen_at"])
             ip_entry["last_seen"] = max(ip_entry["last_seen"], rec["seen_at"])
+            ip_entry["clients"].add(rec["ua_class"])
         dkey = device_key_of(name, rec["ua_class"], rec["browser"], rec["browser_ver"])
         device = user["devices"].setdefault(dkey, {
             "device_key": dkey, "ua_class": rec["ua_class"], "browser": rec["browser"],
@@ -295,6 +324,7 @@ def _aggregate(db: Session | None, cfg: PatrolConfig, now: datetime,
         public_ips = {ip: v for ip, v in user["ip_7d"].items() if not v["internal"]}
         user["ip_count_7d"] = len(public_ips)
         user["country_count_7d"] = len({v["country"] for v in public_ips.values() if v["country"]})
+        user["coop_only"] = _coop_only(user)
         user["risk"] = _classify_risk(user)
     return list(users.values()), meta
 
@@ -359,6 +389,10 @@ def _users_from_store(db: Session, now: datetime, window: timedelta,
             entry = user["ip_7d"].setdefault(ip, meta_i)
             entry["first"] = min(entry["first"], meta_i["first"])
             entry["last"] = max(entry["last"], meta_i["last"])
+            for client in (meta_i.get("clients") or ()):   # 跨小时桶 union 客户端
+                entry.setdefault("clients", [])
+                if client not in entry["clients"]:
+                    entry["clients"].append(client)
         for dkey, meta_d in devices.items():
             # last_active 统一按字符串比较（store JSON 里是字符串；缺失当最小）
             new_la = str(meta_d.get("last_active") or "")
@@ -379,6 +413,7 @@ def _users_from_store(db: Session, now: datetime, window: timedelta,
         user["ip_count_7d"] = len(public_ips)
         user["country_count_7d"] = len({v.get("country") for v in public_ips.values()
                                         if v.get("country")})
+        user["coop_only"] = _coop_only(user)
         user["risk"] = _classify_risk(user)
         result.append(user)
 
