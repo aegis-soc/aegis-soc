@@ -89,29 +89,34 @@ def test_norm_records_domain_extraction(monkeypatch):
 
 
 def test_classify_risk_thresholds():
-    def device(public=True, has_ips=True):
-        if not has_ips:
-            return {"ips": {}}
-        return {"ips": {"8.8.8.8" if public else "10.0.0.1": {"internal": not public}}}
+    """2026-11-30 设备口径：跨 IP 信号等价于有公网足迹的设备数。"""
+    def device(*ips, internal=False):
+        return {"ips": {ip: {"internal": internal} for ip in ips} if ips else {}}
 
     def stats(ip=1, country=1, devices=(), fail=0):
         return {"ip_count_7d": ip, "country_count_7d": country,
                 "device_count": len(devices), "fails_window": fail,
                 "devices": {f"k{i}": d for i, d in enumerate(devices)}}
     assert lba._classify_risk(stats()) == "low"
-    assert lba._classify_risk(stats(ip=3)) == "medium"
-    assert lba._classify_risk(stats(ip=5)) == "high"
     assert lba._classify_risk(stats(country=2)) == "high"
     assert lba._classify_risk(stats(fail=10)) == "high"
-    # 一号多端只数有公网足迹的设备（2026-11-30：内网多端是正常办公形态）
-    assert lba._classify_risk(stats(devices=[device(True)] * 3)) == "medium"
-    assert lba._classify_risk(stats(devices=[device(False)] * 3)) == "low"
-    assert lba._classify_risk(stats(devices=[device(False)] * 2 + [device(True)])) == "low"
-    assert lba._classify_risk(stats(devices=[device(False)] * 2 + [device(True)] * 3)) == "medium"
+    # 设备口径：≥3 台有公网足迹设备 → medium，≥5 → high
+    assert lba._classify_risk(stats(devices=[device("8.8.8.1")] * 3)) == "medium"
+    assert lba._classify_risk(stats(devices=[device("8.8.8.1")] * 5)) == "high"
+    assert lba._classify_risk(stats(devices=[device("8.8.8.1")] * 2)) == "low"
+    # 漫游豁免（2026-11-30）：同一台设备 N 个公网 IP，不计跨 IP 风险
+    assert lba._classify_risk(stats(ip=5, devices=[device(
+        "58.1.1.1", "58.1.2.2", "119.3.4.5", "223.5.5.1", "1.2.4.8")])) == "low"
+    # 混合：1 台漫游设备 + 2 台固定设备 → 设备数 3 → medium
+    assert lba._classify_risk(stats(ip=5, devices=[
+        device("58.1.1.1", "58.1.2.2", "119.3.4.5"),
+        device("58.2.1.1"), device("58.3.1.1")])) == "medium"
+    # 纯内网设备不计入（内网多端是正常办公形态）
+    assert lba._classify_risk(stats(devices=[device("10.0.0.1", internal=True)] * 3)) == "low"
     # 全内网访问（0 公网 IP）：无公网足迹，跨 IP/跨国/多端均不计风险
-    assert lba._classify_risk(stats(ip=0, devices=[device(False)] * 3)) == "low"
+    assert lba._classify_risk(stats(ip=0, devices=[device("10.0.0.1", internal=True)] * 3)) == "low"
     # ips 缺失（更老的 store 行）按有公网保守处理，不放过
-    assert lba._classify_risk(stats(devices=[device(has_ips=False)] * 3)) == "medium"
+    assert lba._classify_risk(stats(devices=[device()] * 3)) == "medium"
 
 
 def test_is_public_ip():
@@ -277,10 +282,16 @@ def test_coop_client_feishu_multi_ip_not_high_risk(monkeypatch):
     assert u["ip_count_7d"] == 5 and u["coop_only"] is True
     assert u["risk"] == "low"                    # 5 个公网 IP 也不判风险
 
-    # 混合客户端（飞书 + 浏览器）：多 IP 仍按正常口径判高风险
+    # 混合客户端（飞书 + 浏览器）：不再豁免，但只有 2 台设备 → 仍 low（设备口径）
     recs.append(_rec("zhang", ip="58.1.2.99", ts=now - timedelta(hours=6)))
     users, _ = lba._aggregate(None, None, now)
-    assert users[0]["coop_only"] is False and users[0]["risk"] == "high"
+    assert users[0]["coop_only"] is False and users[0]["risk"] == "low"
+
+    # 再加第三台设备（另一浏览器指纹）→ 设备数达 medium 阈值
+    recs.append(_rec("zhang", ip="58.1.2.100", ts=now - timedelta(hours=7),
+                     ua="Mozilla/5.0 (Windows NT 10.0) Edg/119.0.0.0"))
+    users, _ = lba._aggregate(None, None, now)
+    assert users[0]["risk"] == "medium"
 
 
 def test_domain_fallback_from_absolute_url():

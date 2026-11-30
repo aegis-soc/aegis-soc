@@ -61,10 +61,11 @@ CACHE_TTL_PROFILE = 60
 STORE_FRESH_AFTER = timedelta(minutes=15)   # 采集器超过 15 分钟没跑 → 回落实时聚合
 
 # 风险启发阈值：口径与 docs/lba-design.md §风险策略对齐（v1 无事件引擎的降级版）
-HIGH_IP_COUNT = 5          # 7d 内跨 ≥5 个 IP → high
-HIGH_COUNTRY_COUNT = 2     # 7d 内跨 ≥2 个国家 → high
-MEDIUM_IP_COUNT = 3        # 7d 内跨 ≥3 个 IP → medium
-MEDIUM_DEVICE_COUNT = 3    # 同账号 ≥3 台设备 → medium
+# 2026-11-30 跨 IP 改设备口径：同一台设备的多 IP 是漫游（WiFi↔4G 切换），不计
+# 风险；跨 IP 信号等价于「有公网足迹的设备数」——盗号者新机器+新网络必换指纹
+HIGH_DEVICE_COUNT = 5      # 有公网足迹的设备 ≥5 → high
+HIGH_COUNTRY_COUNT = 2     # 7d 内跨 ≥2 个国家 → high（IP 维度保留：地理矛盾最强信号）
+MEDIUM_DEVICE_COUNT = 3    # 有公网足迹的设备 ≥3 → medium
 
 _MOBILE_UA_WORDS = ("iphone", "ipad", "android", "mobile")
 
@@ -352,12 +353,12 @@ def _classify_risk(stats: dict[str, Any]) -> str:
         # 全内网访问：无公网足迹，跨 IP/跨国/一号多端均不计风险（2026-11-30
         # 真机反馈：3 台内网 PC 飞书被判 medium——内网多端是正常办公形态）
         return "low"
-    if (stats["ip_count_7d"] >= HIGH_IP_COUNT
+    public_devices = _public_device_count(stats)
+    if (public_devices >= HIGH_DEVICE_COUNT
             or stats["country_count_7d"] >= HIGH_COUNTRY_COUNT
             or stats["fails_window"] >= 10):
         return "high"
-    if (stats["ip_count_7d"] >= MEDIUM_IP_COUNT
-            or _public_device_count(stats) >= MEDIUM_DEVICE_COUNT):
+    if public_devices >= MEDIUM_DEVICE_COUNT:
         return "medium"
     return "low"
 

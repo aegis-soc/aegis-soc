@@ -147,7 +147,7 @@ Redis 缓存：overview/列表 120s、详情 60s）。lba-collector 落地前的
 | `pending_events` | 恒 `0`（风险事件引擎未实现，契约字段保留） |
 | `risk_history` | 恒 `[]`（同上） |
 | `devices_total` | 7d 设备指纹去重数（无累计表，暂代替「累计」口径） |
-| `risk` | 启发式：7d 跨 IP ≥5 或跨国家 ≥2 或 24h 401/403 ≥10 → `high`；跨 IP ≥3 或设备 ≥3 → `medium`；否则 `low`。**网关对认证失败也回 200，status_code 不可靠，风险判定不依赖它** |
+| `risk` | 启发式（2026-11-30 设备口径）：有公网足迹的设备 ≥5 或跨国家 ≥2 或 24h 401/403 ≥10 → `high`；设备 ≥3 → `medium`；否则 `low`。**同一台设备的多个公网 IP 视为漫游不计风险**（WiFi↔4G 切换）；内网 IP 全程不计。网关对认证失败也回 200，status_code 不可靠，风险判定不依赖它 |
 | 匿名消息 | `username` 缺失/`-`/`anonymous` 的记录不进用户维度聚合 |
 | UA 派生 | `ua_class` 缺失时从 `ua_raw` 弱派生（feishu/mobile 关键字，否则 pc）；browser/主版本/OS 同 pipeline ztna.rules 口径 |
 | 设备指纹 | `sha1(username|ua_class|browser|browser_ver)`，spec §3.4 口径 |
