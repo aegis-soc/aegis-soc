@@ -160,11 +160,23 @@ def test_overview_reads_store_and_falls_back(db, client, auth_headers, monkeypat
     assert data["requests_total"] == 3
     assert data["devices_total"] == 1
 
-    # 未运行采集器 → 回落 live（_fetch_window mock 成空，不报错）
+    # 采集器停摆（last_status=error）但预聚合有数据 → 仍读 store（2026-11-30
+    # store 优先策略：回 Graylog 实时拉 24h/7d 会超前端 15s 超时）
     db2 = _SL()
     try:
         state = db2.query(LbaCollectState).filter_by(source_code="ztna").one()
         state.last_status = "error"
+        db2.commit()
+    finally:
+        db2.close()
+    resp = client.get("/api/v1/lba/login/overview?range=1h", headers=auth_headers)
+    assert resp.json()["data"]["window_desc"]["source"] == "store"
+    lba.cache.delete("lba:overview:1h")      # 清缓存，下一分支才真正走取数
+
+    # 预聚合表清空 → 才回落实时聚合（_fetch_stream mock 成空，不报错）
+    db2 = _SL()
+    try:
+        db2.query(LbaUserHourly).delete()
         db2.commit()
     finally:
         db2.close()
@@ -272,7 +284,8 @@ def test_profile_store_timeline_not_blank(db, monkeypatch):
     col.merge_records(db, recs)
     db.flush()
 
-    # NOW 固定，页面用真实 utcnow()——放宽新鲜度窗口让 store 路径生效
+    # NOW 固定，页面时钟必须钉在 NOW（真实时间已过 24h 窗口，数据会查空）
+    monkeypatch.setattr(lba, "utcnow", lambda: NOW)
     monkeypatch.setattr(lba, "STORE_FRESH_AFTER", timedelta(days=3650))
     db.add(LbaCollectState(source_code="ztna", watermark=NOW, last_run_at=NOW,
                            last_status="ok"))           # merge_records 不写状态行，需手工给

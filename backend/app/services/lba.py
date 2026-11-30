@@ -238,6 +238,14 @@ def _is_public_ip(ip: str) -> bool:
         return False
 
 
+def _domain_from_url(url: str) -> str:
+    """从绝对 URL 派生域名；纯路径（/api/x）派生不出，返回空串。"""
+    url = str(url or "").strip()
+    if not url:
+        return ""
+    return (urllib.parse.urlparse(url).hostname or "").lower()
+
+
 def _norm_records(records: list[dict[str, Any]], fallback: datetime) -> list[dict[str, Any]]:
     """取回记录 → LBA 视图：补时间、UA 派生、IP 归属；坏行跳过不毁整体。"""
     out: list[dict[str, Any]] = []
@@ -259,9 +267,7 @@ def _norm_records(records: list[dict[str, Any]], fallback: datetime) -> list[dic
         # 时时间线仍有域名；request_uri 是纯路径时派生不出，仍需补字段）
         domain_value = str(patrol._first(record, patrol.FIELD_ALIASES["domain"]) or "").strip().lower()
         if not domain_value:
-            url_head = str(record.get("url") or "").strip()
-            if url_head:
-                domain_value = (urllib.parse.urlparse(url_head).hostname or "").lower()
+            domain_value = _domain_from_url(record.get("url"))
         out.append({
             "username": _record_username(record),
             "display_name": str(record.get("display_name") or "").strip()[:64],
@@ -298,16 +304,32 @@ def _coop_only(user: dict[str, Any]) -> bool:
     return bool(clients) and clients <= COOP_CLIENTS
 
 
+def _public_device_count(user: dict[str, Any]) -> int:
+    """有公网足迹的设备数：任一 IP 为公网即计入，纯内网设备排除（2026-11-30
+    用户口径「一号多端」风险信号也排除内网）。IP 明细缺失（更老的 store 行
+    ips 为空）时按有公网处理，保守不放过。"""
+    count = 0
+    for device in user["devices"].values():
+        ips = device.get("ips") or {}
+        if not ips or any(not (m or {}).get("internal", True) for m in ips.values()):
+            count += 1
+    return count
+
+
 def _classify_risk(stats: dict[str, Any]) -> str:
     if stats.get("coop_only"):
         # 协同客户端豁免：出口 IP 固定，多 IP/跨国属正常；仅保留失败次数判定
         return "high" if stats["fails_window"] >= 10 else "low"
+    if stats["ip_count_7d"] == 0:
+        # 全内网访问：无公网足迹，跨 IP/跨国/一号多端均不计风险（2026-11-30
+        # 真机反馈：3 台内网 PC 飞书被判 medium——内网多端是正常办公形态）
+        return "low"
     if (stats["ip_count_7d"] >= HIGH_IP_COUNT
             or stats["country_count_7d"] >= HIGH_COUNTRY_COUNT
             or stats["fails_window"] >= 10):
         return "high"
     if (stats["ip_count_7d"] >= MEDIUM_IP_COUNT
-            or stats["device_count"] >= MEDIUM_DEVICE_COUNT):
+            or _public_device_count(stats) >= MEDIUM_DEVICE_COUNT):
         return "medium"
     return "low"
 
@@ -495,15 +517,27 @@ def _users_from_store(db: Session, now: datetime, window: timedelta,
     return result, meta
 
 
+def _store_has_rows(db: Session, now: datetime, window: timedelta) -> bool:
+    """预聚合表在该窗口（含前置小时桶）里是否有数据。"""
+    return db.query(LbaUserHourly.bucket).filter(
+        LbaUserHourly.bucket >= now - window - timedelta(hours=1)).first() is not None
+
+
 def _collect_users(db: Session | None, cfg: PatrolConfig, now: datetime,
                    username: str | None = None,
                    window: timedelta = WINDOW_7D) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """统一取数入口：采集器健康 → 读预聚合表；否则/失败 → 回落实时聚合。
+    """统一取数入口：**store 优先**，无预聚合数据才回落实时聚合。
+
+    2026-11-30 修订：旧策略「采集器 15 分钟内健康才读 store，否则回
+    Graylog 实时拉 24h/7d」——worker 一停摆，实时拉取超前端 15s 超时
+    直接报错。采集节奏 5 分钟，预聚合最多滞后 5 分钟；采集器停摆时数据
+    只是变旧而非变错，回 Graylog 只有超时一种结局。因此只要预聚合表里
+    有该窗口的数据就一律读 store，落库为空（首次部署）才走实时。
 
     两条路径产出同构 (users, meta)，meta.source 标明数据来源（store/live），
     供前端诊断行展示——三个窗口数据异常时先看这个。
     """
-    if db is not None and _store_fresh(db, now):
+    if db is not None and (_store_fresh(db, now) or _store_has_rows(db, now, window)):
         try:
             users, meta = _users_from_store(db, now, window, username=username)
             meta["source"] = "store"
@@ -651,15 +685,18 @@ def user_profile(db: Session | None = None, username: str = "",
         timeline = user["timeline"]
         entries: list[dict[str, Any]] = []
         for ev in timeline[:TIMELINE_MAX]:
+            # store 旧行 events 的 domain 可能为空（采集时旧代码未派生）——
+            # 读路径统一按 URL 兜底，历史时间线也能显示域名
+            domain = str(ev.get("domain") or "") or _domain_from_url(ev.get("url"))
             if "seen_at" in ev:                       # 实时聚合路径：原始记录字典
                 entries.append({
                     "ts": _ts_ms(ev["seen_at"]), "app_id": ev["app_id"], "url": ev["url"],
-                    "domain": ev["domain"], "method": ev["method"],
+                    "domain": domain, "method": ev["method"],
                     "status_code": ev["status_code"], "src_ip": ev["src_ip"]})
             else:                                     # 预聚合路径：时间线快照
                 entries.append({
                     "ts": ev["ts"], "app_id": ev.get("app_id") or "", "url": ev.get("url") or "",
-                    "domain": ev.get("domain") or "", "method": ev.get("method") or "",
+                    "domain": domain, "method": ev.get("method") or "",
                     "status_code": int(ev.get("status_code") or 0),
                     "src_ip": ev.get("src_ip") or ""})
         return {

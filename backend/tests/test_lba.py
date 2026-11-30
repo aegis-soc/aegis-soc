@@ -89,15 +89,29 @@ def test_norm_records_domain_extraction(monkeypatch):
 
 
 def test_classify_risk_thresholds():
-    def stats(ip=1, country=1, devices=1, fail=0):
+    def device(public=True, has_ips=True):
+        if not has_ips:
+            return {"ips": {}}
+        return {"ips": {"8.8.8.8" if public else "10.0.0.1": {"internal": not public}}}
+
+    def stats(ip=1, country=1, devices=(), fail=0):
         return {"ip_count_7d": ip, "country_count_7d": country,
-                "device_count": devices, "fails_window": fail}
+                "device_count": len(devices), "fails_window": fail,
+                "devices": {f"k{i}": d for i, d in enumerate(devices)}}
     assert lba._classify_risk(stats()) == "low"
     assert lba._classify_risk(stats(ip=3)) == "medium"
-    assert lba._classify_risk(stats(devices=3)) == "medium"
     assert lba._classify_risk(stats(ip=5)) == "high"
     assert lba._classify_risk(stats(country=2)) == "high"
     assert lba._classify_risk(stats(fail=10)) == "high"
+    # 一号多端只数有公网足迹的设备（2026-11-30：内网多端是正常办公形态）
+    assert lba._classify_risk(stats(devices=[device(True)] * 3)) == "medium"
+    assert lba._classify_risk(stats(devices=[device(False)] * 3)) == "low"
+    assert lba._classify_risk(stats(devices=[device(False)] * 2 + [device(True)])) == "low"
+    assert lba._classify_risk(stats(devices=[device(False)] * 2 + [device(True)] * 3)) == "medium"
+    # 全内网访问（0 公网 IP）：无公网足迹，跨 IP/跨国/多端均不计风险
+    assert lba._classify_risk(stats(ip=0, devices=[device(False)] * 3)) == "low"
+    # ips 缺失（更老的 store 行）按有公网保守处理，不放过
+    assert lba._classify_risk(stats(devices=[device(has_ips=False)] * 3)) == "medium"
 
 
 def test_is_public_ip():
@@ -277,6 +291,24 @@ def test_domain_fallback_from_absolute_url():
     # 纯路径派生不出，保持空（此时仍需在数据源补 dst_domain 字段）
     rec2 = _rec("zhang", url="/portal/index", domain="")
     assert lba._norm_records([rec2], now)[0]["domain"] == ""
+
+
+def test_profile_timeline_domain_fallback(monkeypatch):
+    """store 旧行 events 的 domain 为空时，profile 读路径按 URL 兜底派生。"""
+    from unittest.mock import patch
+
+    now = datetime(2026, 11, 26, 12, 0, 0)
+    fake_user = {
+        "username": "zhang", "display_name": "张三", "risk": "low",
+        "requests_window": 1, "ip_count_7d": 1, "country_count_7d": 0,
+        "device_count": 1, "devices": {}, "timeline": [
+            {"ts": 1, "url": "http://oa.xx.com/portal/index", "domain": "",
+             "method": "GET", "status_code": 200, "src_ip": "8.8.8.8", "app_id": ""}],
+    }
+    with patch.object(lba, "_collect_users", return_value=([fake_user], {"source": "store"})), \
+            patch.object(lba, "utcnow", lambda: now):
+        out = lba.user_profile(None, "zhang", range_key="24h")
+    assert out["timeline"][0]["domain"] == "oa.xx.com"
 
 
 def test_fmt_converts_utc_to_beijing():
