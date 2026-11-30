@@ -246,6 +246,32 @@ def _domain_from_url(url: str) -> str:
     return (urllib.parse.urlparse(url).hostname or "").lower()
 
 
+_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\(\s*(?:https?://)?([^)\s]+)\s*\)")
+
+
+def _clean_domain(raw: str) -> str:
+    """清洗 dst_domain 脏值（2026-11-30 真机实测）。
+
+    真机 pipeline 规则把域名写成了 markdown 链接 ``[oa.xx.com](https://oa.xx.com)``，
+    原样入库会让时间线/多域名统计全乱。统一还原成纯域名：
+    - markdown 链接 → 取显示文本（为空则取链接内的主机名）
+    - 带 scheme（https://x.com/a）→ urlparse 取主机名
+    - 普通值 → 去路径/端口/结尾点
+    """
+    text = str(raw or "").strip().lower()
+    if not text or text == "-":          # 网关「-」占位符（部分设备用 - 表示缺失）
+        return ""
+    match = _MD_LINK_RE.search(text)
+    if match:
+        host = match.group(1).strip()
+        if not host:
+            host = _domain_from_url(match.group(2))
+        return host.rstrip(".")
+    if "://" in text:
+        return _domain_from_url(text)
+    return text.split("/")[0].split(":")[0].rstrip(".")
+
+
 def _norm_records(records: list[dict[str, Any]], fallback: datetime) -> list[dict[str, Any]]:
     """取回记录 → LBA 视图：补时间、UA 派生、IP 归属；坏行跳过不毁整体。"""
     out: list[dict[str, Any]] = []
@@ -264,8 +290,10 @@ def _norm_records(records: list[dict[str, Any]], fallback: datetime) -> list[dic
             status_code = 0
         info = geoip.lookup(ip_value) if ip_value else None
         # dst_domain 优先；缺失时从绝对 URL 兜底派生（VM 旧配置没配 dst_domain
-        # 时时间线仍有域名；request_uri 是纯路径时派生不出，仍需补字段）
-        domain_value = str(patrol._first(record, patrol.FIELD_ALIASES["domain"]) or "").strip().lower()
+        # 时时间线仍有域名；request_uri 是纯路径时派生不出，仍需补字段）。
+        # 真机 pipeline 把域名写成 markdown 链接——统一 _clean_domain 还原
+        domain_value = _clean_domain(
+            patrol._first(record, patrol.FIELD_ALIASES["domain"]))
         if not domain_value:
             domain_value = _domain_from_url(record.get("url"))
         out.append({
@@ -685,9 +713,10 @@ def user_profile(db: Session | None = None, username: str = "",
         timeline = user["timeline"]
         entries: list[dict[str, Any]] = []
         for ev in timeline[:TIMELINE_MAX]:
-            # store 旧行 events 的 domain 可能为空（采集时旧代码未派生）——
-            # 读路径统一按 URL 兜底，历史时间线也能显示域名
-            domain = str(ev.get("domain") or "") or _domain_from_url(ev.get("url"))
+            # store 旧行 events 的 domain 可能为空（采集时旧代码未派生），
+            # 也可能存了 markdown 链接原始串（pipeline 脏值）——读路径统一清洗
+            domain = (_clean_domain(ev.get("domain"))
+                      or _domain_from_url(ev.get("url")))
             if "seen_at" in ev:                       # 实时聚合路径：原始记录字典
                 entries.append({
                     "ts": _ts_ms(ev["seen_at"]), "app_id": ev["app_id"], "url": ev["url"],

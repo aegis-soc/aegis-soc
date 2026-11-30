@@ -311,6 +311,23 @@ def test_profile_timeline_domain_fallback(monkeypatch):
     assert out["timeline"][0]["domain"] == "oa.xx.com"
 
 
+def test_clean_domain_markdown_link():
+    """真机 pipeline 把 dst_domain 写成 markdown 链接——清洗还原纯域名。"""
+    assert lba._clean_domain("[oa.inovance.com](https://oa.inovance.com)") == "oa.inovance.com"
+    assert lba._clean_domain("[fssc.inovance.com](https://fssc.inovance.com)") == "fssc.inovance.com"
+    assert lba._clean_domain("  oa.xx.com  ") == "oa.xx.com"
+    assert lba._clean_domain("https://x.com/a/b") == "x.com"
+    assert lba._clean_domain("oa.xx.com:8443") == "oa.xx.com"
+    assert lba._clean_domain("") == "" and lba._clean_domain(None) == ""
+    assert lba._clean_domain("-") == ""           # 网关「-」占位符视为缺失
+
+
+def test_norm_records_cleans_markdown_domain():
+    now = datetime(2026, 11, 30, 12, 0, 0)
+    rec = _rec("zhang", url="/fssc/x/list", domain="[oa.xx.com](https://oa.xx.com)")
+    assert lba._norm_records([rec], now)[0]["domain"] == "oa.xx.com"
+
+
 def test_fmt_converts_utc_to_beijing():
     """展示层时区回归：内部 UTC naive（含 store JSON 时间串）显示为北京时间 +8。"""
     utc_dt = datetime(2026, 11, 29, 3, 30, 0)          # UTC 03:30 = 北京 11:30
