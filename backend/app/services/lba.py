@@ -166,6 +166,24 @@ def canonical_device(username: str, dkey: str, meta_d: dict[str, Any]) -> tuple[
     return new_key, {**meta_d, "ua_class": cls}
 
 
+def home_region_of(user: dict[str, Any]) -> tuple[str, bool]:
+    """预判常住地（2026-12-01 用户定义）：按 IP 归属频次取最高频为常住地。
+
+    内网 IP 也算一种归属地（用户给的样例含"内网"）。返回 ``(region, mixed)``：
+    region = 出现 IP 数最多的归属（内网/中国/具体国家/未知）；
+    mixed  = 是否存在多个不同归属——常驻用户一般只有一个归属地，出现多个
+             说明可能异地登录/出差，前端据此标黄提示辅助人工研判。
+    """
+    counter: dict[str, int] = {}
+    for _ip, meta in (user.get("ip_7d") or {}).items():
+        region = "内网" if meta.get("internal") else (meta.get("country") or "未知")
+        counter[region] = counter.get(region, 0) + 1
+    if not counter:
+        return "未知", False
+    region = sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+    return region, len(counter) > 1
+
+
 # ---------------------------------------------------------------- 取数
 def _ztna_stream(cfg: PatrolConfig) -> dict[str, Any]:
     for stream in cfg.streams:
@@ -428,6 +446,7 @@ def _aggregate(db: Session | None, cfg: PatrolConfig, now: datetime,
         public_ips = {ip: v for ip, v in user["ip_7d"].items() if not v["internal"]}
         user["ip_count_7d"] = len(public_ips)
         user["country_count_7d"] = len({v["country"] for v in public_ips.values() if v["country"]})
+        user["home_region"], user["home_region_mixed"] = home_region_of(user)
         user["coop_only"] = _coop_only(user)
         user["risk"] = _classify_risk(user)
     return list(users.values()), meta
@@ -532,6 +551,7 @@ def _users_from_store(db: Session, now: datetime, window: timedelta,
         user["ip_count_7d"] = len(public_ips)
         user["country_count_7d"] = len({v.get("country") for v in public_ips.values()
                                         if v.get("country")})
+        user["home_region"], user["home_region_mixed"] = home_region_of(user)
         user["coop_only"] = _coop_only(user)
         user["risk"] = _classify_risk(user)
         result.append(user)
@@ -566,16 +586,34 @@ def _collect_users(db: Session | None, cfg: PatrolConfig, now: datetime,
     两条路径产出同构 (users, meta)，meta.source 标明数据来源（store/live），
     供前端诊断行展示——三个窗口数据异常时先看这个。
     """
-    if db is not None and (_store_fresh(db, now) or _store_has_rows(db, now, window)):
-        try:
-            users, meta = _users_from_store(db, now, window, username=username)
-            meta["source"] = "store"
-            return users, meta
-        except Exception:
-            logger.warning("LBA 读取预聚合失败，回落实时聚合", exc_info=True)
+    # 24h/7d：强制只读本地预聚合，永不回落 Graylog。理由（2026-12-01 用户确认）：
+    # 实时拉 24h/7d 必超前端 axios 15s，且预聚合每 5 分钟一轮，滞后极小——
+    # 表空时返回空集 + source=store_empty（前端提示"数据生成中"），绝不打 Graylog。
+    # 只有 1h 在预聚合不可用时才回落实时（1h 数据量小，实时可秒回）。
+    long_window = window >= WINDOW_24H
+    if db is not None:
+        if _store_fresh(db, now) or _store_has_rows(db, now, window):
+            try:
+                users, meta = _users_from_store(db, now, window, username=username)
+                meta["source"] = "store"
+                return users, meta
+            except Exception:
+                logger.warning("LBA 读取预聚合失败", exc_info=True)
+                if long_window:
+                    return [], _empty_meta("store_error")
+        elif long_window:
+            # 预聚合表空（首次部署/正在回填）：不回落 Graylog，返回空集
+            return [], _empty_meta("store_empty")
+    # 1h 或 db 为空：回落实时聚合
     users, meta = _aggregate(db, cfg, now, username=username, window=window)
     meta["source"] = "live"
     return users, meta
+
+
+def _empty_meta(source: str) -> dict[str, Any]:
+    """store 无数据/出错时的空结果诊断信息，结构与 _users_from_store 对齐。"""
+    return {"fetched": 0, "records": 0, "rows": 0,
+            "data_first_seen": None, "data_last_seen": None, "source": source}
 
 
 def _device_payload(device: dict[str, Any]) -> dict[str, Any]:
@@ -635,11 +673,17 @@ def login_overview(db: Session | None = None, range_key: str = "") -> dict[str, 
         for u in users:
             for d in u["devices"].values():
                 breakdown[d["ua_class"]] = breakdown.get(d["ua_class"], 0) + 1
+        # 风险等级分布（总报表环形图）：一次遍历统计，避免前端只拿列表前 20 条
+        risk_breakdown: dict[str, int] = {}
+        for u in users:
+            rk = u["risk"]
+            risk_breakdown[rk] = risk_breakdown.get(rk, 0) + 1
         return {
             "range": range_key,
             "active_users": len({u["username"] for u in users}),
             "devices_total": len(device_keys),
             "client_breakdown": {k: breakdown[k] for k in CLIENT_ORDER if breakdown.get(k)},
+            "risk_breakdown": {k: risk_breakdown[k] for k in ("high", "medium", "low") if risk_breakdown.get(k)},
             "pending_anomaly_users": len(pending),
             "high_risk_users": len([u for u in users if u["risk"] == "high"]),
             "requests_total": sum(u["requests_window"] for u in users),
@@ -680,6 +724,8 @@ def anomaly_users(db: Session | None = None, risk_level: str = "",
                 "device_types": sorted({d["ua_class"] for d in u["devices"].values()}),
                 "ip_count_7d": u["ip_count_7d"],
                 "country_count_7d": u["country_count_7d"],
+                "home_region": u.get("home_region") or "未知",
+                "home_region_mixed": bool(u.get("home_region_mixed")),
                 "pending_events": 0,          # 事件引擎未落地，v1 恒 0
                 "last_active": _fmt(u["last_active"]),
             })

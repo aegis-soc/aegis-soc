@@ -349,6 +349,8 @@ Graylog 网关日志自带 UA 分类字段（`ua_pc` / `ua_mobile` / `ua_feishu`
 - **浏览器**：从原始 UA 解析（Chrome / Edge / Firefox / 飞书 / 企业微信 / WeChat 内置 / 其他），展示如「移动端-Chrome」「PC-Chrome 7.0」
 - **客户端判定树（2026-11-29 修订，ua_raw 优先）**：`feishu_mobile / feishu_pc / mobile / pc` 四类——UA 含 lark/feishu → 飞书系，再按 Mobile/iPhone/Android/OpenHarmony 细分移动/桌面；无飞书按移动词分 mobile/pc。不信管道配置值（真机 `ua_is_pc=true` 会把飞书客户端埋没）。仅 `ua_raw` 缺失时回退旧词表值
 - **判定树换版自愈（2026-11-29）**：设备指纹含 `ua_class`，worker 滚动更新前后同一 UA 会以不同 class 落进不同小时桶（如旧桶 `feishu`、新桶 `feishu_mobile`），导致同一设备分裂两张卡。store 设备 JSON 存有 `ua_raw`，读路径 `canonical_device` 按判定树重算 class 并重算指纹归并，历史数据自愈，无需清表；跨小时桶设备 IP 明细同步 union
+- **取数策略 store-only（2026-12-01）**：24h/7d 强制只读本地预聚合表，永不回落 Graylog——实时拉 24h/7d 必超前端 axios 15s 超时；表空时返回空集 + `window_desc.source=store_empty`（前端提示"数据生成中"），采集出错为 `store_error`。仅 1h 在预聚合不可用时回落实时（数据量小可秒回）
+- **AI 预判常住地（2026-12-01）**：按用户历史 IP 归属频次取最高频为常住地（内网/中国/具体国家/未知），`home_region_mixed=true` 表示存在多个归属地——常驻用户一般单归属地，多地可能是异地登录/出差，前端标黄提示辅助研判（不自动判风险，仅展示层信号）
 - **受管标记**：UA 只能推测——`ua_feishu=true` 视为受管（企业统一走飞书/零信任客户端），其余置 `unknown`；界面标签显示「受管(推断) / 未识别」，**不做绝对断言**
 
 ### 11.2 归属地：只用 ip2region ✅

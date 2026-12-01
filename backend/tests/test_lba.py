@@ -193,7 +193,12 @@ def lba_users(monkeypatch):
         return [u for u in shifted if u["username"] == username], {
             "fetched": 1, "records": 1, "data_first_seen": base, "data_last_seen": base}
 
+    # 24h/7d store-only：fixture 同时接管 store 读路径（否则空表返回空集）
     monkeypatch.setattr(lba, "_aggregate", fake_aggregate)
+    monkeypatch.setattr(lba, "_store_has_rows", lambda *a, **k: True)
+    monkeypatch.setattr(lba, "_users_from_store",
+                        lambda db, now, window, username=None: fake_aggregate(
+                            db=db, now=now, window=window, username=username))
     monkeypatch.setattr(lba, "_fetch_window", lambda *a, **k: [])
     return users
 
@@ -360,3 +365,38 @@ def test_canonical_device_reclassifies_legacy_feishu():
     k2, m2 = lba.canonical_device("zhang", legacy_key, {
         "ua_class": "feishu", "browser": "chrome", "browser_ver": "144"})
     assert k2 == legacy_key and m2["ua_class"] == "feishu"
+
+
+def test_home_region_of_frequency_and_mixed():
+    """预判常住地：按 IP 归属频次取最高频；多个归属地标记 mixed。"""
+    def user_with(*regions):
+        return {"ip_7d": {f"ip{i}": {"internal": r == "内网", "country": r}
+                          for i, r in enumerate(regions)}}
+
+    assert lba.home_region_of(user_with("中国", "中国", "中国")) == ("中国", False)
+    assert lba.home_region_of(user_with("内网", "内网", "内网")) == ("内网", False)
+    # 中国 3 > 美国 1 → 常住地中国，但 mixed=True（出差/异地信号）
+    assert lba.home_region_of(user_with("中国", "中国", "中国", "美国")) == ("中国", True)
+    assert lba.home_region_of(user_with()) == ("未知", False)
+    # 频次相同按名称字典序稳定，避免抖动
+    assert lba.home_region_of(user_with("美国", "中国")) == ("中国", True)
+
+
+def test_collect_users_store_only_for_long_windows(monkeypatch):
+    """24h/7d 空预聚合表 → 返回空集，绝不回落 Graylog live（消除 15s 超时）。"""
+    now = datetime(2026, 12, 1, 12, 0, 0)
+    cfg = object()
+    calls = {"aggregate": 0}
+    monkeypatch.setattr(lba, "_store_fresh", lambda *a: False)
+    monkeypatch.setattr(lba, "_store_has_rows", lambda *a: False)
+    monkeypatch.setattr(lba, "_aggregate", lambda *a, **k: (
+        calls.__setitem__("aggregate", calls["aggregate"] + 1) or ([], {})))
+
+    for window in (lba.WINDOW_24H, lba.WINDOW_7D):
+        users, meta = lba._collect_users(object(), cfg, now, window=window)
+        assert users == [] and meta["source"] == "store_empty"
+    assert calls["aggregate"] == 0, "长窗口不得调用实时聚合"
+
+    # 1h 仍回落 live（数据量小，实时可秒回）
+    users, meta = lba._collect_users(object(), cfg, now, window=timedelta(hours=1))
+    assert meta["source"] == "live" and calls["aggregate"] == 1

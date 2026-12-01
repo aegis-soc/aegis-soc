@@ -18,6 +18,8 @@
   "pending_anomaly_users": 0,
   "high_risk_users": 0,
   "requests_total": 12653,
+  "client_breakdown": {"feishu_mobile": 62, "pc": 27},
+  "risk_breakdown": {"medium": 2, "low": 85},
   "window_desc": {
     "window": "24h",
     "window_start": "2026-11-27 18:30:00",
@@ -25,12 +27,13 @@
     "fetched": 12653,
     "records": 12653,
     "data_first_seen": "2026-11-27 18:42:11",
-    "data_last_seen": "2026-11-28 18:29:57"
+    "data_last_seen": "2026-11-28 18:29:57",
+    "source": "store"
   }
 }
 ```
 
-口径：`active_users` = 窗口内 distinct username；`devices_total` = 窗口内去重设备指纹数（无累计表，v1 降级口径）；`pending_anomaly_users` = 窗口内中/高风险用户数；`requests_total` = 窗口内总请求量。`window_desc` 是取数诊断：`fetched/records` 为实际从 Graylog 取回并参与聚合的条数，`data_first_seen/data_last_seen` 为数据自身时间跨度——三个窗口结果接近时先看它：跨度 < 窗口说明日志本身就只有这么久（流刚接入），跨度异常则查时间字段映射。
+口径：`active_users` = 窗口内 distinct username；`devices_total` = 窗口内去重设备指纹数（无累计表，v1 降级口径）；`pending_anomaly_users` = 窗口内中/高风险用户数；`requests_total` = 窗口内总请求量；`client_breakdown` = 设备类型分布（判定树四类）；`risk_breakdown` = 风险等级分布（总报表环形图用）。`window_desc` 是取数诊断：`fetched/records` 为实际从 Graylog 取回并参与聚合的条数，`data_first_seen/data_last_seen` 为数据自身时间跨度——三个窗口结果接近时先看它：跨度 < 窗口说明日志本身就只有这么久（流刚接入），跨度异常则查时间字段映射。
 
 ### GET /lba/login/anomaly-users?risk_level=&page=&page_size=
 
@@ -46,6 +49,8 @@
       "device_types": ["pc", "feishu"],
       "ip_count_7d": 4,
       "country_count_7d": 2,
+      "home_region": "中国",
+      "home_region_mixed": true,
       "pending_events": 3,
       "last_active": "2026-11-21 22:31:05"
     }
@@ -101,7 +106,7 @@
 
 ## 2.1 数据来源（lba-collector 预聚合）
 
-三个查询接口统一走「采集库优先」：Beat 每 5 分钟跑 `aegis.run_lba_collect`，把零信任流增量预聚合到 `lba_user_hourly`（用户×小时：请求数/失败数/IP·设备·域名明细/时间线快照，事件键去重）；采集器健康（15 分钟内跑过）时接口读本地表秒开，未运行/刚部署时自动回落实时聚合。`overview.window_desc.source` 标明当次来源（`store` / `live`）。
+Beat 每 5 分钟跑 `aegis.run_lba_collect`，把零信任流增量预聚合到 `lba_user_hourly`（用户×小时：请求数/失败数/IP·设备·域名明细/时间线快照，事件键去重）。取数策略（2026-12-01 修订）：**24h/7d 强制只读本地预聚合表，永不回落 Graylog 实时查询**——实时拉 24h/7d 必超前端 15s 超时；表空（首次部署/回填中）时返回空集 + `source=store_empty`（前端提示"数据生成中"），采集器出错时 `source=store_error`。**仅 1h** 在预聚合不可用时回落实时（`source=live`，1h 数据量小可秒回）。`overview.window_desc.source` 标明当次来源：`store` / `store_empty` / `store_error` / `live`。
 
 ### GET /lba/collect/status
 
@@ -147,6 +152,7 @@ Redis 缓存：overview/列表 120s、详情 60s）。lba-collector 落地前的
 | `pending_events` | 恒 `0`（风险事件引擎未实现，契约字段保留） |
 | `risk_history` | 恒 `[]`（同上） |
 | `devices_total` | 7d 设备指纹去重数（无累计表，暂代替「累计」口径） |
+| `home_region` | AI 预判常住地：按用户历史 IP 归属频次取最高频（内网/中国/具体国家/未知）。`home_region_mixed=true` 表示存在多个归属地（异地登录/出差信号），前端标黄提示辅助研判 |
 | `risk` | 启发式（2026-11-30 设备口径）：有公网足迹的设备 ≥5 或跨国家 ≥2 或 24h 401/403 ≥10 → `high`；设备 ≥3 → `medium`；否则 `low`。**同一台设备的多个公网 IP 视为漫游不计风险**（WiFi↔4G 切换）；内网 IP 全程不计。网关对认证失败也回 200，status_code 不可靠，风险判定不依赖它 |
 | 匿名消息 | `username` 缺失/`-`/`anonymous` 的记录不进用户维度聚合 |
 | UA 派生 | `ua_class` 缺失时从 `ua_raw` 弱派生（feishu/mobile 关键字，否则 pc）；browser/主版本/OS 同 pipeline ztna.rules 口径 |
