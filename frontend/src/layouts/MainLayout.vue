@@ -15,10 +15,22 @@
               <el-icon><component :is="item.icon" /></el-icon>
               <span>{{ t(item.titleKey) }}</span>
             </template>
-            <el-menu-item v-for="child in item.children" :key="child.path" :index="child.path">
-              <el-icon><component :is="child.icon" /></el-icon>
-              <span>{{ t(child.titleKey) }}</span>
-            </el-menu-item>
+            <template v-for="child in item.children" :key="child.path || child.index">
+              <el-sub-menu v-if="child.children" :index="child.index">
+                <template #title>
+                  <el-icon><component :is="child.icon" /></el-icon>
+                  <span>{{ t(child.titleKey) }}</span>
+                </template>
+                <el-menu-item v-for="leaf in child.children" :key="leaf.path" :index="leaf.path">
+                  <el-icon><component :is="leaf.icon" /></el-icon>
+                  <span>{{ t(leaf.titleKey) }}</span>
+                </el-menu-item>
+              </el-sub-menu>
+              <el-menu-item v-else :index="child.path">
+                <el-icon><component :is="child.icon" /></el-icon>
+                <span>{{ t(child.titleKey) }}</span>
+              </el-menu-item>
+            </template>
           </el-sub-menu>
           <el-menu-item v-else :index="item.path">
             <el-icon><component :is="item.icon" /></el-icon>
@@ -76,63 +88,88 @@ const route = useRoute()
 const router = useRouter()
 
 // 菜单只存 key，文案在语言包里——加一种语言不用碰这个文件
+// 分组顺序即产品数据流：接入（Graylog）→ 分析（AI）→ 处置（封禁）
 const menus = [
+  { path: '/guide', titleKey: 'menu.guide', icon: 'Compass' },
   { path: '/dashboard', titleKey: 'menu.dashboard', icon: 'Odometer' },
   {
-    index: 'g-ai', titleKey: 'menu.aiOps', icon: 'MagicStick',
+    index: 'g-ingest', titleKey: 'menu.ingest', icon: 'Download',
     children: [
-      { path: '/inspections', titleKey: 'menu.inspections', icon: 'Search' },
+      { path: '/log-sources', titleKey: 'menu.logSources', icon: 'Connection' },
+    ],
+  },
+  {
+    index: 'g-ai', titleKey: 'menu.aiAnalysis', icon: 'MagicStick',
+    children: [
+      {
+        index: 'g-ai-user', titleKey: 'menu.userBehavior', icon: 'User',
+        children: [
+          { path: '/lba/login', titleKey: 'menu.loginCenter', icon: 'DataLine' },
+        ],
+      },
+      {
+        index: 'g-ai-edge', titleKey: 'menu.edgeAnalysis', icon: 'Shield',
+        children: [
+          { path: '/analysis/ips', titleKey: 'menu.ipsAnalysis', icon: 'Lock' },
+          { path: '/analysis/waf', titleKey: 'menu.wafAnalysis', icon: 'Umbrella' },
+          { path: '/analysis/situ', titleKey: 'menu.situAnalysis', icon: 'View' },
+        ],
+      },
       { path: '/patrol', titleKey: 'menu.patrol', icon: 'Aim' },
+      { path: '/inspections', titleKey: 'menu.inspections', icon: 'Search' },
       { path: '/chat', titleKey: 'menu.chat', icon: 'ChatDotRound' },
     ],
   },
-  { path: '/alerts', titleKey: 'menu.alerts', icon: 'Bell' },
   {
-    index: 'g-ioc', titleKey: 'menu.ioc', icon: 'Filter',
+    index: 'g-block', titleKey: 'menu.blocking', icon: 'Ban',
     children: [
-      { path: '/blacklist-ip', titleKey: 'menu.blacklistIp', icon: 'Lock' },
-      { path: '/blacklist-domain', titleKey: 'menu.blacklistDomain', icon: 'Link' },
+      {
+        index: 'g-block-ioc', titleKey: 'menu.blacklist', icon: 'Lock',
+        children: [
+          { path: '/blacklist-ip', titleKey: 'menu.blacklistIp', icon: 'Lock' },
+          { path: '/blacklist-domain', titleKey: 'menu.blacklistDomain', icon: 'Link' },
+        ],
+      },
       { path: '/whitelist-ip', titleKey: 'menu.whitelistIp', icon: 'Unlock' },
-    ],
-  },
-  {
-    index: 'g-lba', titleKey: 'menu.lba', icon: 'DataAnalysis',
-    children: [
-      { path: '/lba/login', titleKey: 'menu.loginCenter', icon: 'User' },
-    ],
-  },
-  {
-    index: 'g-policy', titleKey: 'menu.policy', icon: 'SetUp',
-    children: [
+      { path: '/devices', titleKey: 'menu.blockDevices', icon: 'Monitor' },
       { path: '/policies', titleKey: 'menu.policies', icon: 'Operation' },
-      { path: '/devices', titleKey: 'menu.devices', icon: 'Monitor' },
-      { path: '/plugins', titleKey: 'menu.plugins', icon: 'Grid' },
     ],
   },
   {
-    index: 'g-audit', titleKey: 'menu.audit', icon: 'Document',
+    index: 'g-sys', titleKey: 'menu.systemGroup', icon: 'Setting',
     children: [
+      { path: '/alerts', titleKey: 'menu.alerts', icon: 'Bell' },
       { path: '/tasks', titleKey: 'menu.tasks', icon: 'List' },
       { path: '/audit', titleKey: 'menu.auditOps', icon: 'Document' },
+      { path: '/plugins', titleKey: 'menu.plugins', icon: 'Grid' },
+      { path: '/system', titleKey: 'menu.system', icon: 'Tools' },
     ],
   },
-  { path: '/log-sources', titleKey: 'menu.logSources', icon: 'Connection' },
-  { path: '/system', titleKey: 'menu.system', icon: 'Tools' },
 ]
 const activeMenu = computed(() => route.path)
 
-// 只展开当前页面所在分组，其余收起——一级菜单少一半，扫一眼就能定位
+// 只展开当前页面所在分组（含嵌套子组），其余收起——一级菜单少一半，扫一眼就能定位
 const openedGroups = computed(() => {
-  const group = menus.find((item) => (item.children || []).some((child) => child.path === route.path))
-  return group ? [group.index] : []
+  const opened = []
+  for (const item of menus) {
+    for (const child of item.children || []) {
+      if (child.path === route.path) return [item.index, child.index].filter(Boolean)
+      const leaf = (child.children || []).some((g) => g.path === route.path)
+      if (leaf) return [item.index, child.index]
+    }
+  }
+  return opened
 })
 
-// 面包屑显示「分组 / 页面」，比单看页面名更能说明自己在哪
+// 面包屑显示「分组 / 子组 / 页面」，比单看页面名更能说明自己在哪
 function menuTitle(path) {
   for (const item of menus) {
     if (item.path === path) return t(item.titleKey)
-    const child = (item.children || []).find((c) => c.path === path)
-    if (child) return `${t(item.titleKey)} / ${t(child.titleKey)}`
+    for (const child of item.children || []) {
+      if (child.path === path) return `${t(item.titleKey)} / ${t(child.titleKey)}`
+      const leaf = (child.children || []).find((g) => g.path === path)
+      if (leaf) return `${t(item.titleKey)} / ${t(child.titleKey)} / ${t(leaf.titleKey)}`
+    }
   }
   return t(route.meta.titleKey || 'layout.crumbFallback')
 }

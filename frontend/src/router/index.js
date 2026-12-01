@@ -7,9 +7,11 @@ const routes = [
   {
     path: '/',
     component: MainLayout,
-    redirect: '/dashboard',
+    redirect: '/guide',
     children: [
+      { path: 'guide', name: 'guide', component: () => import('../views/Guide.vue'), meta: { titleKey: 'menu.guide', icon: 'Compass' } },
       { path: 'dashboard', name: 'dashboard', component: () => import('../views/Dashboard.vue'), meta: { titleKey: 'menu.dashboard', icon: 'Odometer' } },
+      { path: 'analysis/:module', name: 'edge-analysis', component: () => import('../views/EdgeAnalysis.vue'), props: true, meta: { titleKey: 'menu.edgeAnalysis' } },
       { path: 'inspections', name: 'inspections', component: () => import('../views/Inspection.vue'), meta: { titleKey: 'menu.inspections', icon: 'Search' } },
       { path: 'patrol', name: 'patrol', component: () => import('../views/Patrol.vue'), meta: { titleKey: 'menu.patrol', icon: 'Aim' } },
       { path: 'chat', name: 'chat', component: () => import('../views/Chat.vue'), meta: { titleKey: 'menu.chat', icon: 'ChatDotRound' } },
@@ -19,7 +21,7 @@ const routes = [
       { path: 'blacklist-ip', name: 'blacklist-ip', component: () => import('../views/BlacklistIP.vue'), meta: { titleKey: 'menu.blacklistIp', icon: 'Lock' } },
       { path: 'blacklist-domain', name: 'blacklist-domain', component: () => import('../views/BlacklistDomain.vue'), meta: { titleKey: 'menu.blacklistDomain', icon: 'Link' } },
       { path: 'whitelist-ip', name: 'whitelist-ip', component: () => import('../views/WhitelistIP.vue'), meta: { titleKey: 'menu.whitelistIp', icon: 'Unlock' } },
-      { path: 'devices', name: 'devices', component: () => import('../views/Devices.vue'), meta: { titleKey: 'menu.devices', icon: 'Monitor' } },
+      { path: 'devices', name: 'devices', component: () => import('../views/Devices.vue'), meta: { titleKey: 'menu.blockDevices', icon: 'Monitor' } },
       { path: 'plugins', name: 'plugins', component: () => import('../views/Plugins.vue'), meta: { titleKey: 'menu.plugins', icon: 'Grid' } },
       { path: 'policies', name: 'policies', component: () => import('../views/Policies.vue'), meta: { titleKey: 'menu.policies', icon: 'Setting' } },
       { path: 'tasks', name: 'tasks', component: () => import('../views/Tasks.vue'), meta: { titleKey: 'menu.tasks', icon: 'List' } },
@@ -28,7 +30,7 @@ const routes = [
       { path: 'system', name: 'system', component: () => import('../views/System.vue'), meta: { titleKey: 'menu.system', icon: 'Tools' } },
     ],
   },
-  { path: '/:pathMatch(.*)*', redirect: '/dashboard' },
+  { path: '/:pathMatch(.*)*', redirect: '/guide' },
 ]
 
 const router = createRouter({ history: createWebHistory(), routes })
