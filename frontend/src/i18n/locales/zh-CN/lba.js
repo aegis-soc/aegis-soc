@@ -11,7 +11,7 @@ export default {
     title: '用户行为分析总报表',
     refresh: '更新',
     deviceChart: '设备类型分布',
-    riskChart: '风险等级分布',
+    countryChart: '国家/地区分布（常住地）',
     noData: '暂无数据',
     storeEmpty: '本地预聚合数据尚未生成（首次部署或回填中）。24h/7d 仅读取本地数据，请稍后点「更新」重试。',
   },

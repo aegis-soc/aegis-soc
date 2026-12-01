@@ -673,17 +673,19 @@ def login_overview(db: Session | None = None, range_key: str = "") -> dict[str, 
         for u in users:
             for d in u["devices"].values():
                 breakdown[d["ua_class"]] = breakdown.get(d["ua_class"], 0) + 1
-        # 风险等级分布（总报表环形图）：一次遍历统计，避免前端只拿列表前 20 条
-        risk_breakdown: dict[str, int] = {}
+        # 国家/地区分布（总报表环形图）：按 AI 预判常住地统计用户数——
+        # 常驻用户一般单归属地，一眼看出整体用户地域构成；多归属地用户计入
+        # 其最高频归属，与异常列表"AI预判常住地"列口径一致。
+        country_breakdown: dict[str, int] = {}
         for u in users:
-            rk = u["risk"]
-            risk_breakdown[rk] = risk_breakdown.get(rk, 0) + 1
+            region = u.get("home_region") or "未知"
+            country_breakdown[region] = country_breakdown.get(region, 0) + 1
         return {
             "range": range_key,
             "active_users": len({u["username"] for u in users}),
             "devices_total": len(device_keys),
             "client_breakdown": {k: breakdown[k] for k in CLIENT_ORDER if breakdown.get(k)},
-            "risk_breakdown": {k: risk_breakdown[k] for k in ("high", "medium", "low") if risk_breakdown.get(k)},
+            "country_breakdown": dict(sorted(country_breakdown.items(), key=lambda kv: -kv[1])),
             "pending_anomaly_users": len(pending),
             "high_risk_users": len([u for u in users if u["risk"] == "high"]),
             "requests_total": sum(u["requests_window"] for u in users),

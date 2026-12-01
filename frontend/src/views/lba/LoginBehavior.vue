@@ -39,9 +39,9 @@
         </el-col>
         <el-col :span="12">
           <el-card shadow="never">
-            <template #header><span>{{ t('lba.report.riskChart') }}</span></template>
-            <div ref="riskChartEl" class="chart-box"></div>
-            <el-empty v-if="!riskChartData.length" :description="t('lba.report.noData')" :image-size="60" />
+            <template #header><span>{{ t('lba.report.countryChart') }}</span></template>
+            <div ref="countryChartEl" class="chart-box"></div>
+            <el-empty v-if="!countryChartData.length" :description="t('lba.report.noData')" :image-size="60" />
           </el-card>
         </el-col>
       </el-row>
@@ -129,9 +129,9 @@ const riskFilter = ref('')
 const range = ref('24h')          // 进入页面默认 24h 总报表（store-only，秒开）
 
 const deviceChartEl = ref(null)
-const riskChartEl = ref(null)
+const countryChartEl = ref(null)
 let deviceChart = null
-let riskChart = null
+let countryChart = null
 
 const windowDesc = computed(() => overview.value.window_desc || {})
 const sourceLabel = computed(() => {
@@ -150,15 +150,10 @@ const clientBreakdown = computed(() => {
   }))
 })
 
-// 风险等级分布（从列表聚合不可靠——只取 20 条；用 overview 的高风险数 +
-// 列表 total 不够准，故后端 overview 增加 risk_breakdown 字段，兼容旧后端降级）
-const riskChartData = computed(() => {
-  const rb = overview.value.risk_breakdown
-  if (rb) {
-    return ['high', 'medium', 'low'].filter((k) => rb[k]).map((k) => ({
-      name: riskLabel(k), value: rb[k], key: k }))
-  }
-  return []
+// 国家/地区分布（按 AI 预判常住地统计用户数，后端 overview.country_breakdown）
+const countryChartData = computed(() => {
+  const cb = overview.value.country_breakdown || {}
+  return Object.entries(cb).map(([name, value]) => ({ name, value, key: name }))
 })
 const deviceChartData = computed(() => clientBreakdown.value.map((c) => ({
   name: c.label, value: c.count, key: c.type })))
@@ -183,7 +178,12 @@ const kpiCards = computed(() => {
 })
 
 const PIE_COLORS = ['#5470c6', '#91cc75', '#fac858', '#ee6666', '#73c0de', '#3ba272', '#fc8452']
-const PIE_RISK = { high: '#ee6666', medium: '#fac858', low: '#91cc75' }
+// 内网固定灰色、中国红色（中国区用暖色便于一眼识别），其余按调色板
+const countryColor = (name, i) => {
+  if (name === '内网') return '#909399'
+  if (name === '中国') return '#ee6666'
+  return PIE_COLORS[i % PIE_COLORS.length]
+}
 
 function renderChart(el, instance, data, colorOf) {
   if (!el || !data.length) { if (instance) instance.clear(); return }
@@ -209,8 +209,8 @@ async function renderCharts() {
   await nextTick()
   deviceChart = renderChart(deviceChartEl.value, deviceChart,
                             deviceChartData.value, (_k, i) => PIE_COLORS[i % PIE_COLORS.length])
-  riskChart = renderChart(riskChartEl.value, riskChart,
-                          riskChartData.value, (k) => PIE_RISK[k] || '#909399')
+  countryChart = renderChart(countryChartEl.value, countryChart,
+                             countryChartData.value, countryColor)
 }
 
 async function load() {
@@ -249,7 +249,7 @@ function openDetail(row) {
 
 function onResize() {
   deviceChart?.resize()
-  riskChart?.resize()
+  countryChart?.resize()
 }
 
 onMounted(() => {
@@ -259,7 +259,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize)
   deviceChart?.dispose()
-  riskChart?.dispose()
+  countryChart?.dispose()
 })
 watch(() => overview.value, () => { renderCharts() })
 </script>

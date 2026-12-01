@@ -19,7 +19,7 @@
   "high_risk_users": 0,
   "requests_total": 12653,
   "client_breakdown": {"feishu_mobile": 62, "pc": 27},
-  "risk_breakdown": {"medium": 2, "low": 85},
+  "country_breakdown": {"中国": 70, "内网": 15, "美国": 2},
   "window_desc": {
     "window": "24h",
     "window_start": "2026-11-27 18:30:00",
@@ -33,7 +33,7 @@
 }
 ```
 
-口径：`active_users` = 窗口内 distinct username；`devices_total` = 窗口内去重设备指纹数（无累计表，v1 降级口径）；`pending_anomaly_users` = 窗口内中/高风险用户数；`requests_total` = 窗口内总请求量；`client_breakdown` = 设备类型分布（判定树四类）；`risk_breakdown` = 风险等级分布（总报表环形图用）。`window_desc` 是取数诊断：`fetched/records` 为实际从 Graylog 取回并参与聚合的条数，`data_first_seen/data_last_seen` 为数据自身时间跨度——三个窗口结果接近时先看它：跨度 < 窗口说明日志本身就只有这么久（流刚接入），跨度异常则查时间字段映射。
+口径：`active_users` = 窗口内 distinct username；`devices_total` = 窗口内去重设备指纹数（无累计表，v1 降级口径）；`pending_anomaly_users` = 窗口内中/高风险用户数；`requests_total` = 窗口内总请求量；`client_breakdown` = 设备类型分布（判定树四类）；`country_breakdown` = 国家/地区分布（按 AI 预判常住地统计用户数，总报表环形图用）。`window_desc` 是取数诊断：`fetched/records` 为实际从 Graylog 取回并参与聚合的条数，`data_first_seen/data_last_seen` 为数据自身时间跨度——三个窗口结果接近时先看它：跨度 < 窗口说明日志本身就只有这么久（流刚接入），跨度异常则查时间字段映射。
 
 ### GET /lba/login/anomaly-users?risk_level=&page=&page_size=
 

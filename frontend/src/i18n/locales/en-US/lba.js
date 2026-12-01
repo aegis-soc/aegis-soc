@@ -11,7 +11,7 @@ export default {
     title: 'User Behavior Overview',
     refresh: 'Refresh',
     deviceChart: 'Device type mix',
-    riskChart: 'Risk level mix',
+    countryChart: 'Country / region mix (home region)',
     noData: 'No data',
     storeEmpty: 'Local pre-aggregated data is not ready yet (initial deploy or backfilling). 24h/7d read local data only — click Refresh later to retry.',
   },
