@@ -108,7 +108,7 @@ const menus = [
         ],
       },
       {
-        index: 'g-ai-edge', titleKey: 'menu.edgeAnalysis', icon: 'Shield',
+        index: 'g-ai-edge', titleKey: 'menu.edgeAnalysis', icon: 'DataBoard',
         children: [
           { path: '/analysis/ips', titleKey: 'menu.ipsAnalysis', icon: 'Lock' },
           { path: '/analysis/waf', titleKey: 'menu.wafAnalysis', icon: 'Umbrella' },
@@ -121,7 +121,7 @@ const menus = [
     ],
   },
   {
-    index: 'g-block', titleKey: 'menu.blocking', icon: 'Ban',
+    index: 'g-block', titleKey: 'menu.blocking', icon: 'CircleCloseFilled',
     children: [
       {
         index: 'g-block-ioc', titleKey: 'menu.blacklist', icon: 'Lock',
