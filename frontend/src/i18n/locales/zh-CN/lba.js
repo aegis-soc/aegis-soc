@@ -23,7 +23,7 @@ export default {
   },
   anomaly: {
     title: '用户异常行为列表',
-    col: { user: '用户ID', name: '用户名', homeRegion: 'AI预判常住地', device: '设备', ipChange: 'IP 变化', risk: '风险', pending: '待处置事件', lastActive: '最近活跃', action: '操作' },
+    col: { user: '用户ID', name: '用户名', homeRegion: 'AI预判常住地', device: '设备', ipChange: 'IP 变化', risk: '风险', fails: '失败次数', riskReason: '风险依据', pending: '待处置事件', lastActive: '最近活跃', action: '操作' },
     devices: '{n} 台设备',
     ipChange: '{n} 个IP / {m} 个国家',
     internalOnly: '仅内网访问（不计风险信号）',
@@ -60,6 +60,8 @@ export default {
     statIp: '7 天 IP 数',
     statCountry: '7 天国家数',
     statDevices: '设备数',
+    statFails: '401/403 失败',
+    statReason: '判定依据',
     timeline: '最近 24 小时访问时间线',
     timelineLimit: '仅展示最近 {n} 条，完整记录请使用日志溯源',
     timelineEmpty: '最近 24 小时无访问记录',

@@ -418,3 +418,12 @@ def test_refresh_skips_cache_reads_local_again(monkeypatch):
     assert a == b == {"v": "fresh"}
     # force 分支由 monkeypatch 改为 fake_produce（验证 force 参数被传递）
     assert c == {"v": 1}
+
+
+def test_anomaly_returns_risk_basis(client, auth_headers, lba_users):
+    """异常列表必须带失败次数与判定依据，否则用户无法判断为何高危。"""
+    resp = client.get("/api/v1/lba/login/anomaly-users?range=24h", headers=auth_headers)
+    assert resp.status_code == 200
+    item = resp.json()["data"]["items"][0]
+    assert "fails" in item and "risk_reasons" in item
+    assert isinstance(item["risk_reasons"], list)

@@ -106,6 +106,16 @@
             </el-tooltip>
           </template>
         </el-table-column>
+        <el-table-column :label="t('lba.anomaly.col.fails')" prop="fails" width="100" />
+        <el-table-column :label="t('lba.anomaly.col.riskReason')" min-width="220">
+          <template #default="{ row }">
+            <el-tooltip v-if="(row.risk_reasons || []).length"
+              :content="(row.risk_reasons || []).join('；')" placement="top" :show-after="200">
+              <span class="risk-reason">{{ (row.risk_reasons || []).join('；') }}</span>
+            </el-tooltip>
+            <span v-else class="dim">-</span>
+          </template>
+        </el-table-column>
         <el-table-column :label="t('lba.anomaly.col.pending')" prop="pending_events" width="110" />
         <el-table-column :label="t('lba.anomaly.col.lastActive')" prop="last_active" width="180" />
         <el-table-column :label="t('lba.anomaly.col.action')" width="180">
@@ -488,4 +498,5 @@ watch(() => overview.value, () => { renderCharts() })
 .wl-alert { flex: 1; padding: 4px 12px; }
 .mono { font-family: var(--font-mono, monospace); font-size: 12px; }
 .wl-op { color: var(--el-text-color-secondary); font-size: 12px; margin: 0 4px; }
+.risk-reason { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; cursor: help; }
 </style>

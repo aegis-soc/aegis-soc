@@ -15,6 +15,11 @@
       <el-descriptions-item :label="t('lba.detail.statIp')">{{ detail.ip_count_7d }}</el-descriptions-item>
       <el-descriptions-item :label="t('lba.detail.statCountry')">{{ detail.country_count_7d }}</el-descriptions-item>
       <el-descriptions-item :label="t('lba.detail.statDevices')">{{ detail.device_count }}</el-descriptions-item>
+      <el-descriptions-item :label="t('lba.detail.statFails')">{{ detail.fails }}</el-descriptions-item>
+      <el-descriptions-item :label="t('lba.detail.statReason')" :span="3">
+        <span v-if="(detail.risk_reasons || []).length">{{ (detail.risk_reasons || []).join('；') }}</span>
+        <span v-else class="dim">-</span>
+      </el-descriptions-item>
     </el-descriptions>
 
     <el-card shadow="never" style="margin-top: 16px">

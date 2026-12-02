@@ -153,3 +153,54 @@ def test_invalid_rule_rejected(client, auth_headers):
         "name": "x", "field": "not_a_field", "operator": "eq", "value": "v",
         "scope": "device", "enabled": True}, headers=auth_headers)
     assert resp.status_code == 400
+
+
+# ---------------------------------------------------------------- 风险依据与加白重算
+def test_no_rules_keeps_original_risk():
+    """无规则时 risk_* 用原统计值回填，等级不被改写。"""
+    from app.services import lba
+    u = _user()
+    wl.apply(None, [u], rules=[])
+    lba.finalize_risk([u])
+    assert u["risk_fails"] == 12
+    assert u["risk"] == "high"          # coop_only + fails≥10
+
+
+def test_whitelist_recomputes_risk_level():
+    """修复：apply 改了 risk_* 后必须重算 risk，否则启用飞书预设仍停在 high。"""
+    from app.services import lba
+    u = _user()
+    wl.apply(None, [u], rules=[FEISHU_RULE])
+    lba.finalize_risk([u])
+    assert u["whitelisted"] is True
+    assert u["risk_fails"] == 0
+    assert u["risk"] == "low"
+    assert u["risk_reasons"] == []
+
+
+def test_risk_reason_single_high_signal():
+    """1 IP / 1 设备 / 1 国家判高危时，依据只列命中项（失败次数）。"""
+    from app.services import lba
+    u = {
+        "devices": {"d1": {"device_key": "d1",
+                           "ips": {"1.2.3.4": {"internal": False}}}},
+        "ip_7d": {"1.2.3.4": {"internal": False, "country": "中国"}},
+        "ip_count_7d": 1, "country_count_7d": 1,
+        "fails_window": 14, "coop_only": False,
+    }
+    level, reasons = lba._risk_assessment(u)
+    assert level == "high"
+    assert len(reasons) == 1
+    assert "401/403 失败 14 次" in reasons[0]
+
+
+def test_risk_reason_lists_all_high_signals():
+    from app.services import lba
+    u = {"devices": {}, "ip_7d": {}, "ip_count_7d": 9, "country_count_7d": 3,
+         "fails_window": 14, "coop_only": False,
+         "risk_public_devices": 6, "risk_country_count": 3, "risk_fails": 14}
+    level, reasons = lba._risk_assessment(u)
+    assert level == "high" and len(reasons) == 3
+    assert any("公网设备 6 台" in r for r in reasons)
+    assert any("跨 3 个国家" in r for r in reasons)
+    assert any("401/403 失败 14 次" in r for r in reasons)

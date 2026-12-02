@@ -130,6 +130,21 @@ def apply(db: Session | None, users: list[dict[str, Any]],
     """
     if rules is None:
         rules = load_rules(db)
+    if not rules:
+        # 没有启用任何规则：risk_* 直接用原统计值回填，不重新从明细推导。
+        # 否则空 ip_7d + ip_count_7d>0 的历史/测试数据会被改写成
+        # risk_ip_count=0，被误判为「全内网」而放行。
+        from app.services.lba import _public_device_count  # 局部导入避免循环
+        for user in users:
+            user.setdefault("whitelisted", False)
+            user.setdefault("white_device_keys", [])
+            user.setdefault("white_ips", [])
+            user.setdefault("white_rules", [])
+            user.setdefault("risk_fails", user.get("fails_window", 0))
+            user.setdefault("risk_ip_count", user.get("ip_count_7d", 0))
+            user.setdefault("risk_country_count", user.get("country_count_7d", 0))
+            user.setdefault("risk_public_devices", _public_device_count(user))
+        return users
     for user in users:
         user["whitelisted"] = False
         user["white_device_keys"] = []

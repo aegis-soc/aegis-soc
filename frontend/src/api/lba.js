@@ -73,10 +73,10 @@ const IPS = {
 }
 
 const USERS = [
-  { username: 'zhangsan', risk: 'low', device_count: 1, device_types: ['pc'], ip_count_7d: 3, country_count_7d: 1, pending_events: 0, last_active: ago(5 * 60000) },
-  { username: 'lisi', risk: 'high', device_count: 2, device_types: ['feishu', 'pc'], ip_count_7d: 4, country_count_7d: 2, pending_events: 3, last_active: ago(11 * 60000) },
-  { username: 'wangwu', risk: 'medium', device_count: 3, device_types: ['pc', 'mobile', 'feishu'], ip_count_7d: 2, country_count_7d: 1, pending_events: 1, last_active: ago(38 * 60000) },
-  { username: 'zhaoliu', risk: 'low', device_count: 1, device_types: ['mobile'], ip_count_7d: 2, country_count_7d: 1, pending_events: 0, last_active: ago(2 * 3600000) },
+  { username: 'zhangsan', risk: 'low', fails: 0, risk_reasons: [], device_count: 1, device_types: ['pc'], ip_count_7d: 3, country_count_7d: 1, pending_events: 0, last_active: ago(5 * 60000) },
+  { username: 'lisi', risk: 'high', fails: 14, risk_reasons: ['401/403 失败 14 次（阈值 10）', '跨 2 个国家/地区（阈值 2）'], device_count: 2, device_types: ['feishu', 'pc'], ip_count_7d: 4, country_count_7d: 2, pending_events: 3, last_active: ago(11 * 60000) },
+  { username: 'wangwu', risk: 'medium', fails: 1, risk_reasons: ['公网设备 3 台（阈值 3）'], device_count: 3, device_types: ['pc', 'mobile', 'feishu'], ip_count_7d: 2, country_count_7d: 1, pending_events: 1, last_active: ago(38 * 60000) },
+  { username: 'zhaoliu', risk: 'low', fails: 0, risk_reasons: [], device_count: 1, device_types: ['mobile'], ip_count_7d: 2, country_count_7d: 1, pending_events: 0, last_active: ago(2 * 3600000) },
 ]
 
 function mockTimeline(username) {
@@ -137,6 +137,8 @@ function mockDetail(username) {
   return {
     username: u.username,
     risk: u.risk,
+    fails: u.fails || 0,
+    risk_reasons: u.risk_reasons || [],
     requests_24h: username === 'lisi' ? 128 : 34,
     ip_count_7d: u.ip_count_7d,
     country_count_7d: u.country_count_7d,

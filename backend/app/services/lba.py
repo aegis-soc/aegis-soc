@@ -366,28 +366,56 @@ def _public_device_count(user: dict[str, Any]) -> int:
     return count
 
 
-def _classify_risk(stats: dict[str, Any]) -> str:
-    """风险启发。加白启用后优先读 ``risk_*``（已剔除白设备/IP/事件）；
-    未启用或实时路径无 risk_* 时回退原字段，行为保持不变。"""
-    fails = stats.get("risk_fails", stats["fails_window"])
+def _risk_assessment(stats: dict[str, Any]) -> tuple[str, list[str]]:
+    """风险等级 + 命中依据，唯一判定出口（等级与展示文案共用，避免漂移）。
+
+    加白启用后优先读 ``risk_*``（已剔除白设备/IP/事件）；未启用或无 risk_*
+    时回退原字段，行为保持不变。多条信号同时命中时全部列出，便于人工研判。
+    """
+    # 注意：dict.get 的默认值会立即求值，不能写 stats["fails_window"]——
+    # 加白测试里的最小 user 可能没有该键，用嵌套 get 兼容。
+    fails = stats.get("risk_fails", stats.get("fails_window", 0))
     if stats.get("coop_only"):
         # 协同客户端豁免：出口 IP 固定，多 IP/跨国属正常；仅保留失败次数判定
-        return "high" if fails >= 10 else "low"
-    if stats.get("risk_ip_count", stats["ip_count_7d"]) == 0:
+        if fails >= 10:
+            return "high", [f"协同客户端豁免策略下仍有 401/403 失败 {fails} 次（阈值 10）"]
+        return "low", []
+    if stats.get("risk_ip_count", stats.get("ip_count_7d", 0)) == 0:
         # 全内网访问：无公网足迹，跨 IP/跨国/一号多端均不计风险（2026-11-30
         # 真机反馈：3 台内网 PC 飞书被判 medium——内网多端是正常办公形态）
-        return "low"
+        return "low", []
     public_devices = stats.get("risk_public_devices")
     if public_devices is None:
         public_devices = _public_device_count(stats)
-    country_count = stats.get("risk_country_count", stats["country_count_7d"])
-    if (public_devices >= HIGH_DEVICE_COUNT
-            or country_count >= HIGH_COUNTRY_COUNT
-            or fails >= 10):
-        return "high"
+    country_count = stats.get("risk_country_count", stats.get("country_count_7d", 0))
+    reasons: list[str] = []
+    if public_devices >= HIGH_DEVICE_COUNT:
+        reasons.append(f"公网设备 {public_devices} 台（阈值 {HIGH_DEVICE_COUNT}）")
+    if country_count >= HIGH_COUNTRY_COUNT:
+        reasons.append(f"跨 {country_count} 个国家/地区（阈值 {HIGH_COUNTRY_COUNT}）")
+    if fails >= 10:
+        reasons.append(f"401/403 失败 {fails} 次（阈值 10）")
+    if reasons:
+        return "high", reasons
     if public_devices >= MEDIUM_DEVICE_COUNT:
-        return "medium"
-    return "low"
+        return "medium", [f"公网设备 {public_devices} 台（阈值 {MEDIUM_DEVICE_COUNT}）"]
+    return "low", []
+
+
+def _classify_risk(stats: dict[str, Any]) -> str:
+    """兼容入口：只取等级；新代码请用 _risk_assessment 同时取依据。"""
+    return _risk_assessment(stats)[0]
+
+
+def finalize_risk(users: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """白名单应用后重算等级与依据。
+
+    2026-12-02 修复：apply() 只改 ``risk_*`` 字段，旧代码没有重算 ``risk``，
+    导致启用飞书预设后等级仍停在 high/medium。所有读路径在 apply 后必须调用。
+    """
+    for user in users:
+        user["risk"], user["risk_reasons"] = _risk_assessment(user)
+    return users
 
 
 def _aggregate(db: Session | None, cfg: PatrolConfig, now: datetime,
@@ -567,7 +595,7 @@ def _users_from_store(db: Session, now: datetime, window: timedelta,
                                         if v.get("country")})
         user["home_region"], user["home_region_mixed"] = home_region_of(user)
         user["coop_only"] = _coop_only(user)
-        user["risk"] = _classify_risk(user)
+        user["risk"], user["risk_reasons"] = _risk_assessment(user)
         result.append(user)
 
     in_window_requests = sum(u["requests_window"] for u in result)
@@ -680,6 +708,7 @@ def login_overview(db: Session | None = None, range_key: str = "",
         now = utcnow()
         users, meta = _collect_users(db, cfg, now, window=window, with_timeline=False)
         lba_whitelist.apply(db, users)
+        finalize_risk(users)   # apply 改了 risk_*，必须重算等级与依据
         device_keys = {d["device_key"] for u in users for d in u["devices"].values()}
         pending = [u for u in users if u["risk"] in ("medium", "high")]
         # 客户端分布：窗口内设备数按判定树类型统计（飞书移动/飞书PC/移动/PC…）
@@ -731,6 +760,7 @@ def anomaly_users(db: Session | None = None, risk_level: str = "",
         now = utcnow()
         users, _meta = _collect_users(db, cfg, now, window=window, with_timeline=False)
         lba_whitelist.apply(db, users)
+        finalize_risk(users)   # apply 改了 risk_*，必须重算等级与依据
         items = []
         for u in users:
             if risk_level and u["risk"] != risk_level:
@@ -738,6 +768,8 @@ def anomaly_users(db: Session | None = None, risk_level: str = "",
             items.append({
                 "username": u["username"], "display_name": u["display_name"],
                 "risk": u["risk"],
+                "fails": int(u.get("risk_fails", u.get("fails_window", 0))),
+                "risk_reasons": u.get("risk_reasons") or [],
                 "device_count": u["device_count"],
                 "device_types": sorted({d["ua_class"] for d in u["devices"].values()}),
                 "ip_count_7d": u["ip_count_7d"],
@@ -778,6 +810,7 @@ def user_profile(db: Session | None = None, username: str = "",
             raise BizError(f"用户 {username} 在所选时间范围内无行为记录", 404, 404)
         user = matches[0]
         lba_whitelist.apply(db, matches)
+        finalize_risk(matches)
         timeline = user["timeline"]
         entries: list[dict[str, Any]] = []
         for ev in timeline[:TIMELINE_MAX]:
@@ -799,6 +832,8 @@ def user_profile(db: Session | None = None, username: str = "",
         return {
             "username": user["username"], "display_name": user["display_name"],
             "range": range_key, "risk": user["risk"],
+            "fails": int(user.get("risk_fails", user.get("fails_window", 0))),
+            "risk_reasons": user.get("risk_reasons") or [],
             "whitelisted": bool(user.get("whitelisted")),
             "white_rules": user.get("white_rules") or [],
             "white_device_keys": user.get("white_device_keys") or [],

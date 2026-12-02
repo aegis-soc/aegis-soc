@@ -176,3 +176,22 @@ Redis 缓存：overview/列表 120s、详情 60s）。lba-collector 落地前的
 规则变更立即清 `lba:*` 缓存，前端保存后调用「更新」强制重读本地数据即可看到新口径；历史数据自愈，无需重跑采集或 TRUNCATE。
 
 风险口径补充（2026-12-02）：启用加白后 `_classify_risk` 优先读 `risk_fails` / `risk_ip_count` / `risk_country_count` / `risk_public_devices`（已剔除白名单），未命中任何规则时这些字段等于原统计值，行为与 §5 完全一致。白设备不从客户端分布图隐藏。
+
+## 7. 风险判定依据字段（2026-12-02）
+
+`GET /lba/login/anomaly-users` 的 `data.items[]` 与 `GET /lba/profile/user/{username}` 的 `data` 新增两个字段：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `fails` | int | 加白后的 401/403 失败次数；无规则时等于 `fails_window` |
+| `risk_reasons` | string[] | 命中的判定依据，多条同时命中时全部列出；`low` 时为 `[]` |
+
+典型 `risk_reasons`：
+
+```json
+["401/403 失败 14 次（阈值 10）"]
+["公网设备 6 台（阈值 5）", "跨 3 个国家/地区（阈值 2）", "401/403 失败 14 次（阈值 10）"]
+["协同客户端豁免策略下仍有 401/403 失败 12 次（阈值 10）"]
+```
+
+判定阈值为公网设备 5/3、跨国家 2、失败次数 10；详见 `docs/lba-design.md` §14。风险等级与依据由同一函数 `_risk_assessment` 产出，不会不一致。

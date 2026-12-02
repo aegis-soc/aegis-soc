@@ -23,7 +23,7 @@ export default {
   },
   anomaly: {
     title: 'User anomaly list',
-    col: { user: 'User ID', name: 'Name', homeRegion: 'AI-predicted home region', device: 'Devices', ipChange: 'IP changes', risk: 'Risk', pending: 'Pending events', lastActive: 'Last active', action: 'Actions' },
+    col: { user: 'User ID', name: 'Name', homeRegion: 'AI-predicted home region', device: 'Devices', ipChange: 'IP changes', risk: 'Risk', fails: 'Auth failures', riskReason: 'Risk basis', pending: 'Pending events', lastActive: 'Last active', action: 'Actions' },
     devices: '{n} device(s)',
     ipChange: '{n} IP(s) / {m} countr(ies)',
     internalOnly: 'Internal-only (no risk signal)',
@@ -60,6 +60,8 @@ export default {
     statIp: 'IPs (7d)',
     statCountry: 'Countries (7d)',
     statDevices: 'Devices',
+    statFails: '401/403 failures',
+    statReason: 'Risk basis',
     timeline: 'Access timeline (last 24h)',
     timelineLimit: 'Showing latest {n} records; use log trace for full history',
     timelineEmpty: 'No access records in the last 24 hours',
