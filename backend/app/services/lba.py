@@ -480,7 +480,8 @@ def _store_fresh(db: Session, now: datetime) -> bool:
 
 
 def _users_from_store(db: Session, now: datetime, window: timedelta,
-                      username: str | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+                      username: str | None = None,
+                      with_timeline: bool = True) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """读 ``lba_user_hourly`` 预聚合 → 与 ``_aggregate`` 同构的用户统计。
 
     行按小时桶存：窗口起点落在某小时中间时，该「边界行」的请求/失败按
@@ -514,7 +515,10 @@ def _users_from_store(db: Session, now: datetime, window: timedelta,
         user["last_active"] = max(user["last_active"], row.last_active)
         user["requests_window"] += delta_req
         user["fails_window"] += delta_fail
-        user["timeline"].extend(events[:EVENTS_CAP])
+        # 概览/异常列表不需要时间线——跳过可省掉「桶数 × 200 事件」的
+        # extend + 排序（真机 24h × 87 用户 ≈ 43 万条，是首屏超时的主因）
+        if with_timeline:
+            user["timeline"].extend(events[:EVENTS_CAP])
         ips = _loads_json(row.ips) or {}
         devices = _loads_json(row.devices) or {}
         for ip, meta_i in ips.items():
@@ -552,7 +556,8 @@ def _users_from_store(db: Session, now: datetime, window: timedelta,
 
     result: list[dict[str, Any]] = []
     for user in users.values():
-        user["timeline"] = sorted(user["timeline"], key=lambda e: e["ts"], reverse=True)
+        user["timeline"] = (sorted(user["timeline"], key=lambda e: e["ts"], reverse=True)
+                            if with_timeline else [])
         user["device_count"] = len(user["devices"])
         # 内网 IP 不参与异常判定，口径与实时聚合一致
         public_ips = {ip: v for ip, v in user["ip_7d"].items()
@@ -583,7 +588,8 @@ def _store_has_rows(db: Session, now: datetime, window: timedelta) -> bool:
 
 def _collect_users(db: Session | None, cfg: PatrolConfig, now: datetime,
                    username: str | None = None,
-                   window: timedelta = WINDOW_7D) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+                   window: timedelta = WINDOW_7D,
+                   with_timeline: bool = True) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """统一取数入口：**100% 只读本地预聚合表，永不回落 Graylog**（2026-12-02 用户确认）。
 
     产品逻辑：后台 Beat 每 5 分钟从 Graylog 增量采集落 MySQL；页面所有窗口
@@ -597,7 +603,15 @@ def _collect_users(db: Session | None, cfg: PatrolConfig, now: datetime,
     if db is not None:
         if _store_fresh(db, now) or _store_has_rows(db, now, window):
             try:
-                users, meta = _users_from_store(db, now, window, username=username)
+                import time as _time
+                _t0 = _time.perf_counter()
+                users, meta = _users_from_store(db, now, window, username=username,
+                                                with_timeline=with_timeline)
+                _cost_ms = int((_time.perf_counter() - _t0) * 1000)
+                # 真机首屏超时排查：每次实际取数都留耗时行，看是否是聚合慢
+                logger.info("LBA 取数 window=%s rows=%s users=%s timeline=%s cost=%dms",
+                            getattr(window, "days", 1), meta.get("rows"), len(users),
+                            with_timeline, _cost_ms)
                 meta["source"] = "store"
                 return users, meta
             except Exception:
@@ -664,7 +678,7 @@ def login_overview(db: Session | None = None, range_key: str = "",
     window = RANGE_WINDOWS[range_key]
     def produce() -> dict[str, Any]:
         now = utcnow()
-        users, meta = _collect_users(db, cfg, now, window=window)
+        users, meta = _collect_users(db, cfg, now, window=window, with_timeline=False)
         lba_whitelist.apply(db, users)
         device_keys = {d["device_key"] for u in users for d in u["devices"].values()}
         pending = [u for u in users if u["risk"] in ("medium", "high")]
@@ -715,7 +729,7 @@ def anomaly_users(db: Session | None = None, risk_level: str = "",
     def produce() -> dict[str, Any]:
         cfg = load_config(db, base=default_settings)
         now = utcnow()
-        users, _meta = _collect_users(db, cfg, now, window=window)
+        users, _meta = _collect_users(db, cfg, now, window=window, with_timeline=False)
         lba_whitelist.apply(db, users)
         items = []
         for u in users:

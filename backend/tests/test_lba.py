@@ -197,7 +197,7 @@ def lba_users(monkeypatch):
     monkeypatch.setattr(lba, "_aggregate", fake_aggregate)
     monkeypatch.setattr(lba, "_store_has_rows", lambda *a, **k: True)
     monkeypatch.setattr(lba, "_users_from_store",
-                        lambda db, now, window, username=None: fake_aggregate(
+                        lambda db, now, window, username=None, **kwargs: fake_aggregate(
                             db=db, now=now, window=window, username=username))
     monkeypatch.setattr(lba, "_fetch_window", lambda *a, **k: [])
     return users

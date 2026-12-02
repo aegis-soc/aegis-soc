@@ -309,10 +309,13 @@ async function load(refresh = false) {
   if (!range.value) return
   loading.value = true
   try {
-    const ov = await lbaApi.loginOverview(range.value, refresh)
+    // 概览与异常列表互不依赖——并发发出，首屏耗时取 max 而非 sum
+    const [ov] = await Promise.all([
+      lbaApi.loginOverview(range.value, refresh),
+      loadList(refresh),
+    ])
     overview.value = ov
     await renderCharts()
-    await loadList(refresh)
   } catch (e) {
     console.error('[lba] 取数失败:', e) /* axios 错误拦截器已提示 */
   } finally {

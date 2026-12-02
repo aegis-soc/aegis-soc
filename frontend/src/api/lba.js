@@ -166,7 +166,8 @@ export const lbaApi = {
           high_risk_users: 3,
           window_desc: { window: range },
         })
-      : http.get('/lba/login/overview', { params: { range, refresh } }),
+      // 首屏聚合需扫描本地预聚合桶；15s 默认超时偏紧，单独放宽到 60s
+      : http.get('/lba/login/overview', { params: { range, refresh }, timeout: 60000 }),
 
   anomalyUsers: (params = {}) =>
     LBA_MOCK
@@ -178,12 +179,12 @@ export const lbaApi = {
           }))
           return { items, total: items.length, page: params.page || 1, page_size: params.page_size || 20 }
         })())
-      : http.get('/lba/login/anomaly-users', { params: { range: '24h', ...params } }),
+      : http.get('/lba/login/anomaly-users', { params: { range: '24h', ...params }, timeout: 60000 }),
 
   userProfile: (username, range = '7d') =>
     LBA_MOCK
       ? Promise.resolve(mockDetail(username))
-      : http.get(`/lba/profile/user/${encodeURIComponent(username)}`, { params: { range } }),
+      : http.get(`/lba/profile/user/${encodeURIComponent(username)}`, { params: { range }, timeout: 60000 }),
 
   // ---------------------------------------------------------------- 加白规则
   whitelist: () =>

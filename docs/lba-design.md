@@ -406,3 +406,29 @@ Graylog 网关日志自带 UA 分类字段（`ua_pc` / `ua_mobile` / `ua_feishu`
 
 - 写接口统一 `cache.delete_prefix("lba:")`，清掉 overview / anomaly / profile 全部缓存键；读键保持 `lba:overview:{range}` 等原结构。
 - 读 `lba:read`，写 `lba:write`；`operator` 角色补 `lba:write`，`auditor` 只读，admin 通配。
+
+---
+
+## 13. 首屏 timeout 修复（2026-12-02 真机反馈）
+
+### 13.1 根因
+
+默认打开「用户行为分析」时 `onMounted → load()` 会**串行**调用两个接口：`loginOverview` 与 `anomalyUsers`。二者各自执行一遍 `_collect_users`，把 24h 窗口内 25 个小时桶的 `events`（每桶封顶 200 条）全部 JSON 解析后并入用户时间线再排序。真机 87 用户 × 25 桶 × 200 ≈ 43 万条事件的解析与排序跑两遍，前端 axios 默认 15s 超时先到，表现为「默认界面还是 timeout」。
+
+### 13.2 三处修复
+
+| 层 | 改动 |
+|---|---|
+| 后端 | `_users_from_store` 新增 `with_timeline` 参数；概览 / 异常列表传 `False`，跳过 `timeline.extend` 与排序（这两个接口只用设备/IP/风险/归属地字段）。用户详情 `profile` 保持 `True`，时间线完整。 |
+| 后端 | `_collect_users` 每次实际读表打印 `LBA 取数 window=.. rows=.. users=.. timeline=.. cost=..ms`，真机可直接看耗时定位。 |
+| 前端 | `load()` 把概览与异常列表改为 `Promise.all` 并发，首屏耗时取 max 而非 sum；LBA 三个接口单独把 timeout 从 15s 放宽到 60s。 |
+
+### 13.3 口径影响（需知悉）
+
+概览与异常列表路径不再构建时间线，因此**白名单的事件级失败减免在这两个接口不生效**（`timeline=[]` → `white_event_count=0`）。影响有限且偏保守：
+
+- 全白用户仍 `fails=0`、风险直接 `low`，不受影响；
+- 部分白用户的失败数不再按白事件扣减（宁可少减免、不多放行）；
+- 用户详情页仍走完整时间线，事件级匹配与减免保持原行为。
+
+若后续需要概览也做精确事件级减免，应把该减免下沉到采集器写预聚合时完成，而不是在读路径重建时间线。
