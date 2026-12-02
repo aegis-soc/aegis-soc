@@ -1,8 +1,8 @@
 export default {
   range: {
     pick: 'Analysis window',
-    pickHint: 'Pick a window (1 hour / 24 hours / 7 days) to start the analysis — data is fetched from Graylog only after clicking, avoiding heavy queries on page enter',
-    '1h': 'Last hour', '24h': 'Last 24 hours', '7d': 'Last 7 days',
+    pickHint: 'Window: 1 hour / 24 hours / 7 days / 30 days — all read from local pre-aggregated data; "Refresh" re-reads the latest local data bypassing cache, never hits Graylog',
+    '1h': 'Last hour', '24h': 'Last 24 hours', '7d': 'Last 7 days', '30d': 'Last 30 days',
   },
   windowDesc: 'Window {start} ~ {end} · fetched {n} records · data span {first} ~ {last} · source {src}',
   source: { store: 'pre-aggregated store', live: 'live query', storePending: 'pre-aggregated (generating)' },

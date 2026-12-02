@@ -151,11 +151,12 @@ function mockDetail(username) {
 // 对外接口（契约：docs/lba-api.md）
 // ---------------------------------------------------------------------------
 
-// LBA 时间范围：页面按钮按需触发（1 小时 / 24 小时 / 7 天），点击才取数分析
-export const LBA_RANGES = ['1h', '24h', '7d']
+// LBA 时间范围：1h/24h/7d/30d 全部只读本地预聚合（不打 Graylog）
+export const LBA_RANGES = ['1h', '24h', '7d', '30d']
 
 export const lbaApi = {
-  loginOverview: (range = '24h') =>
+  // refresh=true 跳过后端缓存重读本地——前端「更新」按钮专用
+  loginOverview: (range = '24h', refresh = false) =>
     LBA_MOCK
       ? Promise.resolve({
           range,
@@ -165,7 +166,7 @@ export const lbaApi = {
           high_risk_users: 3,
           window_desc: { window: range },
         })
-      : http.get('/lba/login/overview', { params: { range } }),
+      : http.get('/lba/login/overview', { params: { range, refresh } }),
 
   anomalyUsers: (params = {}) =>
     LBA_MOCK

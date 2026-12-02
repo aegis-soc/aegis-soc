@@ -250,7 +250,7 @@ Graylog 原始列 → ① field_mapping(平台字段→厂商列, 页面可配)
 
 **采集器**（`lba_collector.py`，beat 每 5 分钟）：
 - 水位增量：`[watermark - 2min, now]`，重叠 2 分钟兜迟到记录，事件键去重保证不重复计数；
-- 空轮也推进水位，防扫描窗口膨胀；首轮无水位回填 7 天；
+- 空轮也推进水位，防扫描窗口膨胀；首轮无水位回填 30 天（2026-12-02 扩，支持页面 30d 窗口）；
 - 小时桶合并：requests/fails 计数 + ips(封顶 500)/devices(100)/domains(200)/events(200)/event_keys(1000) 明细快照——**防 TEXT 64KB 列被 NAT 出口型重度用户撑爆**；
 - 状态与水位在 `lba_collect_state`（按源一行），`GET /lba/collect/status` 可查。
 

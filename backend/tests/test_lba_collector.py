@@ -173,16 +173,17 @@ def test_overview_reads_store_and_falls_back(db, client, auth_headers, monkeypat
     assert resp.json()["data"]["window_desc"]["source"] == "store"
     lba.cache.delete("lba:overview:1h")      # 清缓存，下一分支才真正走取数
 
-    # 预聚合表清空 → 才回落实时聚合（_fetch_stream mock 成空，不报错）
+    # 预聚合表清空 → 所有窗口都返回 store_empty，绝不回落 Graylog（2026-12-02
+    # 全窗口 store-only：任何窗口实时拉 Graylog 都可能超前端 15s）
     db2 = _SL()
     try:
         db2.query(LbaUserHourly).delete()
         db2.commit()
     finally:
         db2.close()
-    monkeypatch.setattr(lba.patrol, "_fetch_stream", lambda *a, **k: ([], {"fetched": 0, "error": ""}))
+    lba.cache.delete("lba:overview:1h")
     resp = client.get("/api/v1/lba/login/overview?range=1h", headers=auth_headers)
-    assert resp.json()["data"]["window_desc"]["source"] == "live"
+    assert resp.json()["data"]["window_desc"]["source"] == "store_empty"
 
 
 def test_device_payload_tolerates_legacy_store_rows():

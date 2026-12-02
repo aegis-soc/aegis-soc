@@ -46,10 +46,11 @@ _MOBILE_UA_WORDS = ("mobile", "iphone", "ipad", "android", "openharmony")
 # 客户端分布展示顺序（overview.client_breakdown 按此排序，零值不返回）
 CLIENT_ORDER = ("feishu_mobile", "feishu_pc", "mobile", "pc", "feishu", "tablet", "unknown")
 
-# 窗口与限额：页面按需选 1 小时 / 24 小时 / 7 天，点击后才取数分析；
+# 窗口与限额：页面按需选 1 小时 / 24 小时 / 7 天 / 30 天，全部读本地预聚合；
 # 单次聚合最多拉 5000 条，配合缓存控制 MCP 压力
 RANGE_WINDOWS: dict[str, timedelta] = {
-    "1h": timedelta(hours=1), "24h": timedelta(hours=24), "7d": timedelta(days=7),
+    "1h": timedelta(hours=1), "24h": timedelta(hours=24),
+    "7d": timedelta(days=7), "30d": timedelta(days=30),
 }
 DEFAULT_RANGE = "24h"
 WINDOW_24H = timedelta(hours=24)
@@ -202,13 +203,15 @@ def _fetch_window(cfg: PatrolConfig, start: datetime, end: datetime) -> list[dic
     return records
 
 
-def _cached(key: str, ttl: int, producer) -> dict[str, Any]:
-    cached_value = cache.get(key)
-    if cached_value:
-        try:
-            return json.loads(cached_value)
-        except (ValueError, TypeError):
-            cache.delete(key)
+def _cached(key: str, ttl: int, producer, force: bool = False) -> dict[str, Any]:
+    """读缓存；force=True 时跳过缓存重算（前端「更新」按钮语义：重读本地数据）。"""
+    if not force:
+        cached_value = cache.get(key)
+        if cached_value:
+            try:
+                return json.loads(cached_value)
+            except (ValueError, TypeError):
+                cache.delete(key)
     data = producer()
     cache.set(key, json.dumps(data, ensure_ascii=False, default=str), ex=ttl)
     return data
@@ -575,22 +578,16 @@ def _store_has_rows(db: Session, now: datetime, window: timedelta) -> bool:
 def _collect_users(db: Session | None, cfg: PatrolConfig, now: datetime,
                    username: str | None = None,
                    window: timedelta = WINDOW_7D) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """统一取数入口：**store 优先**，无预聚合数据才回落实时聚合。
+    """统一取数入口：**100% 只读本地预聚合表，永不回落 Graylog**（2026-12-02 用户确认）。
 
-    2026-11-30 修订：旧策略「采集器 15 分钟内健康才读 store，否则回
-    Graylog 实时拉 24h/7d」——worker 一停摆，实时拉取超前端 15s 超时
-    直接报错。采集节奏 5 分钟，预聚合最多滞后 5 分钟；采集器停摆时数据
-    只是变旧而非变错，回 Graylog 只有超时一种结局。因此只要预聚合表里
-    有该窗口的数据就一律读 store，落库为空（首次部署）才走实时。
+    产品逻辑：后台 Beat 每 5 分钟从 Graylog 增量采集落 MySQL；页面所有窗口
+    （1h/24h/7d/30d）只读本地表——前端「更新」按钮语义=跳过缓存重读本地，
+    全程不打 Graylog。任何窗口实时拉 Graylog 都可能超前端 axios 15s 超时，
+    且预聚合滞后最多 5 分钟，回落没有价值。
 
-    两条路径产出同构 (users, meta)，meta.source 标明数据来源（store/live），
-    供前端诊断行展示——三个窗口数据异常时先看这个。
+    表空（首次部署/回填中）→ 空集 + source=store_empty（前端提示"数据生成中"）；
+    读异常 → 空集 + source=store_error。诊断行看 source 即可定位。
     """
-    # 24h/7d：强制只读本地预聚合，永不回落 Graylog。理由（2026-12-01 用户确认）：
-    # 实时拉 24h/7d 必超前端 axios 15s，且预聚合每 5 分钟一轮，滞后极小——
-    # 表空时返回空集 + source=store_empty（前端提示"数据生成中"），绝不打 Graylog。
-    # 只有 1h 在预聚合不可用时才回落实时（1h 数据量小，实时可秒回）。
-    long_window = window >= WINDOW_24H
     if db is not None:
         if _store_fresh(db, now) or _store_has_rows(db, now, window):
             try:
@@ -599,15 +596,11 @@ def _collect_users(db: Session | None, cfg: PatrolConfig, now: datetime,
                 return users, meta
             except Exception:
                 logger.warning("LBA 读取预聚合失败", exc_info=True)
-                if long_window:
-                    return [], _empty_meta("store_error")
-        elif long_window:
-            # 预聚合表空（首次部署/正在回填）：不回落 Graylog，返回空集
-            return [], _empty_meta("store_empty")
-    # 1h 或 db 为空：回落实时聚合
-    users, meta = _aggregate(db, cfg, now, username=username, window=window)
-    meta["source"] = "live"
-    return users, meta
+                return [], _empty_meta("store_error")
+        # 预聚合表空（首次部署/正在回填）：不回落 Graylog，返回空集
+        return [], _empty_meta("store_empty")
+    # db 为空（理论上不会发生）：返回空集，不打 Graylog
+    return [], _empty_meta("store_empty")
 
 
 def _empty_meta(source: str) -> dict[str, Any]:
@@ -658,7 +651,8 @@ def _range_of(range_key: str | None) -> str:
     return key
 
 
-def login_overview(db: Session | None = None, range_key: str = "") -> dict[str, Any]:
+def login_overview(db: Session | None = None, range_key: str = "",
+                   refresh: bool = False) -> dict[str, Any]:
     range_key = _range_of(range_key)
     cfg = load_config(db, base=default_settings)
     window = RANGE_WINDOWS[range_key]
@@ -698,11 +692,12 @@ def login_overview(db: Session | None = None, range_key: str = "") -> dict[str, 
             },
         }
 
-    return _cached(f"lba:overview:{range_key}", CACHE_TTL_OVERVIEW, produce)
+    return _cached(f"lba:overview:{range_key}", CACHE_TTL_OVERVIEW, produce, force=refresh)
 
 
 def anomaly_users(db: Session | None = None, risk_level: str = "",
-                  page: int = 1, page_size: int = 20, range_key: str = "") -> dict[str, Any]:
+                  page: int = 1, page_size: int = 20, range_key: str = "",
+                  refresh: bool = False) -> dict[str, Any]:
     if risk_level and risk_level not in RISK_LEVELS:
         raise BizError(f"risk_level 需为 {'/'.join(RISK_LEVELS)} 或留空", 400, 400)
     page = max(1, page)
@@ -740,11 +735,11 @@ def anomaly_users(db: Session | None = None, risk_level: str = "",
         return {"items": items[start:start + page_size], "total": total,
                 "page": page, "page_size": page_size}
 
-    return _cached(key, CACHE_TTL_OVERVIEW, produce)
+    return _cached(key, CACHE_TTL_OVERVIEW, produce, force=refresh)
 
 
 def user_profile(db: Session | None = None, username: str = "",
-                 range_key: str = "") -> dict[str, Any]:
+                 range_key: str = "", refresh: bool = False) -> dict[str, Any]:
     username = (username or "").strip()[:64]
     if not username:
         raise BizError("username 不能为空", 400, 400)
@@ -792,4 +787,4 @@ def user_profile(db: Session | None = None, username: str = "",
             "risk_history": [],            # 事件引擎未落地，v1 恒空
         }
 
-    return _cached(key, CACHE_TTL_PROFILE, produce)
+    return _cached(key, CACHE_TTL_PROFILE, produce, force=refresh)

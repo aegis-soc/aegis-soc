@@ -106,7 +106,7 @@
 
 ## 2.1 数据来源（lba-collector 预聚合）
 
-Beat 每 5 分钟跑 `aegis.run_lba_collect`，把零信任流增量预聚合到 `lba_user_hourly`（用户×小时：请求数/失败数/IP·设备·域名明细/时间线快照，事件键去重）。取数策略（2026-12-01 修订）：**24h/7d 强制只读本地预聚合表，永不回落 Graylog 实时查询**——实时拉 24h/7d 必超前端 15s 超时；表空（首次部署/回填中）时返回空集 + `source=store_empty`（前端提示"数据生成中"），采集器出错时 `source=store_error`。**仅 1h** 在预聚合不可用时回落实时（`source=live`，1h 数据量小可秒回）。`overview.window_desc.source` 标明当次来源：`store` / `store_empty` / `store_error` / `live`。
+Beat 每 5 分钟跑 `aegis.run_lba_collect`，把零信任流增量预聚合到 `lba_user_hourly`（用户×小时：请求数/失败数/IP·设备·域名明细/时间线快照，事件键去重）。取数策略（2026-12-02 修订）：**所有窗口（1h/24h/7d/30d）100% 只读本地预聚合表，永不回落 Graylog**——任何窗口实时拉 Graylog 都可能超前端 axios 15s；表空（首次部署/回填中）返回空集 + `source=store_empty`（前端提示"数据生成中"），读异常为 `source=store_error`。前端「更新」按钮传 `refresh=true` 跳过 Redis 缓存重读本地（不打 Graylog）；首次进入/切标签走缓存秒开。`overview.window_desc.source` 标明来源：`store` / `store_empty` / `store_error`（`live` 已废弃保留兼容）。首轮无水位回填 **30 天**（`FIRST_BACKFILL`）。
 
 ### GET /lba/collect/status
 
@@ -132,7 +132,7 @@ Beat 每 5 分钟跑 `aegis.run_lba_collect`，把零信任流增量预聚合到
 ## 4.1 时间范围参数（2026-11-28 修订）
 
 三个接口统一新增 ``range=1h|24h|7d`` 查询参数（默认 ``24h``）：页面按钮
-按需触发——进入页面不自动取数，点击「近 1 小时 / 近 24 小时 / 近 7 天」
+进入页面默认展示近 24 小时本地数据——「近 1 小时 / 近 24 小时 / 近 7 天 / 近 30 天」全部只读本地预聚合，点「更新」跳过缓存重读最新本地数据
 才从 Graylog 拉该窗口的日志分析。缓存键按 range 隔离。
 
 字段随窗口语义改名：``active_users_24h → active_users``、
@@ -144,7 +144,7 @@ Beat 每 5 分钟跑 `aegis.run_lba_collect`，把零信任流增量预聚合到
 
 ## 5. v1 实现口径（2026-11-26 后端落地说明）
 
-后端按需从零信任流聚合（复用巡检 MCP 基建，单次最多回看 7 天 / 5000 条，
+后台 Beat 每 5 分钟从零信任流增量聚合落库（复用巡检 MCP 基建，单轮回看最多 30 天 / 5000 条，
 Redis 缓存：overview/列表 120s、详情 60s）。lba-collector 落地前的降级口径：
 
 | 字段 | v1 行为 |

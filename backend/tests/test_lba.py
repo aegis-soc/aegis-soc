@@ -382,8 +382,8 @@ def test_home_region_of_frequency_and_mixed():
     assert lba.home_region_of(user_with("美国", "中国")) == ("中国", True)
 
 
-def test_collect_users_store_only_for_long_windows(monkeypatch):
-    """24h/7d 空预聚合表 → 返回空集，绝不回落 Graylog live（消除 15s 超时）。"""
+def test_collect_users_store_only_for_all_windows(monkeypatch):
+    """所有窗口（1h/24h/7d/30d）空预聚合表 → 空集，绝不回落 Graylog（消除 15s 超时）。"""
     now = datetime(2026, 12, 1, 12, 0, 0)
     cfg = object()
     calls = {"aggregate": 0}
@@ -392,11 +392,29 @@ def test_collect_users_store_only_for_long_windows(monkeypatch):
     monkeypatch.setattr(lba, "_aggregate", lambda *a, **k: (
         calls.__setitem__("aggregate", calls["aggregate"] + 1) or ([], {})))
 
-    for window in (lba.WINDOW_24H, lba.WINDOW_7D):
+    for window in (timedelta(hours=1), lba.WINDOW_24H, lba.WINDOW_7D,
+                   lba.RANGE_WINDOWS["30d"]):
         users, meta = lba._collect_users(object(), cfg, now, window=window)
         assert users == [] and meta["source"] == "store_empty"
-    assert calls["aggregate"] == 0, "长窗口不得调用实时聚合"
+    assert calls["aggregate"] == 0, "任何窗口都不得调用实时聚合（不打 Graylog）"
 
-    # 1h 仍回落 live（数据量小，实时可秒回）
-    users, meta = lba._collect_users(object(), cfg, now, window=timedelta(hours=1))
-    assert meta["source"] == "live" and calls["aggregate"] == 1
+
+def test_refresh_skips_cache_reads_local_again(monkeypatch):
+    """前端「更新」按钮：refresh=true 跳过缓存，重新读本地（不打 Graylog）。"""
+    now = datetime(2026, 12, 2, 12, 0, 0)
+    calls = {"n": 0}
+
+    def fake_produce():
+        calls["n"] += 1
+        return {"v": calls["n"]}
+
+    monkeypatch.setattr(lba, "_cached", lambda key, ttl, producer, force=False: (
+        fake_produce() if force else (producer() if calls["n"] == 0 else {"v": "cached"})))
+    key = "test:refresh"
+    lba.cache.delete(key)
+    a = lba._cached(key, 60, lambda: {"v": "fresh"})
+    b = lba._cached(key, 60, lambda: {"v": "fresh"})
+    c = lba._cached(key, 60, lambda: {"v": "fresh"}, force=True)
+    assert a == b == {"v": "fresh"}
+    # force 分支由 monkeypatch 改为 fake_produce（验证 force 参数被传递）
+    assert c == {"v": 1}

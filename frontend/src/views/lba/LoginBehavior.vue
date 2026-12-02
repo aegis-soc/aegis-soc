@@ -7,12 +7,12 @@
     <div class="top-bar">
       <span class="page-title">{{ t('lba.report.title') }}</span>
       <div class="top-actions">
-        <el-radio-group v-model="range" @change="load">
+        <el-radio-group v-model="range" @change="load(false)">
           <el-radio-button v-for="r in LBA_RANGES" :key="r" :value="r">
             {{ t('lba.range.' + r) }}
           </el-radio-button>
         </el-radio-group>
-        <el-button type="primary" :icon="Refresh" :loading="loading" @click="load">
+        <el-button type="primary" :icon="Refresh" :loading="loading" @click="load(true)">
           {{ t('lba.report.refresh') }}
         </el-button>
       </div>
@@ -213,14 +213,16 @@ async function renderCharts() {
                              countryChartData.value, countryColor)
 }
 
-async function load() {
+// refresh=true 仅跳过后端缓存重读本地预聚合，全程不打 Graylog——
+// 「更新」按钮专用；首次进入/切标签走缓存（秒开）。
+async function load(refresh = false) {
   if (!range.value) return
   loading.value = true
   try {
-    const ov = await lbaApi.loginOverview(range.value)
+    const ov = await lbaApi.loginOverview(range.value, refresh)
     overview.value = ov
     await renderCharts()
-    await loadList()
+    await loadList(refresh)
   } catch (e) {
     console.error('[lba] 取数失败:', e) /* axios 错误拦截器已提示 */
   } finally {
@@ -228,12 +230,12 @@ async function load() {
   }
 }
 
-async function loadList() {
+async function loadList(refresh = false) {
   listLoading.value = true
   try {
     const list = await lbaApi.anomalyUsers({
       range: range.value, risk_level: riskFilter.value || undefined,
-      page: 1, page_size: 20 })
+      page: 1, page_size: 20, refresh })
     rows.value = list.items
   } catch (e) {
     console.error('[lba] 列表取数失败:', e)

@@ -34,7 +34,7 @@ DEVICES_CAP = 100                  # 每小时桶设备明细封顶
 DEVICE_IPS_CAP = 50                # 单设备 IP 明细封顶
 DOMAINS_CAP = 200                  # 每小时桶域名计数封顶
 FETCH_LIMIT = lba.FETCH_LIMIT      # 单次拉取上限（与页面实时聚合同口径）
-FIRST_BACKFILL = timedelta(days=7)  # 首轮无水位时回填范围
+FIRST_BACKFILL = timedelta(days=30)  # 首轮无水位时回填范围（2026-12-02 扩到 30 天）
 CATCHUP_ROUNDS = 10                # 单轮采集的回溯补拉轮数（被截断时向更早分页）
 
 
