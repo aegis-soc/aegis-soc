@@ -535,6 +535,45 @@ class PatrolProbeIn(BaseModel):
     streams: list[PatrolStreamConfig] | None = None
 
 
+# ---------------- LBA 加白规则 ----------------
+class LbaWhitelistIn(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    field: str = Field(min_length=1, max_length=32)
+    operator: str = Field(min_length=1, max_length=16)
+    value: str = Field(min_length=1, max_length=255)
+    scope: str = Field(default="device", max_length=16)
+    enabled: bool = True
+    remark: str | None = Field(default=None, max_length=255)
+
+
+class LbaWhitelistOut(_Out):
+    id: int
+    name: str
+    field: str
+    operator: str
+    value: str
+    scope: str
+    enabled: int
+    builtin: int
+    remark: str | None = None
+    created_by: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class LbaWhitelistCheckIn(BaseModel):
+    """规则试匹配：只带要验证的字段，不落库。"""
+    ua_class: str | None = None
+    ua_raw: str | None = None
+    browser: str | None = None
+    username: str | None = None
+    src_ip: str | None = None
+    country: str | None = None
+    dst_domain: str | None = None
+    app_id: str | None = None
+    url: str | None = None
+
+
 # ---------------- 人机对话 ----------------
 class ChatAskIn(BaseModel):
     """一次提问。``session_id`` 为空表示开新会话。"""

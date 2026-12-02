@@ -28,7 +28,7 @@ from app.common import BizError
 from app.database import utcnow
 from app.config import settings as default_settings
 from app.models import LbaCollectState, LbaUserHourly
-from app.services import geoip, patrol
+from app.services import geoip, lba_whitelist, patrol
 
 import ipaddress
 import urllib.parse
@@ -367,17 +367,23 @@ def _public_device_count(user: dict[str, Any]) -> int:
 
 
 def _classify_risk(stats: dict[str, Any]) -> str:
+    """风险启发。加白启用后优先读 ``risk_*``（已剔除白设备/IP/事件）；
+    未启用或实时路径无 risk_* 时回退原字段，行为保持不变。"""
+    fails = stats.get("risk_fails", stats["fails_window"])
     if stats.get("coop_only"):
         # 协同客户端豁免：出口 IP 固定，多 IP/跨国属正常；仅保留失败次数判定
-        return "high" if stats["fails_window"] >= 10 else "low"
-    if stats["ip_count_7d"] == 0:
+        return "high" if fails >= 10 else "low"
+    if stats.get("risk_ip_count", stats["ip_count_7d"]) == 0:
         # 全内网访问：无公网足迹，跨 IP/跨国/一号多端均不计风险（2026-11-30
         # 真机反馈：3 台内网 PC 飞书被判 medium——内网多端是正常办公形态）
         return "low"
-    public_devices = _public_device_count(stats)
+    public_devices = stats.get("risk_public_devices")
+    if public_devices is None:
+        public_devices = _public_device_count(stats)
+    country_count = stats.get("risk_country_count", stats["country_count_7d"])
     if (public_devices >= HIGH_DEVICE_COUNT
-            or stats["country_count_7d"] >= HIGH_COUNTRY_COUNT
-            or stats["fails_window"] >= 10):
+            or country_count >= HIGH_COUNTRY_COUNT
+            or fails >= 10):
         return "high"
     if public_devices >= MEDIUM_DEVICE_COUNT:
         return "medium"
@@ -656,10 +662,10 @@ def login_overview(db: Session | None = None, range_key: str = "",
     range_key = _range_of(range_key)
     cfg = load_config(db, base=default_settings)
     window = RANGE_WINDOWS[range_key]
-
     def produce() -> dict[str, Any]:
         now = utcnow()
         users, meta = _collect_users(db, cfg, now, window=window)
+        lba_whitelist.apply(db, users)
         device_keys = {d["device_key"] for u in users for d in u["devices"].values()}
         pending = [u for u in users if u["risk"] in ("medium", "high")]
         # 客户端分布：窗口内设备数按判定树类型统计（飞书移动/飞书PC/移动/PC…）
@@ -710,6 +716,7 @@ def anomaly_users(db: Session | None = None, risk_level: str = "",
         cfg = load_config(db, base=default_settings)
         now = utcnow()
         users, _meta = _collect_users(db, cfg, now, window=window)
+        lba_whitelist.apply(db, users)
         items = []
         for u in users:
             if risk_level and u["risk"] != risk_level:
@@ -723,6 +730,8 @@ def anomaly_users(db: Session | None = None, risk_level: str = "",
                 "country_count_7d": u["country_count_7d"],
                 "home_region": u.get("home_region") or "未知",
                 "home_region_mixed": bool(u.get("home_region_mixed")),
+                "whitelisted": bool(u.get("whitelisted")),
+                "white_rules": u.get("white_rules") or [],
                 "pending_events": 0,          # 事件引擎未落地，v1 恒 0
                 "last_active": _fmt(u["last_active"]),
             })
@@ -754,6 +763,7 @@ def user_profile(db: Session | None = None, username: str = "",
         if not matches:
             raise BizError(f"用户 {username} 在所选时间范围内无行为记录", 404, 404)
         user = matches[0]
+        lba_whitelist.apply(db, matches)
         timeline = user["timeline"]
         entries: list[dict[str, Any]] = []
         for ev in timeline[:TIMELINE_MAX]:
@@ -775,6 +785,9 @@ def user_profile(db: Session | None = None, username: str = "",
         return {
             "username": user["username"], "display_name": user["display_name"],
             "range": range_key, "risk": user["risk"],
+            "whitelisted": bool(user.get("whitelisted")),
+            "white_rules": user.get("white_rules") or [],
+            "white_device_keys": user.get("white_device_keys") or [],
             "requests": user["requests_window"],
             "ip_count_7d": user["ip_count_7d"],
             "country_count_7d": user["country_count_7d"],

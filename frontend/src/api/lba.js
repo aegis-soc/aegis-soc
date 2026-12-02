@@ -184,4 +184,57 @@ export const lbaApi = {
     LBA_MOCK
       ? Promise.resolve(mockDetail(username))
       : http.get(`/lba/profile/user/${encodeURIComponent(username)}`, { params: { range } }),
+
+  // ---------------------------------------------------------------- 加白规则
+  whitelist: () =>
+    LBA_MOCK ? Promise.resolve(mockRules.slice()) : http.get('/lba/whitelist'),
+  whitelistCreate: (data) =>
+    LBA_MOCK
+      ? Promise.resolve(_mockAddRule(data))
+      : http.post('/lba/whitelist', data),
+  whitelistUpdate: (id, data) =>
+    LBA_MOCK
+      ? Promise.resolve(_mockUpdateRule(id, data))
+      : http.put(`/lba/whitelist/${id}`, data),
+  whitelistDelete: (id) =>
+    LBA_MOCK
+      ? Promise.resolve(_mockDeleteRule(id))
+      : http.delete(`/lba/whitelist/${id}`),
+  whitelistCheck: (ctx) =>
+    LBA_MOCK
+      ? Promise.resolve({ hit: false, rules: [] })
+      : http.post('/lba/whitelist/check', ctx),
+  presetFeishu: () =>
+    LBA_MOCK
+      ? Promise.resolve(_mockAddRule({ name: '飞书全系客户端（预设）', field: 'ua_class',
+          operator: 'in', value: 'feishu,feishu_mobile,feishu_pc', scope: 'device',
+          enabled: true, builtin: 1, remark: '飞书客户端全系豁免风险统计' }))
+      : http.post('/lba/whitelist/preset/feishu'),
+}
+
+// mock 规则存在内存里，弹窗增删启停可交互；刷新页面即还原（开发态足够）
+let mockRules = [{
+  id: 1, name: '飞书全系客户端（预设）', field: 'ua_class', operator: 'in',
+  value: 'feishu,feishu_mobile,feishu_pc', scope: 'device', enabled: false,
+  builtin: 1, remark: '内置预设：默认关闭', created_by: 'system',
+  created_at: '', updated_at: '',
+}]
+let mockRuleSeq = 2
+const _mockAddRule = (data) => {
+  if (data.builtin) {
+    const row = mockRules.find((r) => r.builtin)
+    if (row) { row.enabled = true; return { ...row } }
+  }
+  const row = { ...data, id: mockRuleSeq++, builtin: 0, created_by: 'demo' }
+  mockRules.push(row)
+  return { ...row }
+}
+const _mockUpdateRule = (id, data) => {
+  const row = mockRules.find((r) => r.id === id)
+  if (row) Object.assign(row, data)
+  return row ? { ...row } : null
+}
+const _mockDeleteRule = (id) => {
+  mockRules = mockRules.filter((r) => r.id !== id)
+  return { deleted: id }
 }

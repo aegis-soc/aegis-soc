@@ -360,3 +360,49 @@ Graylog 网关日志自带 UA 分类字段（`ua_pc` / `ua_mobile` / `ua_feishu`
 ### 11.3 「IP 变化」口径 ✅
 
 统一为 **7 天窗口内 `N个IP / M个国家`**（窗口天数进 `sys_config` 可调），所有出现该指标的地方（登录行为中心列表、用户详情、画像）同一口径。
+
+---
+
+## 12. 加白规则（2026-12-02 用户确认）
+
+### 12.1 决策
+
+| 决策点 | 结论 |
+|---|---|
+| 作用点 | **读时匹配**：规则存库，读数时对 `lba_user_hourly` 快照匹配；不动采集链路 |
+| 内置飞书预设 | 播种但**默认关闭**（`builtin=1, enabled=0`）；保留既有 `coop_only` 行为（跨 IP/跨国豁免、失败≥10 仍判高），用户点「一键加白飞书」才全豁免 |
+| 客户端分布图 | **不隐藏**白设备，分布图继续展示窗口内全量设备；白名单只改风险信号 |
+| 事实字段 | `device_count` / `ip_count_7d` / `timeline` / `client_breakdown` 保持全量，只写回 `risk_*` 字段供 `_classify_risk` 使用 |
+| 生效方式 | 写接口 `cache.delete_prefix("lba:")`，前端保存后强制重读；历史数据自愈，无需 TRUNCATE / 回填 |
+
+为什么读时而不是采集时：白名单口径会变（今天豁免飞书、明天豁免测试账号），写进预聚合表就要重跑历史；读时匹配 + 缓存键按规则失效，改动秒级生效。
+
+### 12.2 表：`lba_whitelist_rule`
+
+| 列 | 说明 |
+|---|---|
+| `name` / `field` / `operator` / `value` | 规则四要素；`in` 用英文逗号分隔 |
+| `scope` | `device` / `ip` / `event`，由字段语义自动推导，前端可选 |
+| `enabled` / `builtin` | 启停；内置预设可停用不可删 |
+| `remark` / `created_by` / `created_at` / `updated_at` | 审计 |
+
+支持字段：`ua_class`、`ua_raw`、`browser`、`browser_ver`、`username`、`managed`、`src_ip`、`country`、`city`、`isp`、`dst_domain`、`app_id`、`url`。
+算子：`eq`（等于）、`in`（属于）、`contains`（包含子串）、`prefix`（前缀）、`regex`（正则）、`cidr`（IP 网段）。大小写不敏感。
+
+内置预设：`field=ua_class, operator=in, value=feishu,feishu_mobile,feishu_pc, scope=device`。
+
+### 12.3 生效口径
+
+| 对象 | 判定 | 效果 |
+|---|---|---|
+| 白设备 | 设备上下文命中任一 `scope=device` 规则 | 不计入 `risk_public_devices` |
+| 白 IP | IP 上下文命中 `scope=ip` 规则，或该 IP 只被白设备使用过 | 不计入 `risk_ip_count` / `risk_country_count` |
+| 白事件 | 事件上下文命中 `scope=event` 规则，或 `src_ip` 已判白 | 失败数扣除该事件的 401/403 |
+| 全白用户 | 所有设备均白（或全部 IP 白且无设备） | `risk_fails=0`、风险直接 `low` |
+
+事件快照 `lba_user_hourly.events` 不含 `ua_class`/`ua_raw`，事件级只能按 IP / 域名 / app / URL 匹配；失败数减免是保守近似（events 封顶 200，宁可少减免、不多放行）。若将来需要精确到单条请求的 UA 豁免，给事件快照补 `ua_class` 即可，接口不变。
+
+### 12.4 缓存与权限
+
+- 写接口统一 `cache.delete_prefix("lba:")`，清掉 overview / anomaly / profile 全部缓存键；读键保持 `lba:overview:{range}` 等原结构。
+- 读 `lba:read`，写 `lba:write`；`operator` 角色补 `lba:write`，`auditor` 只读，admin 通配。

@@ -515,6 +515,24 @@ CREATE TABLE IF NOT EXISTS `lba_user_hourly` (
   KEY `idx_lba_user_hour_last_active` (`last_active`)
 ) ENGINE=InnoDB COMMENT='LBA 用户小时聚合';
 
+-- LBA 加白规则（读时匹配，命中不参与风险统计；缓存键带规则指纹，改规则立即生效）
+CREATE TABLE IF NOT EXISTS `lba_whitelist_rule` (
+  `id`          BIGINT      NOT NULL AUTO_INCREMENT,
+  `name`        VARCHAR(64)  NOT NULL COMMENT '规则名称',
+  `field`       VARCHAR(32)  NOT NULL COMMENT '匹配字段 ua_class/ua_raw/browser/username/src_ip/country/dst_domain/app_id/url',
+  `operator`    VARCHAR(16)  NOT NULL COMMENT '匹配方式 eq/in/contains/prefix/regex/cidr',
+  `value`       VARCHAR(255) NOT NULL COMMENT '匹配值，in 逗号分隔',
+  `scope`       VARCHAR(16)  NOT NULL DEFAULT 'device' COMMENT '作用层级 device/ip/event',
+  `enabled`     SMALLINT     NOT NULL DEFAULT 1 COMMENT '1 启用 0 停用',
+  `builtin`     SMALLINT     NOT NULL DEFAULT 0 COMMENT '1 内置预设（可停用不可删）',
+  `remark`      VARCHAR(255) NULL,
+  `created_by`  VARCHAR(64)  NULL,
+  `created_at`  DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updated_at`  DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  KEY `idx_lba_wl_enabled` (`enabled`)
+) ENGINE=InnoDB COMMENT='LBA 加白规则';
+
 -- LBA 采集器状态（按源一行）：增量水位 + 最近一轮结果
 CREATE TABLE IF NOT EXISTS `lba_collect_state` (
   `id`            BIGINT      NOT NULL AUTO_INCREMENT,

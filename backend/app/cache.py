@@ -47,6 +47,12 @@ class _MemoryBackend:
         with self._lock:
             self._data.pop(key, None)
 
+    def delete_prefix(self, prefix: str) -> None:
+        with self._lock:
+            for key in list(self._data):
+                if key.startswith(prefix):
+                    self._data.pop(key, None)
+
 
 class _RedisBackend:
     def __init__(self, client) -> None:
@@ -63,6 +69,11 @@ class _RedisBackend:
 
     def delete(self, key: str) -> None:
         self._client.delete(key)
+
+    def delete_prefix(self, prefix: str) -> None:
+        keys = self._client.keys(prefix + "*")
+        if keys:
+            self._client.delete(*keys)
 
 
 class Cache:
@@ -90,6 +101,10 @@ class Cache:
 
     def delete(self, key: str) -> None:
         self._backend.delete(key)
+
+    def delete_prefix(self, prefix: str) -> None:
+        """按前缀清缓存——加白规则变更后清 lba:* 让改动立即生效。"""
+        self._backend.delete_prefix(prefix)
 
     @property
     def kill_switch(self) -> bool:

@@ -157,3 +157,22 @@ Redis 缓存：overview/列表 120s、详情 60s）。lba-collector 落地前的
 | 匿名消息 | `username` 缺失/`-`/`anonymous` 的记录不进用户维度聚合 |
 | UA 派生 | `ua_class` 缺失时从 `ua_raw` 弱派生（feishu/mobile 关键字，否则 pc）；browser/主版本/OS 同 pipeline ztna.rules 口径 |
 | 设备指纹 | `sha1(username|ua_class|browser|browser_ver)`，spec §3.4 口径 |
+
+## 6. 加白规则接口（2026-12-02）
+
+读数接口（overview / anomaly-users / profile）的响应新增：`anomaly.items[]` 与 `profile` 返回 `whitelisted`（bool）、`white_rules`（命中规则名数组）；`profile` 另返 `white_device_keys`、`white_ips`。`device_count` / `ip_count_7d` 等事实字段不变。
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/lba/whitelist` | `lba:read` | 规则列表（含内置预设） |
+| POST | `/lba/whitelist` | `lba:write` | 新建规则；body 见下 |
+| PUT | `/lba/whitelist/{id}` | `lba:write` | 修改；内置预设仅允许启停与改备注 |
+| DELETE | `/lba/whitelist/{id}` | `lba:write` | 删除；内置预设返回 400 |
+| POST | `/lba/whitelist/check` | `lba:read` | 试匹配，body 为字段字典，返回 `{hit, rules}` |
+| POST | `/lba/whitelist/preset/feishu` | `lba:write` | 一键启用内置飞书预设（默认关闭） |
+
+新建/修改 body：`{name, field, operator, value, scope, enabled, remark?}`。`field ∈ {ua_class, ua_raw, browser, browser_ver, username, managed, src_ip, country, city, isp, dst_domain, app_id, url}`，`operator ∈ {eq, in, contains, prefix, regex, cidr}`，`scope ∈ {device, ip, event}`；非法值返回 400。
+
+规则变更立即清 `lba:*` 缓存，前端保存后调用「更新」强制重读本地数据即可看到新口径；历史数据自愈，无需重跑采集或 TRUNCATE。
+
+风险口径补充（2026-12-02）：启用加白后 `_classify_risk` 优先读 `risk_fails` / `risk_ip_count` / `risk_country_count` / `risk_public_devices`（已剔除白名单），未命中任何规则时这些字段等于原统计值，行为与 §5 完全一致。白设备不从客户端分布图隐藏。

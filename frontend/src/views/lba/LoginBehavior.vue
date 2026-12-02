@@ -12,6 +12,7 @@
             {{ t('lba.range.' + r) }}
           </el-radio-button>
         </el-radio-group>
+        <el-button :icon="Setting" @click="openWhitelist">{{ t('lba.whitelist.button') }}</el-button>
         <el-button type="primary" :icon="Refresh" :loading="loading" @click="load(true)">
           {{ t('lba.report.refresh') }}
         </el-button>
@@ -95,26 +96,115 @@
             <span v-else>{{ t('lba.anomaly.ipChange', { n: row.ip_count_7d, m: row.country_count_7d }) }}</span>
           </template>
         </el-table-column>
-        <el-table-column :label="t('lba.anomaly.col.risk')" width="100">
-          <template #default="{ row }"><el-tag :type="riskTag(row.risk)">{{ riskLabel(row.risk) }}</el-tag></template>
+        <el-table-column :label="t('lba.anomaly.col.risk')" width="120">
+          <template #default="{ row }">
+            <el-tag :type="riskTag(row.risk)">{{ riskLabel(row.risk) }}</el-tag>
+            <el-tooltip v-if="row.whitelisted || (row.white_rules && row.white_rules.length)"
+              :content="t('lba.whitelist.hitRules', { names: (row.white_rules || []).join('、') })"
+              placement="top">
+              <el-tag size="small" type="success" effect="plain" style="margin-left: 4px">{{ t('lba.whitelist.tag') }}</el-tag>
+            </el-tooltip>
+          </template>
         </el-table-column>
         <el-table-column :label="t('lba.anomaly.col.pending')" prop="pending_events" width="110" />
         <el-table-column :label="t('lba.anomaly.col.lastActive')" prop="last_active" width="180" />
-        <el-table-column :label="t('lba.anomaly.col.action')" width="110">
+        <el-table-column :label="t('lba.anomaly.col.action')" width="180">
           <template #default="{ row }">
             <el-button link type="primary" @click.stop="openDetail(row)">{{ t('lba.anomaly.viewDetail') }}</el-button>
+            <el-button link type="success" @click.stop="quickWhitelist(row)">{{ t('lba.whitelist.button') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
     </el-card>
+
+    <!-- 加白规则弹窗 -->
+    <el-dialog v-model="wlVisible" :title="t('lba.whitelist.title')" width="900px" destroy-on-close>
+      <div class="wl-toolbar">
+        <el-button type="primary" :icon="Plus" @click="openRuleDialog()">{{ t('lba.whitelist.add') }}</el-button>
+        <el-button :icon="CircleCheck" @click="enableFeishuPreset">{{ t('lba.whitelist.presetFeishu') }}</el-button>
+        <el-alert type="info" :closable="false" show-icon class="wl-alert"
+          :title="t('lba.whitelist.tip')" />
+      </div>
+      <el-table :data="wlRules" v-loading="wlLoading" size="small" border>
+        <el-table-column prop="name" :label="t('lba.whitelist.col.name')" min-width="150" show-overflow-tooltip />
+        <el-table-column :label="t('lba.whitelist.col.match')" min-width="230">
+          <template #default="{ row }">
+            <span class="mono">{{ row.field }}</span>
+            <span class="wl-op">{{ operatorLabel(row.operator) }}</span>
+            <span class="mono">{{ row.value }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="scope" :label="t('lba.whitelist.col.scope')" width="90">
+          <template #default="{ row }">{{ scopeLabel(row.scope) }}</template>
+        </el-table-column>
+        <el-table-column :label="t('lba.whitelist.col.enabled')" width="90">
+          <template #default="{ row }">
+            <el-switch :model-value="!!row.enabled" @change="(v) => toggleRule(row, v)" />
+          </template>
+        </el-table-column>
+        <el-table-column prop="remark" :label="t('lba.whitelist.col.remark')" min-width="150" show-overflow-tooltip />
+        <el-table-column :label="t('lba.whitelist.col.action')" width="120" fixed="right">
+          <template #default="{ row }">
+            <el-button v-if="!row.builtin" link type="primary" @click="openRuleDialog(row)">{{ t('lba.whitelist.edit') }}</el-button>
+            <el-popconfirm v-if="!row.builtin" :title="t('lba.whitelist.deleteConfirm')" @confirm="removeRule(row)">
+              <template #reference><el-button link type="danger">{{ t('lba.whitelist.delete') }}</el-button></template>
+            </el-popconfirm>
+            <el-tag v-else size="small" type="info" effect="plain">{{ t('lba.whitelist.builtin') }}</el-tag>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <template #footer>
+        <el-button @click="wlVisible = false">{{ t('common.action.close') }}</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 新增/编辑规则 -->
+    <el-dialog v-model="ruleVisible" :title="ruleForm.id ? t('lba.whitelist.edit') : t('lba.whitelist.add')"
+      width="540px" destroy-on-close>
+      <el-form :model="ruleForm" label-width="110px">
+        <el-form-item :label="t('lba.whitelist.form.name')" required>
+          <el-input v-model="ruleForm.name" maxlength="64" />
+        </el-form-item>
+        <el-form-item :label="t('lba.whitelist.form.field')" required>
+          <el-select v-model="ruleForm.field" style="width: 100%">
+            <el-option v-for="f in wlFields" :key="f" :value="f" :label="fieldLabel(f)" />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="t('lba.whitelist.form.operator')" required>
+          <el-select v-model="ruleForm.operator" style="width: 100%">
+            <el-option v-for="op in wlOperators" :key="op" :value="op" :label="operatorLabel(op)" />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="t('lba.whitelist.form.value')" required>
+          <el-input v-model="ruleForm.value" :placeholder="t('lba.whitelist.form.valueHint')" />
+        </el-form-item>
+        <el-form-item :label="t('lba.whitelist.form.scope')">
+          <el-select v-model="ruleForm.scope" style="width: 100%">
+            <el-option v-for="s in wlScopes" :key="s" :value="s" :label="scopeLabel(s)" />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="t('lba.whitelist.form.enabled')">
+          <el-switch v-model="ruleForm.enabled" />
+        </el-form-item>
+        <el-form-item :label="t('common.label.remark')">
+          <el-input v-model="ruleForm.remark" type="textarea" :rows="2" maxlength="255" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="ruleVisible = false">{{ t('common.action.cancel') }}</el-button>
+        <el-button type="primary" :loading="ruleSaving" @click="saveRule">{{ t('common.action.submit') }}</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { Refresh } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
+import { CircleCheck, Plus, Refresh, Setting } from '@element-plus/icons-vue'
 import * as echarts from 'echarts'
 import { LBA_MOCK, LBA_RANGES, lbaApi } from '../../api/lba'
 
@@ -249,6 +339,117 @@ function openDetail(row) {
                 query: range.value ? { range: range.value } : {} })
 }
 
+// ---------------------------------------------------------------- 加白规则
+const wlVisible = ref(false)
+const wlRules = ref([])
+const wlLoading = ref(false)
+const ruleVisible = ref(false)
+const ruleSaving = ref(false)
+const wlFields = ['ua_class', 'ua_raw', 'browser', 'browser_ver', 'username', 'managed',
+                  'src_ip', 'country', 'city', 'isp', 'dst_domain', 'app_id', 'url']
+const wlOperators = ['eq', 'in', 'contains', 'prefix', 'regex', 'cidr']
+const wlScopes = ['device', 'ip', 'event']
+const ruleForm = reactive({ id: null, name: '', field: 'ua_class', operator: 'in',
+                            value: '', scope: 'device', enabled: true, remark: '', builtin: 0 })
+
+const operatorLabel = (v) => pick('lba.whitelist.operator', v) || v
+const scopeLabel = (v) => pick('lba.whitelist.scope', v) || v
+const fieldLabel = (v) => pick('lba.whitelist.field', v) || v
+
+async function loadWhitelist() {
+  wlLoading.value = true
+  try {
+    wlRules.value = await lbaApi.whitelist()
+  } catch (e) {
+    console.error('[lba] 加白规则取数失败:', e)
+  } finally {
+    wlLoading.value = false
+  }
+}
+
+function openWhitelist() {
+  wlVisible.value = true
+  loadWhitelist()
+}
+
+function openRuleDialog(row = null) {
+  Object.assign(ruleForm, row ? {
+    id: row.id, name: row.name, field: row.field, operator: row.operator,
+    value: row.value, scope: row.scope, enabled: !!row.enabled,
+    remark: row.remark || '', builtin: row.builtin || 0,
+  } : {
+    id: null, name: '', field: 'ua_class', operator: 'in', value: '',
+    scope: 'device', enabled: true, remark: '', builtin: 0,
+  })
+  ruleVisible.value = true
+}
+
+// 异常列表行内快捷：预填「该用户账号」规则，打开表单让人工确认后保存
+function quickWhitelist(row) {
+  Object.assign(ruleForm, {
+    id: null, name: `${row.display_name || row.username} · 账号加白`,
+    field: 'username', operator: 'eq', value: row.username,
+    scope: 'device', enabled: true, remark: '', builtin: 0,
+  })
+  ruleVisible.value = true
+}
+
+async function saveRule() {
+  if (!ruleForm.name || !ruleForm.value) {
+    ElMessage.warning(t('lba.whitelist.form.required'))
+    return
+  }
+  ruleSaving.value = true
+  try {
+    const payload = { name: ruleForm.name, field: ruleForm.field, operator: ruleForm.operator,
+                      value: ruleForm.value, scope: ruleForm.scope, enabled: ruleForm.enabled,
+                      remark: ruleForm.remark || null }
+    if (ruleForm.id) await lbaApi.whitelistUpdate(ruleForm.id, payload)
+    else await lbaApi.whitelistCreate(payload)
+    ElMessage.success(t('lba.whitelist.saved'))
+    ruleVisible.value = false
+    await loadWhitelist()
+    await load(true)   // 后端写接口已清 lba:* 缓存，强制重读让口径立即刷新
+  } catch (e) {
+    console.error('[lba] 保存加白规则失败:', e)
+  } finally {
+    ruleSaving.value = false
+  }
+}
+
+async function toggleRule(row, enabled) {
+  try {
+    await lbaApi.whitelistUpdate(row.id, { name: row.name, field: row.field,
+      operator: row.operator, value: row.value, scope: row.scope,
+      enabled: !!enabled, remark: row.remark || null })
+    row.enabled = enabled ? 1 : 0
+    await load(true)
+  } catch (e) {
+    console.error('[lba] 切换加白规则失败:', e)
+  }
+}
+
+async function removeRule(row) {
+  try {
+    await lbaApi.whitelistDelete(row.id)
+    await loadWhitelist()
+    await load(true)
+  } catch (e) {
+    console.error('[lba] 删除加白规则失败:', e)
+  }
+}
+
+async function enableFeishuPreset() {
+  try {
+    await lbaApi.presetFeishu()
+    ElMessage.success(t('lba.whitelist.presetDone'))
+    await loadWhitelist()
+    await load(true)
+  } catch (e) {
+    console.error('[lba] 启用飞书预设失败:', e)
+  }
+}
+
 function onResize() {
   deviceChart?.resize()
   countryChart?.resize()
@@ -280,4 +481,8 @@ watch(() => overview.value, () => { renderCharts() })
 .card-head { display: flex; justify-content: space-between; align-items: center; }
 :deep(.clickable) { cursor: pointer; }
 .internal-only { color: var(--el-text-color-secondary); }
+.wl-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.wl-alert { flex: 1; padding: 4px 12px; }
+.mono { font-family: var(--font-mono, monospace); font-size: 12px; }
+.wl-op { color: var(--el-text-color-secondary); font-size: 12px; margin: 0 4px; }
 </style>

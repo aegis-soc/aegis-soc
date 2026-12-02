@@ -22,6 +22,7 @@ from app.models import (
     DeviceCapability,
     DevicePlugin,
     IpWhitelist,
+    LbaWhitelistRule,
     PolicyDeviceRel,
     SecurityDevice,
     SystemRole,
@@ -44,7 +45,7 @@ ROLES: list[dict[str, Any]] = [
         "permission_json": [
             "alert:*", "ioc:*", "whitelist:*", "device:*", "plugin:*",
             "policy:*", "task:*", "audit:read", "dashboard:read",
-            "inspection:read", "inspection:run", "lba:read", "chat:ask",
+            "inspection:read", "inspection:run", "lba:read", "lba:write", "chat:ask",
         ],
         "description": "日常告警处置、IOC 与策略管理",
     },
@@ -235,6 +236,27 @@ def _seed_whitelist(db: Session) -> None:
         )
 
 
+def _seed_lba_whitelist(db: Session) -> None:
+    """内置飞书加白预设：仅播种，默认关闭。
+
+    用户口径（2026-12-02）：预设默认关——保留现有 coop_only 行为（跨 IP/跨国
+    豁免但失败≥10 仍判高）；只有用户点「一键加白飞书」才启用，启用后飞书
+    设备/IP 全部不计入风险统计。已存在的规则不覆盖（用户可能已启停/改值）。
+    """
+    _get_or_create(
+        db,
+        LbaWhitelistRule,
+        lookup={"name": "飞书全系客户端（预设）", "builtin": 1},
+        defaults={
+            "field": "ua_class", "operator": "in",
+            "value": "feishu,feishu_mobile,feishu_pc",
+            "scope": "device", "enabled": 0, "builtin": 1,
+            "remark": "内置预设：飞书客户端全系豁免风险统计；默认关闭，可在行为分析页一键启用",
+            "created_by": "system",
+        },
+    )
+
+
 def _seed_admin(db: Session) -> None:
     _get_or_create(
         db,
@@ -270,6 +292,7 @@ def run_bootstrap() -> None:
         _seed_plugins(db)
         _seed_device_and_policy(db)
         _seed_whitelist(db)
+        _seed_lba_whitelist(db)
         _seed_admin(db)
         db.commit()
     logger.info("bootstrap 完成（环境：%s）", settings.app_env)

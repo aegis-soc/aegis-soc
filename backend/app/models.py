@@ -619,6 +619,30 @@ class LbaUserHourly(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
 
 
+class LbaWhitelistRule(Base):
+    """LBA 加白规则：读时匹配，命中的设备/IP/事件不参与风险统计。
+
+    为什么存规则而不是存结果：白名单随运维口径变化（今天豁免飞书、明天
+    豁免某测试账号），若采进预聚合表就必须重跑历史。读时匹配 + 缓存键带
+    规则指纹，规则一改立即生效，历史数据自愈。
+    """
+    __tablename__ = "lba_whitelist_rule"
+    __table_args__ = (Index("idx_lba_wl_enabled", "enabled"),)
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    field: Mapped[str] = mapped_column(String(32), nullable=False)       # ua_class / ua_raw / src_ip / ...
+    operator: Mapped[str] = mapped_column(String(16), nullable=False)    # eq / in / contains / prefix / regex / cidr
+    value: Mapped[str] = mapped_column(String(255), nullable=False)      # in 用逗号分隔
+    scope: Mapped[str] = mapped_column(String(16), nullable=False, default="device")  # device / ip / event
+    enabled: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1)
+    builtin: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
+    remark: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
 class LbaCollectState(Base):
     """LBA 采集器状态（按源一行）：增量水位与最近一轮结果。
 
