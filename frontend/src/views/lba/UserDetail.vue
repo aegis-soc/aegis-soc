@@ -22,6 +22,28 @@
       </el-descriptions-item>
     </el-descriptions>
 
+    <el-row :gutter="16" style="margin-top: 16px">
+      <el-col :span="8">
+        <el-card shadow="never" class="chart-card">
+          <template #header><span>{{ t('lba.detail.deviceChart') }}</span></template>
+          <div ref="deviceChartEl" class="chart-box">
+            <el-empty v-if="!deviceChartData.length" :description="t('lba.report.noData')" />
+          </div>
+        </el-card>
+      </el-col>
+      <el-col :span="16">
+        <el-card shadow="never" class="chart-card">
+          <template #header>
+            <span>{{ t('lba.detail.pathChart') }}</span>
+            <span class="dim" style="float: right; font-size: 12px">{{ t('lba.detail.pathChartHint') }}</span>
+          </template>
+          <div ref="pathChartEl" class="chart-box">
+            <el-empty v-if="!pathPoints.length" :description="t('lba.detail.pathEmpty')" />
+          </div>
+        </el-card>
+      </el-col>
+    </el-row>
+
     <el-card shadow="never" style="margin-top: 16px">
       <template #header><span>{{ t('lba.detail.timeline') }}</span></template>
       <el-empty v-if="!detail.timeline || !detail.timeline.length" :description="t('lba.detail.timelineEmpty')" />
@@ -92,10 +114,11 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import * as echarts from 'echarts'
 import { LBA_RANGES, lbaApi } from '../../api/lba'
 
 const { t, te } = useI18n()
@@ -112,6 +135,83 @@ const riskLabel = (v) => pick('enums.risk', v)
 const riskTag = (v) => ({ high: 'danger', medium: 'warning', low: 'success' }[v] || 'info')
 const timelineShown = computed(() => (detail.value.timeline || []).slice(0, timelineMax))
 
+// ---------------------------------------------------------------- 设备分布图
+const deviceChartEl = ref(null)
+let deviceChart = null
+const deviceChartData = computed(() => {
+  const counts = {}
+  for (const dev of (detail.value.devices || [])) {
+    const k = pick('lba.detail.deviceClassValue', dev.ua_class)
+    counts[k] = (counts[k] || 0) + 1
+  }
+  return Object.entries(counts).map(([name, value]) => ({ name, value }))
+})
+
+// ---------------------------------------------------------------- 访问路径图
+// 只需要目标域名 + 时间，按坐标展示：x=访问时间，y=域名，连线即访问路径。
+const pathChartEl = ref(null)
+let pathChart = null
+const pathPoints = computed(() => {
+  const pts = (detail.value.timeline || [])
+    .filter((ev) => ev.domain)
+    .map((ev) => ({ domain: ev.domain, ts: ev.ts }))
+    .sort((a, b) => a.ts - b.ts)                       // 按时间正序，连线才是路径
+  // 同一域名一小时内多次访问只保留首尾附近点，避免密集重叠；保留全部但限制条数
+  return pts.slice(-120)
+})
+
+const fmtClock = (ts) => new Date(ts).toLocaleString('zh-CN', { hour12: false })
+
+function renderCharts() {
+  if (deviceChartData.value.length && deviceChartEl.value) {
+    if (!deviceChart) deviceChart = echarts.init(deviceChartEl.value)
+    deviceChart.setOption({
+      tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
+      legend: { bottom: 0, textStyle: { fontSize: 11 } },
+      series: [{
+        type: 'pie', radius: ['40%', '68%'], center: ['50%', '44%'],
+        avoidLabelOverlap: true,
+        itemStyle: { borderRadius: 4, borderColor: '#fff', borderWidth: 2 },
+        label: { show: false },
+        data: deviceChartData.value,
+      }],
+    }, true)
+  }
+  if (pathPoints.value.length && pathChartEl.value) {
+    if (!pathChart) pathChart = echarts.init(pathChartEl.value)
+    const domains = [...new Set(pathPoints.value.map((p) => p.domain))]
+    pathChart.setOption({
+      tooltip: {
+        trigger: 'item',
+        formatter: (p) => `${p.value[1]}<br/>${fmtClock(p.value[0])}`,
+      },
+      grid: { left: 110, right: 20, top: 16, bottom: 28 },
+      xAxis: { type: 'time', splitLine: { show: true, lineStyle: { type: 'dashed' } } },
+      yAxis: {
+        type: 'category', data: domains,
+        axisLabel: { fontSize: 11, width: 100, overflow: 'truncate' },
+      },
+      series: [{
+        type: 'line', step: 'middle', showSymbol: true, symbolSize: 7,
+        lineStyle: { width: 2, color: '#409eff' },
+        itemStyle: { color: '#409eff' },
+        data: pathPoints.value.map((p) => [p.ts, p.domain]),
+      }],
+    }, true)
+  }
+}
+
+function onResize() {
+  deviceChart?.resize()
+  pathChart?.resize()
+}
+
+onBeforeUnmount(() => {
+  deviceChart?.dispose()
+  pathChart?.dispose()
+  window.removeEventListener('resize', onResize)
+})
+
 const fmtTs = (ts) => {
   const d = new Date(ts)
   const p = (n) => String(n).padStart(2, '0')
@@ -122,6 +222,8 @@ async function load() {
   loading.value = true
   try {
     detail.value = await lbaApi.userProfile(route.params.username, range.value)
+    await nextTick()
+    renderCharts()
   } catch (e) { console.error('[lba] 详情取数失败:', e) /* axios 错误拦截器已提示 */ } finally { loading.value = false }
 }
 
@@ -132,12 +234,17 @@ async function blockIp(ip) {
   } catch (e) { /* 取消 */ }
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  window.addEventListener('resize', onResize)
+})
 </script>
 
 <style scoped>
 .head { display: flex; align-items: center; gap: 10px; }
 .head-name { font-size: 18px; font-weight: 600; }
+.chart-card { height: 320px; }
+.chart-box { height: 250px; }
 .device-card { border: 1px solid #ebeef5; border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; }
 .device-card:last-child { margin-bottom: 0; }
 .device-head { display: flex; align-items: center; gap: 8px; }

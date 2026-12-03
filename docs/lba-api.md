@@ -211,3 +211,15 @@ Redis 缓存：overview/列表 120s、详情 60s）。lba-collector 落地前的
 - 传 `risk_level=low` 时不截断。
 
 `GET /lba/profile/user/{username}` 不受影响：精确查该用户全量小时桶，时间线完整。
+
+## 9. 用户搜索接口（2026-12-03）
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/lba/search?q=&limit=20` | `lba:read` | 按用户名/展示名模糊，或按源 IP 精确 |
+
+- 输入是合法 IP（`ipaddress` 校验）时按 `lba_user_hourly.ips` JSON 的 **key 边界**匹配（`%"ip":%`），`1.2.3.4` 不会误命中 `11.2.3.4`；否则按 username/display_name `LIKE %q%`。
+- 同一用户跨小时桶命中聚合为一条，按最近活跃倒序，`limit` 封顶 50。
+- 返回：`[{username, display_name, last_active, match_type: "ip"|"text"}]`；只读本地预聚合，不打 Graylog。
+
+用户详情接口 `GET /lba/profile/user/{username}` 响应不变；前端新增的两张图均由现有 `devices` / `timeline`（ts + 清洗后 domain）字段驱动，无需新字段。

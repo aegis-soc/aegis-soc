@@ -46,6 +46,13 @@ def user_profile(username: str, range: str = "", refresh: bool = False,
     return ok(lba.user_profile(db, username, range_key=range, refresh=refresh))
 
 
+@router.get("/search")
+def search_users(q: str = "", limit: int = 20, db: Session = Depends(get_db),
+                 _=Depends(require_perms("lba:read"))):
+    """按用户名/展示名或源 IP 搜索用户（只读本地预聚合）。"""
+    return ok(lba.search_users(db, q=q, limit=limit))
+
+
 @router.get("/collect/status")
 def collect_status(db: Session = Depends(get_db),
                    _=Depends(require_perms("lba:read"))):

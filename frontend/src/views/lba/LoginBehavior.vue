@@ -7,6 +7,19 @@
     <div class="top-bar">
       <span class="page-title">{{ t('lba.report.title') }}</span>
       <div class="top-actions">
+        <el-autocomplete
+          v-model="searchText" :fetch-suggestions="doSearch" :trigger-on-focus="false"
+          :placeholder="t('lba.search.placeholder')" clearable class="search-box"
+          @select="onSearchSelect">
+          <template #prefix><el-icon><Search /></el-icon></template>
+          <template #default="{ item }">
+            <div class="search-item">
+              <span>{{ item.username }}</span>
+              <span v-if="item.display_name" class="dim">{{ item.display_name }}</span>
+              <span class="search-meta">{{ item.match_type === 'ip' ? t('lba.search.byIp') : t('lba.search.byName') }} · {{ item.last_active }}</span>
+            </div>
+          </template>
+        </el-autocomplete>
         <el-radio-group v-model="range" @change="load(false)">
           <el-radio-button v-for="r in LBA_RANGES" :key="r" :value="r">
             {{ t('lba.range.' + r) }}
@@ -214,7 +227,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
-import { CircleCheck, Plus, Refresh, Setting } from '@element-plus/icons-vue'
+import { CircleCheck, Plus, Refresh, Search, Setting } from '@element-plus/icons-vue'
 import * as echarts from 'echarts'
 import { LBA_MOCK, LBA_RANGES, lbaApi } from '../../api/lba'
 
@@ -227,6 +240,27 @@ const loading = ref(false)
 const listLoading = ref(false)
 const riskFilter = ref('')
 const range = ref('24h')          // 进入页面默认 24h 总报表（store-only，秒开）
+const searchText = ref('')
+
+// ---------------------------------------------------------------- 用户搜索
+async function doSearch(query, cb) {
+  const q = (query || '').trim()
+  if (q.length < 2) { cb([]); return }
+  try {
+    const list = await lbaApi.searchUsers(q, 20)
+    cb((list || []).map((u) => ({ ...u, value: u.username })))
+  } catch (e) {
+    console.error('[lba] 搜索失败:', e)
+    cb([])
+  }
+}
+
+function onSearchSelect(item) {
+  if (!item || !item.username) return
+  router.push({ path: `/lba/user/${encodeURIComponent(item.username)}`,
+                query: { range: range.value } })
+  searchText.value = ''
+}
 
 const deviceChartEl = ref(null)
 const countryChartEl = ref(null)
@@ -484,6 +518,9 @@ watch(() => overview.value, () => { renderCharts() })
 .top-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .page-title { font-size: 18px; font-weight: 600; }
 .top-actions { display: flex; align-items: center; gap: 12px; }
+.search-box { width: 240px; }
+.search-item { display: flex; align-items: center; gap: 8px; }
+.search-meta { margin-left: auto; color: var(--el-text-color-secondary); font-size: 12px; }
 .kpi-card { text-align: center; }
 .chart-box { height: 260px; }
 .window-desc { color: #909399; font-size: 12px; margin: 8px 4px 0; }

@@ -21,7 +21,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.cache import cache
@@ -951,3 +951,46 @@ def user_profile(db: Session | None = None, username: str = "",
         }
 
     return _cached(key, CACHE_TTL_PROFILE, produce, force=refresh)
+
+
+def search_users(db: Session | None = None, q: str = "",
+                 limit: int = 20) -> list[dict[str, Any]]:
+    """按用户名/展示名或源 IP 搜索用户（只读预聚合表，不打 Graylog）。
+
+    输入是 IP 时按 ``ips`` JSON 的 key 边界匹配（``"1.2.3.4":``），避免
+    1.2.3.4 误命中 11.2.3.4；否则按用户名/展示名模糊匹配。同一用户在多个
+    小时桶命中时按 username 聚合成一条，返回最近活跃时间。
+    """
+    q = (q or "").strip()[:128]
+    if not q or db is None:
+        return []
+    limit = min(max(1, limit), 50)
+
+    try:
+        ipaddress.ip_address(q)
+        is_ip = True
+    except ValueError:
+        is_ip = False
+
+    if is_ip:
+        # JSON key 边界匹配：文本形如 {"10.1.2.3": {...}}，前后补 % 且要求
+        # key 结尾紧跟 ":，避免 1.2.3.4 误命中 11.2.3.4。IPv6 同理。
+        rows = (db.query(LbaUserHourly.username, LbaUserHourly.display_name,
+                         func.max(LbaUserHourly.last_active).label("last"))
+                .filter(LbaUserHourly.ips.like(f'%"{q}":%'))
+                .group_by(LbaUserHourly.username, LbaUserHourly.display_name)
+                .order_by(func.max(LbaUserHourly.last_active).desc())
+                .limit(limit).all())
+    else:
+        like = f"%{q}%"
+        rows = (db.query(LbaUserHourly.username, LbaUserHourly.display_name,
+                         func.max(LbaUserHourly.last_active).label("last"))
+                .filter(or_(LbaUserHourly.username.like(like),
+                            LbaUserHourly.display_name.like(like)))
+                .group_by(LbaUserHourly.username, LbaUserHourly.display_name)
+                .order_by(func.max(LbaUserHourly.last_active).desc())
+                .limit(limit).all())
+
+    return [{"username": r.username, "display_name": r.display_name or "",
+             "last_active": _fmt(r.last), "match_type": "ip" if is_ip else "text"}
+            for r in rows]

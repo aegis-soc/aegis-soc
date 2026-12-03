@@ -15,6 +15,11 @@ export default {
     noData: 'No data',
     storeEmpty: 'Local pre-aggregated data is not ready yet (initial deploy or backfilling). 24h/7d read local data only — click Refresh later to retry.',
   },
+  search: {
+    placeholder: 'Search username / source IP',
+    byIp: 'Matched by IP',
+    byName: 'Matched by name',
+  },
   kpi: {
     activeUsers: 'Active users today',
     devices: 'Devices identified',
@@ -62,6 +67,10 @@ export default {
     statDevices: 'Devices',
     statFails: '401/403 failures',
     statReason: 'Risk basis',
+    deviceChart: 'Device type mix',
+    pathChart: 'Access path (destination domain × time)',
+    pathChartHint: 'Connected in time order — domain and time only',
+    pathEmpty: 'No access records with a domain in this window',
     timeline: 'Access timeline (last 24h)',
     timelineLimit: 'Showing latest {n} records; use log trace for full history',
     timelineEmpty: 'No access records in the last 24 hours',

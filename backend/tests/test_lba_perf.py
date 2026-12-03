@@ -105,3 +105,44 @@ def test_anomaly_low_fill(monkeypatch):
     # 显式筛 low 时不做截断
     result_low = lba.anomaly_users(db=None, risk_level="low", range_key="24h")
     assert result_low["total"] == 30
+
+
+# ---------------------------------------------------------------- 用户/IP 搜索
+def test_search_by_username_and_ip():
+    """搜索：用户名模糊 + IP 精确（JSON key 边界，避免子串误命中）。"""
+    import json
+    _reset_db()
+    with SessionLocal() as db:
+        db.add(LbaUserHourly(
+            username="zhangsan", display_name="张三",
+            bucket=NOW - timedelta(hours=1), requests=10, fails=0,
+            ips=json.dumps({"10.1.2.3": {"internal": True}, "8.8.8.8": {}}),
+            devices="{}", events="[]", event_keys="[]", last_active=NOW))
+        db.add(LbaUserHourly(
+            username="lisi", display_name="李四",
+            bucket=NOW - timedelta(hours=2), requests=5, fails=0,
+            ips=json.dumps({"110.1.2.3": {}}),
+            devices="{}", events="[]", event_keys="[]",
+            last_active=NOW - timedelta(minutes=30)))
+        db.commit()
+
+        by_name = lba.search_users(db, "zhang")
+        assert len(by_name) == 1 and by_name[0]["username"] == "zhangsan"
+        assert by_name[0]["match_type"] == "text"
+
+        by_cn = lba.search_users(db, "李四")
+        assert len(by_cn) == 1 and by_cn[0]["username"] == "lisi"
+
+        by_ip = lba.search_users(db, "10.1.2.3")
+        assert len(by_ip) == 1 and by_ip[0]["username"] == "zhangsan"
+        assert by_ip[0]["match_type"] == "ip"
+        # IP 子串不能误命中 110.1.2.3
+        assert "lisi" not in {u["username"] for u in by_ip}
+
+        assert lba.search_users(db, "") == []
+
+
+def test_search_api(client, auth_headers):
+    resp = client.get("/api/v1/lba/search?q=nobody", headers=auth_headers)
+    assert resp.status_code == 200
+    assert resp.json()["data"] == []

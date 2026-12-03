@@ -15,6 +15,11 @@ export default {
     noData: '暂无数据',
     storeEmpty: '本地预聚合数据尚未生成（首次部署或回填中）。24h/7d 仅读取本地数据，请稍后点「更新」重试。',
   },
+  search: {
+    placeholder: '搜索用户名 / 源 IP',
+    byIp: '按 IP 命中',
+    byName: '按名称命中',
+  },
   kpi: {
     activeUsers: '今日活跃用户',
     devices: '识别设备数量',
@@ -62,6 +67,10 @@ export default {
     statDevices: '设备数',
     statFails: '401/403 失败',
     statReason: '判定依据',
+    deviceChart: '设备类型分布',
+    pathChart: '访问路径图（目标域名 × 时间）',
+    pathChartHint: '按时间先后连线，仅展示目标域名与时间',
+    pathEmpty: '所选时间范围内没有带域名的访问记录',
     timeline: '最近 24 小时访问时间线',
     timelineLimit: '仅展示最近 {n} 条，完整记录请使用日志溯源',
     timelineEmpty: '最近 24 小时无访问记录',

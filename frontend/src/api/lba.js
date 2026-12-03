@@ -188,6 +188,16 @@ export const lbaApi = {
       ? Promise.resolve(mockDetail(username))
       : http.get(`/lba/profile/user/${encodeURIComponent(username)}`, { params: { range }, timeout: 60000 }),
 
+  // 搜索用户：用户名/展示名模糊，或源 IP 精确匹配
+  searchUsers: (q, limit = 20) =>
+    LBA_MOCK
+      ? Promise.resolve(USERS.filter((u) =>
+          (u.username || '').includes(q) || (u.display_name || '').includes(q)
+        ).slice(0, limit).map((u) => ({ username: u.username,
+          display_name: u.display_name || '', last_active: fmt(u.last_active),
+          match_type: 'text' })))
+      : http.get('/lba/search', { params: { q, limit }, timeout: 60000 }),
+
   // ---------------------------------------------------------------- 加白规则
   whitelist: () =>
     LBA_MOCK ? Promise.resolve(mockRules.slice()) : http.get('/lba/whitelist'),
