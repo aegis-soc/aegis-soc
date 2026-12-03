@@ -1,0 +1,22 @@
+export default {
+  desc: 'Reports read local pre-aggregated data only (refreshed every 5 min). "Refresh" skips cache and rereads local data — no Graylog query.',
+  storeEmpty: 'Local pre-aggregated data is not ready yet (first deploy or collector running). Click "Refresh" later.',
+  windowDesc: 'Window {start} ~ {end} · {rows} hourly buckets · source {src}',
+  kpi: {
+    requests: 'Total events',
+    srcIps: 'Attack source IPs',
+    actions: 'Action types',
+    severities: 'Severity types',
+  },
+  actionChart: 'Action breakdown (raw action value)',
+  severityChart: 'Severity breakdown (raw severity value)',
+  trendChart: 'Event volume trend (hourly)',
+  topIpTitle: 'Top attack source IPs',
+  topIpHint: 'Sorted by event count; block with one click',
+  col: { ip: 'Source IP', count: 'Events', oper: 'Actions' },
+  block: 'Block',
+  blockConfirm: 'Submit this attack IP to the blocking workflow?',
+  blockRemark: 'Source: Edge analysis - {source}',
+  blockDone: 'Blocking request submitted',
+  collectStatus: 'Collector: last status {status} · last run {at} · {rows} records fetched',
+}

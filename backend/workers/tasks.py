@@ -249,3 +249,19 @@ def run_lba_collect_task() -> dict[str, Any]:
         return run_collect(db, trigger="cron")
     finally:
         db.close()
+
+
+@celery_app.task(name="aegis.run_edge_collect")
+def run_edge_collect_task() -> dict[str, Any]:
+    """边界采集器：Beat 每 5 分钟唤醒，IPS/WAF/NTA 流增量预聚合落 MySQL。
+
+    逐源采集（只处理勾了「边界分析」用途且已绑定的源），分析页只读本地表，
+    秒开且不打 Graylog。
+    """
+    from app.services.edge_collector import run_collect
+
+    db = SessionLocal()
+    try:
+        return run_collect(db, trigger="cron")
+    finally:
+        db.close()

@@ -306,7 +306,7 @@
 
         <el-form-item :label="t('logSources.form.purpose')">
           <el-checkbox-group v-model="form.purpose">
-            <el-checkbox v-for="p in ['lba', 'patrol', 'soar']" :key="p" :value="p">
+            <el-checkbox v-for="p in ['lba', 'patrol', 'soar', 'edge']" :key="p" :value="p">
               {{ t(`logSources.purpose.${p}`) }}
             </el-checkbox>
           </el-checkbox-group>

@@ -619,6 +619,57 @@ class LbaUserHourly(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
 
 
+class EdgeEventHourly(Base):
+    """边界安全产品（IPS/WAF/NTA）：源 × 小时预聚合行（edge-collector 落库）。
+
+    为什么按源×小时：分析页窗口是 1h/24h/7d/30d，天粒度下 1h 窗口会把整天
+    算进去；小时行让四个窗口都能按整桶聚合。原始日志不落库，行内只存：
+    - ``requests``：窗口内事件数（按事件键去重，跨轮重叠不虚增）；
+    - ``src_ips``：JSON {攻击IP: count}——Top 攻击 IP 与攻击 IP 总数；
+    - ``actions``：JSON {动作值: count}——取契约字段 action 原值汇总；
+    - ``severities``：JSON {级别: count}——按 severity 原值汇总。
+    页面读数时跨行 union 计数，秒开且不受 Graylog 单次 5000 条截断。
+    """
+    __tablename__ = "edge_event_hourly"
+    __table_args__ = (
+        UniqueConstraint("source_code", "bucket", name="uk_edge_source_hour"),
+        Index("idx_edge_hour_bucket", "bucket"),
+        Index("idx_edge_hour_source", "source_code", "bucket"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    source_code: Mapped[str] = mapped_column(String(32), nullable=False)   # ips / waf / nta
+    bucket: Mapped[datetime] = mapped_column(DateTime, nullable=False)     # 小时起点（UTC naive）
+    requests: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    src_ips: Mapped[str | None] = mapped_column(Text, nullable=True)       # JSON {ip: count}
+    actions: Mapped[str | None] = mapped_column(Text, nullable=True)       # JSON {action: count}
+    severities: Mapped[str | None] = mapped_column(Text, nullable=True)    # JSON {severity: count}
+    event_keys: Mapped[str | None] = mapped_column(Text, nullable=True)    # JSON [key,...] 去重
+    last_active: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class EdgeCollectState(Base):
+    """边界采集器状态（按源一行）：增量水位与最近一轮结果。
+
+    水位语义同 LBA：``watermark`` = 已合并记录的最大 ``seen_at``；每轮取
+    ``[watermark - 重叠, now]``，重叠 + 事件键去重，迟到记录不丢、边界不重计。
+    """
+    __tablename__ = "edge_collect_state"
+    __table_args__ = (UniqueConstraint("source_code", name="uk_edge_collect_source"),)
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    source_code: Mapped[str] = mapped_column(String(32), nullable=False)   # ips / waf / nta
+    watermark: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # ok / error / skipped
+    last_message: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    fetched_total: Mapped[int] = mapped_column(BigIntPK, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
 class LbaWhitelistRule(Base):
     """LBA 加白规则：读时匹配，命中的设备/IP/事件不参与风险统计。
 

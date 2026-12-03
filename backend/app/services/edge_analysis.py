@@ -1,0 +1,170 @@
+"""边界安全产品分析（IPS/WAF/NTA）：只读 edge_event_hourly 的统计报表。
+
+口径（2026-12-03 用户确认）：
+- 四个窗口 1h/24h/7d/30d 全部只读本地预聚合，不打 Graylog（秒开、不 timeout）；
+- 表空/采集器未跑 → source=store_empty，前端提示「数据生成中」；
+- 统计维度：攻击源 IP 数、action 原值分类汇总、severity 分布、请求总量、
+  按小时趋势、Top 攻击 IP（可一键加黑）。
+"""
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime, timedelta
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from app.common import BizError
+from app.database import utcnow
+from app.models import EdgeCollectState, EdgeEventHourly
+from app.services import lba
+
+logger = logging.getLogger("aegis")
+
+# 与 LBA 共用窗口定义与缓存工具，保证四个窗口口径一致
+RANGE_WINDOWS = lba.RANGE_WINDOWS
+CACHE_TTL = lba.CACHE_TTL_OVERVIEW
+TOP_IP_LIMIT = 10
+TREND_MAX = 60                      # 趋势最多 60 个小时点（30d 下采样）
+
+
+def _load_json(text: str | None, default: Any) -> Any:
+    if not text:
+        return default
+    try:
+        return json.loads(text)
+    except (ValueError, TypeError):
+        return default
+
+
+def _range_of(range_key: str | None) -> str:
+    key = (range_key or "24h").strip().lower()
+    if key not in RANGE_WINDOWS:
+        raise BizError(f"range 需为 {'/'.join(RANGE_WINDOWS)}", 400, 400)
+    return key
+
+
+def _source_of(db: Session, source_code: str) -> dict[str, Any]:
+    """数据源状态：逐源一行，无记录视为未采集。"""
+    state = db.query(EdgeCollectState).filter_by(source_code=source_code).first()
+    return {
+        "source_code": source_code,
+        "watermark": lba._fmt(state.watermark) if state and state.watermark else "",
+        "last_run_at": lba._fmt(state.last_run_at) if state and state.last_run_at else "",
+        "last_status": (state.last_status or "") if state else "",
+        "last_message": (state.last_message or "") if state else "",
+        "fetched_total": state.fetched_total if state else 0,
+    }
+
+
+def collect_status(db: Session) -> dict[str, Any]:
+    """边界采集器状态（诊断/页面用）。"""
+    from app.services import edge_collector
+    return edge_collector.collect_status(db)
+
+
+def overview(db: Session | None = None, source_code: str = "", range_key: str = "",
+             refresh: bool = False) -> dict[str, Any]:
+    """单源统计报表：只读本地预聚合，返回攻击IP/动作/级别/趋势/Top IP。"""
+    code = (source_code or "").strip().lower()
+    if code not in ("ips", "waf", "nta"):
+        raise BizError(f"source 需为 ips/waf/nta，收到 {code or '空'}", 400, 400)
+    key_range = _range_of(range_key)
+    window = RANGE_WINDOWS[key_range]
+
+    def produce() -> dict[str, Any]:
+        now = utcnow()
+        start = now - window
+        rows = db.query(EdgeEventHourly).filter(
+            EdgeEventHourly.source_code == code,
+            EdgeEventHourly.bucket >= start - timedelta(hours=1),
+            EdgeEventHourly.bucket <= now,
+        ).all()
+
+        src_ips: dict[str, int] = {}
+        actions: dict[str, int] = {}
+        severities: dict[str, int] = {}
+        trend: dict[str, int] = {}
+        requests = 0
+        for row in rows:
+            ips = _load_json(row.src_ips, {})
+            acts = _load_json(row.actions, {})
+            sevs = _load_json(row.severities, {})
+            # 小时桶整体纳入（含边界桶）。明细存在桶级，无法按事件时间精确裁剪；
+            # 宁可多算一小时也不漏攻击 IP，与页面「保守不放过」口径一致。
+            delta = row.requests
+            requests += delta
+            for ip, cnt in ips.items():
+                src_ips[ip] = src_ips.get(ip, 0) + int(cnt)
+            for act, cnt in acts.items():
+                actions[act] = actions.get(act, 0) + int(cnt)
+            for sev, cnt in sevs.items():
+                severities[sev] = severities.get(sev, 0) + int(cnt)
+            bucket_key = row.bucket.strftime("%Y-%m-%d %H:00")
+            trend[bucket_key] = trend.get(bucket_key, 0) + delta
+
+        top_ips = [{"ip": ip, "count": cnt} for ip, cnt in
+                   sorted(src_ips.items(), key=lambda kv: -kv[1])[:TOP_IP_LIMIT]]
+        trend_items = [{"hour": h, "count": trend[h]} for h in sorted(trend)]
+        if len(trend_items) > TREND_MAX:
+            step = len(trend_items) / TREND_MAX
+            trend_items = [trend_items[int(i * step)] for i in range(TREND_MAX)]
+
+        source = "store" if rows else "store_empty"
+        return {
+            "source_code": code,
+            "range": key_range,
+            "source": source,
+            "requests_total": requests,
+            "src_ip_count": len(src_ips),
+            "action_breakdown": dict(sorted(actions.items(), key=lambda kv: -kv[1])),
+            "severity_breakdown": dict(sorted(severities.items(), key=lambda kv: -kv[1])),
+            "top_ips": top_ips,
+            "trend": trend_items,
+            "window_desc": {
+                "window": key_range,
+                "window_start": lba._fmt(start), "window_end": lba._fmt(now),
+                "rows": len(rows),
+                "data_first_seen": lba._fmt(min((r.bucket for r in rows), default=None)) if rows else "",
+                "data_last_seen": lba._fmt(max((r.last_active for r in rows), default=None)) if rows else "",
+            },
+            "collect": _source_of(db, code),
+        }
+
+    return lba._cached(f"edge:overview:{code}:{key_range}", CACHE_TTL, produce, force=refresh)
+
+
+def sources(db: Session | None = None) -> dict[str, Any]:
+    """可分析数据源清单：purpose 含 edge 且已配置的源，驱动前端动态菜单。
+
+    即使未配置也返回占位（configured=false），前端可提示「待接入」但不给入口。
+    """
+    from app.services import patrol, patrol_settings
+    cfg = patrol.load_config(db)
+    streams = cfg.streams
+    items: list[dict[str, Any]] = []
+    for stream in streams:
+        code = str(stream.get("source_code") or "").lower()
+        purposes = {str(p).lower() for p in (stream.get("purpose") or [])}
+        if code not in ("ips", "waf", "nta") or "edge" not in purposes:
+            continue
+        configured = bool(stream.get("stream_id") or stream.get("query"))
+        items.append({
+            "source_code": code,
+            "label": stream.get("label") or code.upper(),
+            "configured": configured,
+            "enabled": bool(stream.get("enabled", True)),
+            "health": {
+                "state": "active" if configured and stream.get("enabled", True) else "pending",
+            },
+        })
+    # 去重（同 source_code 只保留一条）并按固定顺序展示
+    seen: set[str] = set()
+    ordered: list[dict[str, Any]] = []
+    for code in ("ips", "waf", "nta"):
+        for item in items:
+            if item["source_code"] == code and code not in seen:
+                seen.add(code)
+                ordered.append(item)
+    return {"items": ordered, "total": len(ordered)}

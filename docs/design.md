@@ -365,6 +365,7 @@ Graylog 原始列 → ① field_mapping(平台字段→厂商列, 页面可配)
 | 日志源与字段规范 | `docs/log-source-spec.md` |
 | 日志巡检 | `docs/graylog-patrol.md`、`docs/graylog-config-guide.md` |
 | LBA 设计 | `docs/lba-design.md` |
+| 边界分析（IPS/WAF/NTA） | `docs/edge-analysis.md` |
 | AI 巡检 | `docs/ai-inspection.md` |
 | 对话 DSL | `docs/chat-nlq.md` |
 | 插件开发 | `docs/plugin-dev.md` 及 plugins-*.md |

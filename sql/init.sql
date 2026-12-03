@@ -547,3 +547,37 @@ CREATE TABLE IF NOT EXISTS `lba_collect_state` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_lba_collect_source` (`source_code`)
 ) ENGINE=InnoDB COMMENT='LBA 采集器状态';
+
+-- 边界安全产品（IPS/WAF/NTA）源 × 小时预聚合（edge-collector 落库，页面只读本地）
+CREATE TABLE IF NOT EXISTS `edge_event_hourly` (
+  `id`           BIGINT       NOT NULL AUTO_INCREMENT,
+  `source_code`  VARCHAR(32)  NOT NULL COMMENT 'ips / waf / nta',
+  `bucket`       DATETIME     NOT NULL COMMENT '小时起点（UTC）',
+  `requests`     INT          NOT NULL DEFAULT 0 COMMENT '窗口内事件数（事件键去重）',
+  `src_ips`      TEXT         NULL COMMENT 'JSON {攻击IP: count}',
+  `actions`      TEXT         NULL COMMENT 'JSON {action 原值: count}',
+  `severities`   TEXT         NULL COMMENT 'JSON {severity 原值: count}',
+  `event_keys`   TEXT         NULL COMMENT 'JSON 事件去重键，封顶 1000',
+  `last_active`  DATETIME     NOT NULL,
+  `created_at`   DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updated_at`   DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_edge_source_hour` (`source_code`, `bucket`),
+  KEY `idx_edge_hour_bucket` (`bucket`),
+  KEY `idx_edge_hour_source` (`source_code`, `bucket`)
+) ENGINE=InnoDB COMMENT='边界安全产品事件小时预聚合';
+
+-- 边界采集器状态（按源一行）：增量水位 + 最近一轮结果
+CREATE TABLE IF NOT EXISTS `edge_collect_state` (
+  `id`            BIGINT      NOT NULL AUTO_INCREMENT,
+  `source_code`   VARCHAR(32) NOT NULL COMMENT 'ips / waf / nta',
+  `watermark`     DATETIME    NULL COMMENT '已合并记录的最大 seen_at',
+  `last_run_at`   DATETIME    NULL,
+  `last_status`   VARCHAR(16) NULL COMMENT 'ok / error / skipped',
+  `last_message`  VARCHAR(255) NULL,
+  `fetched_total` BIGINT      NOT NULL DEFAULT 0,
+  `created_at`    DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updated_at`    DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_edge_collect_source` (`source_code`)
+) ENGINE=InnoDB COMMENT='边界采集器状态';

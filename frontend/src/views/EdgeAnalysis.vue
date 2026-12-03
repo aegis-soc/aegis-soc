@@ -1,75 +1,230 @@
 <template>
-  <div class="edge">
-    <el-card shadow="never">
-      <div class="head">
-        <div class="badge">{{ t('guide.edge.building') }}</div>
-        <div class="title">{{ t(meta.titleKey) }}</div>
-        <div class="sub">{{ t(meta.descKey) }}</div>
+  <div v-loading="loading">
+    <div class="top-bar">
+      <div>
+        <div class="page-title">{{ meta.label }}</div>
+        <div class="sub">{{ t('edge.desc') }}</div>
       </div>
-      <el-descriptions :column="1" border class="info">
-        <el-descriptions-item :label="t('guide.edge.source')">
-          <span class="mono">{{ meta.source }}</span>
-        </el-descriptions-item>
-        <el-descriptions-item :label="t('guide.edge.plan')">
-          <ul class="plan">
-            <li v-for="(k, i) in meta.planKeys" :key="i">{{ t(k) }}</li>
-          </ul>
-        </el-descriptions-item>
-        <el-descriptions-item :label="t('guide.edge.now')">{{ t('guide.edge.nowDesc') }}</el-descriptions-item>
-      </el-descriptions>
-      <div class="actions">
-        <el-button type="primary" plain size="small" @click="$router.push('/log-sources')">
-          {{ t('guide.edge.checkSource') }}
-        </el-button>
-        <el-button plain size="small" @click="$router.push('/patrol')">
-          {{ t('guide.edge.toPatrol') }}
+      <div class="top-actions">
+        <el-radio-group v-model="range" @change="load(false)">
+          <el-radio-button v-for="r in LBA_RANGES" :key="r" :value="r">
+            {{ t('lba.range.' + r) }}
+          </el-radio-button>
+        </el-radio-group>
+        <el-button type="primary" :icon="Refresh" :loading="loading" @click="load(true)">
+          {{ t('lba.report.refresh') }}
         </el-button>
       </div>
+    </div>
+
+    <el-alert v-if="overview.source === 'store_empty'" type="info" :closable="false" show-icon
+      :title="t('edge.storeEmpty')" style="margin-bottom: 16px" />
+
+    <div class="window-desc" v-if="overview.window_desc">
+      {{ t('edge.windowDesc', {
+        start: overview.window_desc.window_start, end: overview.window_desc.window_end,
+        rows: overview.window_desc.rows, src: t('lba.source.' + overview.source) }) }}
+    </div>
+
+    <el-row :gutter="12">
+      <el-col :span="6" v-for="card in kpiCards" :key="card.key">
+        <el-card shadow="never" class="kpi-card">
+          <div class="kpi-num" :class="card.tone">{{ card.value }}</div>
+          <div class="kpi-label">{{ card.label }}</div>
+        </el-card>
+      </el-col>
+    </el-row>
+
+    <el-row :gutter="12" style="margin-top: 12px">
+      <el-col :span="12">
+        <el-card shadow="never">
+          <template #header><span>{{ t('edge.actionChart') }}</span></template>
+          <div ref="actionChartEl" class="chart-box"></div>
+          <el-empty v-if="!actionData.length" :description="t('lba.report.noData')" />
+        </el-card>
+      </el-col>
+      <el-col :span="12">
+        <el-card shadow="never">
+          <template #header><span>{{ t('edge.severityChart') }}</span></template>
+          <div ref="severityChartEl" class="chart-box"></div>
+          <el-empty v-if="!severityData.length" :description="t('lba.report.noData')" />
+        </el-card>
+      </el-col>
+    </el-row>
+
+    <el-card shadow="never" style="margin-top: 12px">
+      <template #header><span>{{ t('edge.trendChart') }}</span></template>
+      <div ref="trendChartEl" class="trend-box"></div>
+      <el-empty v-if="!trendData.length" :description="t('lba.report.noData')" />
     </el-card>
+
+    <el-card shadow="never" style="margin-top: 12px">
+      <template #header>
+        <div class="card-head">
+          <span>{{ t('edge.topIpTitle') }}</span>
+          <span class="dim">{{ t('edge.topIpHint') }}</span>
+        </div>
+      </template>
+      <el-table :data="overview.top_ips || []" size="small" v-loading="listLoading">
+        <el-table-column :label="t('edge.col.ip')" prop="ip" min-width="180" />
+        <el-table-column :label="t('edge.col.count')" prop="count" width="120" sortable />
+        <el-table-column :label="t('edge.col.oper')" width="140">
+          <template #default="{ row }">
+            <el-button link type="danger" size="small" @click="blockIp(row.ip)">
+              {{ t('edge.block') }}
+            </el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-card>
+
+    <div class="collect" v-if="overview.collect">
+      {{ t('edge.collectStatus', {
+        status: overview.collect.last_status || '-',
+        at: overview.collect.last_run_at || '-',
+        rows: overview.collect.fetched_total }) }}
+    </div>
   </div>
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import * as echarts from 'echarts'
+import { nextTick, onBeforeUnmount, onMounted, computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
-
-// 三个边界产品分析占位页共用本组件，路由 /analysis/:module 以 props 传入
-// 模块定位与规划能力先静态写死，实装时替换为各自的分析视图
-const CONFIG = {
-  ips: {
-    titleKey: 'guide.edge.ips.title',
-    descKey: 'guide.edge.ips.desc',
-    source: 'Graylog · IPS 告警流',
-    planKeys: ['guide.edge.ips.p1', 'guide.edge.ips.p2', 'guide.edge.ips.p3'],
-  },
-  waf: {
-    titleKey: 'guide.edge.waf.title',
-    descKey: 'guide.edge.waf.desc',
-    source: 'Graylog · WAF 告警流',
-    planKeys: ['guide.edge.waf.p1', 'guide.edge.waf.p2', 'guide.edge.waf.p3'],
-  },
-  situ: {
-    titleKey: 'guide.edge.situ.title',
-    descKey: 'guide.edge.situ.desc',
-    source: 'Graylog · 态势感知告警流',
-    planKeys: ['guide.edge.situ.p1', 'guide.edge.situ.p2', 'guide.edge.situ.p3'],
-  },
-}
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Refresh } from '@element-plus/icons-vue'
+import { api } from '../api'
+import { LBA_RANGES } from '../api/lba'
 
 const { t } = useI18n()
 const route = useRoute()
-const meta = computed(() => CONFIG[route.params.module] || CONFIG.ips)
+
+const source = computed(() => (route.params.module || 'ips').toLowerCase())
+const SOURCE_LABELS = { ips: 'menu.ipsAnalysis', waf: 'menu.wafAnalysis', nta: 'menu.situAnalysis' }
+const meta = computed(() => ({ label: t(SOURCE_LABELS[source.value] || 'menu.edgeAnalysis') }))
+
+const range = ref('24h')
+const loading = ref(false)
+const listLoading = ref(false)
+const overview = ref({})
+
+const kpiCards = computed(() => {
+  const ov = overview.value
+  return [
+    { key: 'req', value: ov.requests_total ?? '-', label: t('edge.kpi.requests') },
+    { key: 'ip', value: ov.src_ip_count ?? '-', label: t('edge.kpi.srcIps'), tone: 'danger' },
+    { key: 'action', value: Object.keys(ov.action_breakdown || {}).length,
+      label: t('edge.kpi.actions') },
+    { key: 'sev', value: Object.keys(ov.severity_breakdown || {}).length,
+      label: t('edge.kpi.severities') },
+  ]
+})
+
+const actionData = computed(() => toChartData(overview.value.action_breakdown))
+const severityData = computed(() => toChartData(overview.value.severity_breakdown))
+const trendData = computed(() => (overview.value.trend || []).map((x) => ({ hour: x.hour, value: x.count })))
+
+function toChartData(breakdown) {
+  return Object.entries(breakdown || {}).map(([k, v]) => ({ key: k, name: k, value: v }))
+}
+
+const PIE_COLORS = ['#5470c6', '#91cc75', '#fac858', '#ee6666', '#73c0de', '#3ba272', '#fc8452']
+let actionChart = null
+let severityChart = null
+let trendChart = null
+const actionChartEl = ref(null)
+const severityChartEl = ref(null)
+const trendChartEl = ref(null)
+
+function renderPie(el, instance, data) {
+  if (!el || !data.length) { if (instance) instance.clear(); return instance }
+  const chart = instance || echarts.init(el)
+  chart.setOption({
+    tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
+    legend: { type: 'scroll', orient: 'vertical', right: 8, top: 'middle',
+      textStyle: { color: '#606266', fontSize: 12 } },
+    color: data.map((d, i) => PIE_COLORS[i % PIE_COLORS.length]),
+    series: [{
+      type: 'pie', radius: ['42%', '68%'], center: ['38%', '50%'],
+      avoidLabelOverlap: true,
+      itemStyle: { borderColor: '#fff', borderWidth: 2 },
+      label: { show: false },
+      emphasis: { label: { show: true, fontSize: 13, fontWeight: 'bold' } },
+      data: data.map((d) => ({ name: d.name, value: d.value })),
+    }],
+  }, true)
+  return chart
+}
+
+function renderTrend(el, instance, data) {
+  if (!el || !data.length) { if (instance) instance.clear(); return instance }
+  const chart = instance || echarts.init(el)
+  chart.setOption({
+    tooltip: { trigger: 'axis' },
+    grid: { left: 48, right: 20, top: 24, bottom: 40 },
+    xAxis: { type: 'category', data: data.map((d) => d.hour), axisLabel: { fontSize: 11, rotate: 30 } },
+    yAxis: { type: 'value', minInterval: 1 },
+    series: [{ type: 'bar', data: data.map((d) => d.value), itemStyle: { color: '#5470c6' } }],
+  }, true)
+  return chart
+}
+
+async function renderCharts() {
+  await nextTick()
+  actionChart = renderPie(actionChartEl.value, actionChart, actionData.value)
+  severityChart = renderPie(severityChartEl.value, severityChart, severityData.value)
+  trendChart = renderTrend(trendChartEl.value, trendChart, trendData.value)
+}
+
+async function load(refresh = false) {
+  loading.value = true
+  try {
+    const data = await api.edgeOverview(source.value, range.value, refresh)
+    overview.value = data || {}
+    await renderCharts()
+  } catch (e) {
+    console.error('[edge] 取数失败:', e)
+  } finally {
+    loading.value = false
+  }
+}
+
+async function blockIp(ip) {
+  try {
+    await ElMessageBox.confirm(t('edge.blockConfirm'), ip, { type: 'warning' })
+    await api.addIocIp({ ioc_type: 'IP', ioc_value: ip,
+      remark: t('edge.blockRemark', { source: meta.value.label }) })
+    ElMessage.success(t('edge.blockDone'))
+  } catch (e) { /* 取消或失败已提示 */ }
+}
+
+function onResize() {
+  actionChart?.resize(); severityChart?.resize(); trendChart?.resize()
+}
+
+onMounted(load)
+onMounted(() => window.addEventListener('resize', onResize))
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', onResize)
+  actionChart?.dispose(); severityChart?.dispose(); trendChart?.dispose()
+})
+watch(() => overview.value, () => { renderCharts() })
 </script>
 
 <style scoped>
-.edge { max-width: 860px; }
-.head { padding: 8px 4px 4px; }
-.badge { display: inline-block; font-size: 11px; color: #854f0b; background: #faeeda; border-radius: 4px; padding: 2px 8px; margin-bottom: 8px; }
-.title { font-size: 18px; font-weight: 600; }
-.sub { font-size: 13px; color: #606266; margin-top: 6px; line-height: 1.6; }
-.info { margin-top: 16px; }
-.plan { margin: 0; padding-left: 16px; line-height: 1.8; }
-.mono { font-family: var(--el-font-family-mono, monospace); font-size: 12px; }
-.actions { margin-top: 16px; }
+.top-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+.page-title { font-size: 18px; font-weight: 600; }
+.sub { font-size: 13px; color: #606266; margin-top: 6px; }
+.top-actions { display: flex; align-items: center; gap: 12px; }
+.kpi-card { text-align: center; }
+.chart-box { height: 260px; }
+.trend-box { height: 240px; }
+.window-desc { color: #909399; font-size: 12px; margin: 8px 4px 12px; }
+.kpi-num { font-size: 28px; font-weight: 600; line-height: 1.3; }
+.kpi-num.danger { color: #f56c6c; }
+.kpi-label { color: #909399; font-size: 13px; margin-top: 4px; }
+.card-head { display: flex; justify-content: space-between; align-items: center; }
+.dim { color: #909399; font-size: 12px; font-weight: 400; }
+.collect { color: #909399; font-size: 12px; margin-top: 12px; }
 </style>

@@ -1,0 +1,22 @@
+export default {
+  desc: '统计报表仅读取本地预聚合数据（每 5 分钟更新）；点「更新」跳过缓存重读最新本地数据，不打 Graylog',
+  storeEmpty: '本地预聚合数据尚未生成（首次部署或采集器运行中）。请稍后点「更新」重试。',
+  windowDesc: '统计窗口 {start} ~ {end} · {rows} 个小时桶 · 来源 {src}',
+  kpi: {
+    requests: '事件总量',
+    srcIps: '攻击源 IP 数',
+    actions: '动作分类数',
+    severities: '级别分类数',
+  },
+  actionChart: '动作分类分布（action 原值）',
+  severityChart: '严重级别分布（severity 原值）',
+  trendChart: '事件量时间趋势（按小时）',
+  topIpTitle: 'Top 攻击源 IP',
+  topIpHint: '按事件数排序，可一键加入封禁黑名单',
+  col: { ip: '来源 IP', count: '事件数', oper: '操作' },
+  block: '封禁',
+  blockConfirm: '确认将该攻击 IP 提交封禁流程？',
+  blockRemark: '来源：边界分析 - {source}',
+  blockDone: '已提交封禁申请',
+  collectStatus: '采集器：最近状态 {status} · 最近运行 {at} · 累计取回 {rows} 条',
+}

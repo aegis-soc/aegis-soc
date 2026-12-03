@@ -66,6 +66,12 @@ export const api = {
   logSourceUpdate: (code, data) => http.put(`/log-sources/${code}`, data),
   logSourceProbe: (code, params) => http.post(`/log-sources/${code}/probe`, null, { params, timeout: 60000 }),
 
+  // 边界安全产品分析（IPS/WAF/NTA）：只读本地预聚合
+  edgeSources: () => http.get('/edge/sources', { timeout: 60000 }),
+  edgeOverview: (source, range, refresh = false) =>
+    http.get('/edge/overview', { params: { source, range, refresh }, timeout: 60000 }),
+  edgeCollectStatus: () => http.get('/edge/collect-status', { timeout: 60000 }),
+
   chatAsk: (data) => http.post('/chat/ask', data, { timeout: 120000 }),
   chatSessions: () => http.get('/chat/sessions'),
   chatSession: (id) => http.get(`/chat/sessions/${id}`),

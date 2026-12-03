@@ -79,6 +79,7 @@ export default {
     lba: 'LBA behavior',
     patrol: 'Log patrol',
     soar: 'SOAR blocking',
+    edge: 'Edge analysis',
   },
   action: {
     edit: 'Edit',

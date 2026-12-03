@@ -76,7 +76,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessageBox } from 'element-plus'
@@ -89,7 +89,7 @@ const router = useRouter()
 
 // 菜单只存 key，文案在语言包里——加一种语言不用碰这个文件
 // 分组顺序即产品数据流：接入（Graylog）→ 分析（AI）→ 处置（封禁）
-const menus = [
+const baseMenus = [
   { path: '/guide', titleKey: 'menu.guide', icon: 'Compass' },
   { path: '/dashboard', titleKey: 'menu.dashboard', icon: 'Odometer' },
   {
@@ -109,6 +109,7 @@ const menus = [
       },
       {
         index: 'g-ai-edge', titleKey: 'menu.edgeAnalysis', icon: 'DataBoard',
+        // 静态兜底：接口失败/首次部署时仍显示三个规范源；成功时用 edgeItems 覆盖
         children: [
           { path: '/analysis/ips', titleKey: 'menu.ipsAnalysis', icon: 'Lock' },
           { path: '/analysis/waf', titleKey: 'menu.wafAnalysis', icon: 'Umbrella' },
@@ -146,6 +147,21 @@ const menus = [
     ],
   },
 ]
+
+// 边界分析子菜单：由 /edge/sources 动态生成（purpose 含 edge 且已配置的源），
+// 新接一个设备配好 stream_id 就自动多一个入口；接口失败时保留上面的静态兜底。
+const edgeItems = ref([])
+const EDGE_ICONS = { ips: 'Lock', waf: 'Umbrella', nta: 'View' }
+const EDGE_TITLE_KEYS = {
+  ips: 'menu.ipsAnalysis', waf: 'menu.wafAnalysis', nta: 'menu.situAnalysis',
+}
+const menus = computed(() => {
+  if (!edgeItems.value.length) return baseMenus
+  return baseMenus.map((group) => group.index === 'g-ai-edge'
+    ? { ...group, children: edgeItems.value }
+    : group)
+})
+
 const activeMenu = computed(() => route.path)
 
 // 只展开当前页面所在分组（含嵌套子组），其余收起——一级菜单少一半，扫一眼就能定位
@@ -198,7 +214,26 @@ async function refreshStatus() {
     store.buildTime = status.build_time || ''
   } catch (e) { /* 已由拦截器提示 */ }
 }
-onMounted(refreshStatus)
+
+async function refreshEdgeSources() {
+  try {
+    const data = await api.edgeSources()
+    const items = (data?.items || []).filter((s) => s.configured && s.enabled)
+    edgeItems.value = items.map((s) => {
+      const code = s.source_code
+      return {
+        path: `/analysis/${code}`,
+        // 已知三类源走 i18n；新接入的源用后端 label 作 titleKey（i18n 找不到键时原样显示）
+        titleKey: EDGE_TITLE_KEYS[code] || s.label || code.toUpperCase(),
+        icon: EDGE_ICONS[code] || 'DataBoard',
+      }
+    })
+  } catch (e) { /* 失败保留静态兜底菜单 */ }
+}
+onMounted(() => {
+  refreshStatus()
+  refreshEdgeSources()
+})
 
 async function doLogout() {
   await ElMessageBox.confirm(t('common.tip.logoutConfirm'), t('common.tip.prompt'), { type: 'warning' }).catch(() => 'cancel')

@@ -79,6 +79,7 @@ export default {
     lba: 'LBA 行为分析',
     patrol: '日志巡检',
     soar: 'SOAR 封禁',
+    edge: '边界分析',
   },
   action: {
     edit: '编辑',

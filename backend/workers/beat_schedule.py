@@ -38,4 +38,11 @@ def build_beat_schedule() -> dict[str, Any]:
             "schedule": 300.0,
             "options": {"queue": "aegis"},
         },
+        # 边界分析采集器：每 5 分钟增量预聚合 IPS/WAF/NTA 日志到 MySQL，
+        # 分析页四个窗口只读本地表秒开，不打 Graylog
+        "edge-collect-every-5-minutes": {
+            "task": "aegis.run_edge_collect",
+            "schedule": 300.0,
+            "options": {"queue": "aegis"},
+        },
     }

@@ -53,10 +53,10 @@ ZTNA_DEFAULT_MAPPING: dict[str, str] = {
 
 DEFAULT_STREAMS: list[dict[str, Any]] = [
     {"name": "IPS", "label": "IPS 入侵防御", "stream_id": "", "query": "",
-     "source_code": "ips", "purpose": ["patrol"], "schema_version": "1.0",
+     "source_code": "ips", "purpose": ["patrol", "edge"], "schema_version": "1.0",
      "required_fields": ["ts", "src_ip", "action", "severity"], "enabled": True},
     {"name": "WAF", "label": "WAF 应用防火墙", "stream_id": "", "query": "",
-     "source_code": "waf", "purpose": ["patrol"], "schema_version": "1.0",
+     "source_code": "waf", "purpose": ["patrol", "edge"], "schema_version": "1.0",
      "required_fields": ["ts", "src_ip", "action", "severity", "url",
                          "waf_action", "r_url", "xforwardedfor"],
      "field_mapping": dict(WAF_DEFAULT_MAPPING), "enabled": True},
@@ -67,7 +67,7 @@ DEFAULT_STREAMS: list[dict[str, Any]] = [
      "field_mapping": dict(ZTNA_DEFAULT_MAPPING),
      "enabled": True},
     {"name": "NTA", "label": "态势感知 / 全流量", "stream_id": "", "query": "",
-     "source_code": "nta", "purpose": ["patrol"], "schema_version": "1.0",
+     "source_code": "nta", "purpose": ["patrol", "edge"], "schema_version": "1.0",
      "required_fields": ["ts", "src_ip"], "enabled": True},
 ]
 
@@ -86,7 +86,14 @@ DEFAULT_REQUIRED = {
              "username", "display_name", "l7_app_request_type", "dst_domain"],
     "nta": ["ts", "src_ip"],
 }
-DEFAULT_PURPOSE = {"ztna": ["lba", "patrol"]}
+DEFAULT_PURPOSE = {
+    "ztna": ["lba", "patrol"],
+    # 老配置/env 默认流没有 purpose 字段时，边界源默认带 edge——新部署开箱
+    # 即采集并出菜单；用户在数据源页显式取消「边界分析」勾选即停用。
+    "ips": ["patrol", "edge"],
+    "waf": ["patrol", "edge"],
+    "nta": ["patrol", "edge"],
+}
 
 # ---------------------------------------------------------------- 字段契约校验
 # 平台契约字段的用途说明（数据源页展示，让「为什么必填」有据可查）
@@ -256,7 +263,7 @@ def normalize_streams(raw: Any) -> list[dict[str, Any]]:
             "stream_id": str(item.get("stream_id") or "").strip()[:64],
             "query": str(item.get("query") or "").strip()[:255],
             "source_code": code,
-            "purpose": [p for p in purpose if p in {"lba", "patrol", "soar"}][:4] or ["patrol"],
+            "purpose": [p for p in purpose if p in {"lba", "patrol", "soar", "edge"}][:4] or ["patrol"],
             "schema_version": str(item.get("schema_version") or "1.0").strip()[:16],
             "required_fields": required,
             "field_mapping": _field_mapping(mapping_raw),
