@@ -167,7 +167,7 @@ const activeMenu = computed(() => route.path)
 // 只展开当前页面所在分组（含嵌套子组），其余收起——一级菜单少一半，扫一眼就能定位
 const openedGroups = computed(() => {
   const opened = []
-  for (const item of menus) {
+  for (const item of menus.value) {
     for (const child of item.children || []) {
       if (child.path === route.path) return [item.index, child.index].filter(Boolean)
       const leaf = (child.children || []).some((g) => g.path === route.path)
@@ -179,7 +179,7 @@ const openedGroups = computed(() => {
 
 // 面包屑显示「分组 / 子组 / 页面」，比单看页面名更能说明自己在哪
 function menuTitle(path) {
-  for (const item of menus) {
+  for (const item of menus.value) {
     if (item.path === path) return t(item.titleKey)
     for (const child of item.children || []) {
       if (child.path === path) return `${t(item.titleKey)} / ${t(child.titleKey)}`
