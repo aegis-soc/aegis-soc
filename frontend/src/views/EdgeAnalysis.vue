@@ -203,6 +203,9 @@ function onResize() {
   actionChart?.resize(); severityChart?.resize(); trendChart?.resize()
 }
 
+// /analysis/:module 是同一路由只换 params，组件实例会被复用、onMounted 不再触发。
+// 必须显式监听 source 变化重新取数，否则从 IPS 切到 WAF 标题变了但数据还是上一个源的。
+watch(source, () => { load(false) })
 onMounted(load)
 onMounted(() => window.addEventListener('resize', onResize))
 onBeforeUnmount(() => {
