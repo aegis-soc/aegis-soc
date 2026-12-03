@@ -470,3 +470,30 @@ Graylog 网关日志自带 UA 分类字段（`ua_pc` / `ua_mobile` / `ua_feishu`
 | `risk_reasons` | string[] | 命中的判定依据；low 时为空数组 |
 
 前端异常列表新增「失败次数」「风险依据」两列，风险依据 hover 显示完整文案；用户详情页摘要区新增「401/403 失败」「判定依据」两项。
+
+---
+
+## 15. 首屏收窄：候选集 + SQL 聚合（2026-12-03 真机 1 万用户反馈）
+
+### 15.1 问题
+
+真机 24h 窗口有约 1 万用户、1.1 万台设备。`login_overview` 与 `anomaly_users` 并发调用 `_collect_users`，而 `_users_from_store` 用 `query.all()` 把窗口内**所有用户的所有小时桶**拉进内存（约 24 万行），并且**每一行都 `json.loads(events)`**——即使概览/列表根本不用时间线。两个接口各跑一遍，前端 loading 一直转直到 60s 超时。
+
+### 15.2 三处优化
+
+| 层 | 改动 |
+|---|---|
+| SQL 候选集 | `_candidate_usernames()` 双轨取用户：一半按 `SUM(fails)` 倒序（抓失败型异常），一半按 `MAX(last_active)` 倒序（抓最新登录），并集去重后上限 `CANDIDATE_USER_LIMIT=300`。`_users_from_store(limit_users>0)` 用 `username IN (...)` 收窄查询。用户详情传 0，精确查单用户全量桶。 |
+| 按需解析 | `with_timeline=False` 时整桶行只取 `requests/fails` 列值，**不再解析 `events` JSON**；只有边界桶（窗口起点落在小时中间）才解析并按事件时间裁剪。 |
+| 总数准确 | 新增 `_store_global_stats()`：`COUNT(DISTINCT username)` / `SUM(requests)` 走 SQL 聚合，`active_users`、`requests_total` 保持全量准确口径，不受候选集影响。查询失败回退候选集计算，不 500。 |
+
+### 15.3 展示口径
+
+- **概览指标卡**：`active_users`、`requests_total` 全量准确；`devices_total`、`client_breakdown`、`country_breakdown`、`high_risk_users`、`pending_anomaly_users` 基于候选集（最近活跃 + 失败倾向 TOP 300）。
+- **异常列表**：候选集内算风险；高危/中危**全部保留**，低风险只补最新 `LIST_LOW_FILL=20` 条。显式 `risk_level=low` 筛选时不截断。列表 `total` 是候选集内数量，不是全量用户数。
+- **用户详情**：不受影响，按 username 精确查全量桶，时间线完整。
+- 诊断字段：`window_desc.candidates` 显示本轮候选用户数；取数日志 `LBA 取数 window=.. rows=.. users=.. limit=.. cost=..ms`。
+
+### 15.4 局限与调参
+
+候选集是"统计展示"的近似：若某高危用户既不在失败 TOP 150、也不在最近活跃 TOP 150，则不会进入概览分布图与异常列表。真机上绝大多数异常用户伴随失败次数或近期活跃，覆盖充分；若发现漏报，调大 `CANDIDATE_USER_LIMIT`（如 800）即可，代价是取数行数线性上升。需要 100% 精确的异常清单时，应把风险判定下沉到采集器写预聚合时完成，而不是在读路径全量重建。

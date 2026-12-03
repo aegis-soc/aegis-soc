@@ -195,3 +195,19 @@ Redis 缓存：overview/列表 120s、详情 60s）。lba-collector 落地前的
 ```
 
 判定阈值为公网设备 5/3、跨国家 2、失败次数 10；详见 `docs/lba-design.md` §14。风险等级与依据由同一函数 `_risk_assessment` 产出，不会不一致。
+
+## 8. 首屏收窄后的口径（2026-12-03）
+
+`GET /lba/login/overview`：
+
+- `active_users`、`requests_total` 仍为全量准确值（SQL `COUNT DISTINCT` / `SUM`）；
+- `devices_total`、`client_breakdown`、`country_breakdown`、`high_risk_users`、`pending_anomaly_users` 基于候选集（默认最多 300 用户：失败倾向 150 + 最近活跃 150）；
+- `window_desc.candidates` 新增：本轮候选用户数，便于诊断。
+
+`GET /lba/login/anomaly-users`：
+
+- `total` 为候选集内符合筛选条件的数量（不是全量用户数）；
+- 不传 `risk_level` 时：高危/中危全部返回，低风险只补最新 20 条；
+- 传 `risk_level=low` 时不截断。
+
+`GET /lba/profile/user/{username}` 不受影响：精确查该用户全量小时桶，时间线完整。

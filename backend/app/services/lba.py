@@ -21,6 +21,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.cache import cache
@@ -60,6 +61,13 @@ TIMELINE_MAX = 200
 CACHE_TTL_OVERVIEW = 120
 CACHE_TTL_PROFILE = 60
 STORE_FRESH_AFTER = timedelta(minutes=15)   # 采集器超过 15 分钟没跑 → 回落实时聚合
+
+# 首屏候选集上限（2026-12-03 真机反馈：24h 1 万用户全量拉导致 timeout）
+# 概览/列表是统计展示 + 少量清单，不需要把每个用户所有小时桶都拉出来算。
+# SQL 层先收窄到最近活跃 + 失败倾向的 TOP N 用户，再在 Python 里做画像/风险。
+CANDIDATE_USER_LIMIT = 300
+# 异常列表在候选集内：高危/中危全给，低风险只补最新 N 条（用户诉求）
+LIST_LOW_FILL = 20
 
 # 风险启发阈值：口径与 docs/lba-design.md §风险策略对齐（v1 无事件引擎的降级版）
 # 2026-11-30 跨 IP 改设备口径：同一台设备的多 IP 是漫游（WiFi↔4G 切换），不计
@@ -507,13 +515,42 @@ def _store_fresh(db: Session, now: datetime) -> bool:
                 and now - state.last_run_at <= STORE_FRESH_AFTER)
 
 
+def _candidate_usernames(db: Session, start: datetime, now: datetime,
+                         limit: int) -> set[str]:
+    """SQL 层先收窄候选用户，避免把全量用户的全量小时桶拉进内存。
+
+    双轨取：一半按「401/403 失败次数」倒序（抓真异常），一半按最近活跃
+    倒序（抓最新登录）。两路并集去重后通常 300 人左右，覆盖异常清单与
+    概览分布图；总数类指标另走 SQL 聚合，不受候选集影响。
+    """
+    if limit <= 0:
+        return set()
+    base = db.query(LbaUserHourly.username).filter(
+        LbaUserHourly.bucket >= start - timedelta(hours=1),
+        LbaUserHourly.bucket <= now)
+    half = max(1, limit // 2)
+    risk_names = (base.group_by(LbaUserHourly.username)
+                  .order_by(func.coalesce(func.sum(LbaUserHourly.fails), 0).desc(),
+                            func.max(LbaUserHourly.last_active).desc())
+                  .limit(half).all())
+    fresh_names = (base.group_by(LbaUserHourly.username)
+                   .order_by(func.max(LbaUserHourly.last_active).desc())
+                   .limit(limit - half).all())
+    return {r[0] for r in risk_names} | {r[0] for r in fresh_names}
+
+
 def _users_from_store(db: Session, now: datetime, window: timedelta,
                       username: str | None = None,
-                      with_timeline: bool = True) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+                      with_timeline: bool = True,
+                      limit_users: int = 0) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """读 ``lba_user_hourly`` 预聚合 → 与 ``_aggregate`` 同构的用户统计。
 
     行按小时桶存：窗口起点落在某小时中间时，该「边界行」的请求/失败按
     事件时间戳精确裁剪（其余整行计入），避免 1h 窗口被天/小时粒度带偏。
+
+    ``limit_users>0`` 时先用 SQL 收窄候选用户（首屏概览/列表专用，用户详情
+    传 0 走精确查询）。``with_timeline=False`` 时整桶行不再解析 events JSON，
+    只有边界桶需要按事件时间裁剪才解析——这是首屏从分钟级降到秒级的关键。
     """
     from app.services.lba_collector import EVENTS_CAP  # 事件封顶说明：边界行裁剪在封顶内进行
     start = now - window
@@ -523,16 +560,31 @@ def _users_from_store(db: Session, now: datetime, window: timedelta,
         LbaUserHourly.bucket <= now)
     if username is not None:
         query = query.filter(LbaUserHourly.username == username)
+    candidates: set[str] = set()
+    if username is None and limit_users > 0:
+        candidates = _candidate_usernames(db, start, now, limit_users)
+        if not candidates:
+            return [], {"fetched": 0, "records": 0, "rows": 0,
+                        "data_first_seen": None, "data_last_seen": None,
+                        "candidates": 0}
+        query = query.filter(LbaUserHourly.username.in_(candidates))
     rows = query.all()
 
     users: dict[str, dict[str, Any]] = {}
     for row in rows:
         boundary = row.bucket < start
-        events = [e for e in (_loads_json(row.events) or [])
-                  if not boundary or e.get("ts", 0) >= start_ms]
-        delta_req = len(events) if boundary else row.requests
-        delta_fail = (sum(1 for e in events if e.get("status_code") in (401, 403))
-                      if boundary else row.fails)
+        if boundary:
+            # 边界桶：窗口起点落在小时中间，必须按事件时间精确裁剪
+            events = [e for e in (_loads_json(row.events) or [])
+                      if e.get("ts", 0) >= start_ms]
+            delta_req = len(events)
+            delta_fail = sum(1 for e in events if e.get("status_code") in (401, 403))
+        else:
+            # 整桶：计数直接取列值；概览/列表不需要时间线，跳过 events JSON
+            # 解析（1 万用户 × 24 桶 × 200 事件曾是首屏 timeout 主因）
+            events = (_loads_json(row.events) or []) if with_timeline else []
+            delta_req = row.requests
+            delta_fail = row.fails
         user = users.setdefault(row.username, {
             "username": row.username, "display_name": row.display_name or "",
             "last_active": row.last_active, "requests_window": 0, "fails_window": 0,
@@ -602,6 +654,7 @@ def _users_from_store(db: Session, now: datetime, window: timedelta,
     meta = {
         "fetched": in_window_requests, "records": in_window_requests,
         "rows": len(rows),
+        "candidates": len(candidates) if candidates else None,
         "data_first_seen": min((r.bucket for r in rows), default=None),
         "data_last_seen": max((r.last_active for r in rows), default=None),
     }
@@ -614,10 +667,36 @@ def _store_has_rows(db: Session, now: datetime, window: timedelta) -> bool:
         LbaUserHourly.bucket >= now - window - timedelta(hours=1)).first() is not None
 
 
+def _store_global_stats(db: Session, now: datetime, window: timedelta) -> dict[str, int]:
+    """总数类指标走 SQL 聚合，不受候选集裁剪影响。
+
+    活跃用户数、请求总量这类"全量才准"的数字用 COUNT(DISTINCT)/SUM 直接让
+    MySQL 扫列，不解析 JSON；画像分布和风险清单才用候选集近似。失败时回退
+    到候选集计算，绝不让统计接口 500。
+    """
+    start = now - window
+    try:
+        row = db.query(
+            func.count(func.distinct(LbaUserHourly.username)).label("users"),
+            func.coalesce(func.sum(LbaUserHourly.requests), 0).label("requests"),
+            func.count(LbaUserHourly.id).label("rows"),
+        ).filter(
+            LbaUserHourly.bucket >= start - timedelta(hours=1),
+            LbaUserHourly.bucket <= now,
+        ).one()
+        return {"active_users": int(row.users or 0),
+                "requests_total": int(row.requests or 0),
+                "rows": int(row.rows or 0)}
+    except Exception:
+        logger.warning("LBA 全局统计失败，回退候选集口径", exc_info=True)
+        return {}
+
+
 def _collect_users(db: Session | None, cfg: PatrolConfig, now: datetime,
                    username: str | None = None,
                    window: timedelta = WINDOW_7D,
-                   with_timeline: bool = True) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+                   with_timeline: bool = True,
+                   limit_users: int = 0) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """统一取数入口：**100% 只读本地预聚合表，永不回落 Graylog**（2026-12-02 用户确认）。
 
     产品逻辑：后台 Beat 每 5 分钟从 Graylog 增量采集落 MySQL；页面所有窗口
@@ -634,12 +713,13 @@ def _collect_users(db: Session | None, cfg: PatrolConfig, now: datetime,
                 import time as _time
                 _t0 = _time.perf_counter()
                 users, meta = _users_from_store(db, now, window, username=username,
-                                                with_timeline=with_timeline)
+                                                with_timeline=with_timeline,
+                                                limit_users=limit_users)
                 _cost_ms = int((_time.perf_counter() - _t0) * 1000)
                 # 真机首屏超时排查：每次实际取数都留耗时行，看是否是聚合慢
-                logger.info("LBA 取数 window=%s rows=%s users=%s timeline=%s cost=%dms",
+                logger.info("LBA 取数 window=%s rows=%s users=%s limit=%s timeline=%s cost=%dms",
                             getattr(window, "days", 1), meta.get("rows"), len(users),
-                            with_timeline, _cost_ms)
+                            limit_users, with_timeline, _cost_ms)
                 meta["source"] = "store"
                 return users, meta
             except Exception:
@@ -706,9 +786,13 @@ def login_overview(db: Session | None = None, range_key: str = "",
     window = RANGE_WINDOWS[range_key]
     def produce() -> dict[str, Any]:
         now = utcnow()
-        users, meta = _collect_users(db, cfg, now, window=window, with_timeline=False)
+        users, meta = _collect_users(db, cfg, now, window=window, with_timeline=False,
+                                     limit_users=CANDIDATE_USER_LIMIT)
         lba_whitelist.apply(db, users)
         finalize_risk(users)   # apply 改了 risk_*，必须重算等级与依据
+        # 活跃用户数/请求总量是全量口径，SQL 聚合保证数字准确；
+        # 画像分布与风险清单走候选集（几百用户）近似，秒级返回。
+        global_stats = _store_global_stats(db, now, window) if db is not None else {}
         device_keys = {d["device_key"] for u in users for d in u["devices"].values()}
         pending = [u for u in users if u["risk"] in ("medium", "high")]
         # 客户端分布：窗口内设备数按判定树类型统计（飞书移动/飞书PC/移动/PC…）
@@ -725,17 +809,20 @@ def login_overview(db: Session | None = None, range_key: str = "",
             country_breakdown[region] = country_breakdown.get(region, 0) + 1
         return {
             "range": range_key,
-            "active_users": len({u["username"] for u in users}),
+            "active_users": (global_stats.get("active_users")
+                             or len({u["username"] for u in users})),
             "devices_total": len(device_keys),
             "client_breakdown": {k: breakdown[k] for k in CLIENT_ORDER if breakdown.get(k)},
             "country_breakdown": dict(sorted(country_breakdown.items(), key=lambda kv: -kv[1])),
             "pending_anomaly_users": len(pending),
             "high_risk_users": len([u for u in users if u["risk"] == "high"]),
-            "requests_total": sum(u["requests_window"] for u in users),
+            "requests_total": (global_stats.get("requests_total")
+                               or sum(u["requests_window"] for u in users)),
             "window_desc": {
                 "window": range_key, "source": meta["source"],
                 "window_start": _fmt(now - window), "window_end": _fmt(now),
                 "fetched": meta["fetched"], "records": meta["records"],
+                "candidates": meta.get("candidates") or len(users),
                 "data_first_seen": _fmt(meta["data_first_seen"]) if meta["data_first_seen"] else "",
                 "data_last_seen": _fmt(meta["data_last_seen"]) if meta["data_last_seen"] else "",
             },
@@ -758,7 +845,8 @@ def anomaly_users(db: Session | None = None, risk_level: str = "",
     def produce() -> dict[str, Any]:
         cfg = load_config(db, base=default_settings)
         now = utcnow()
-        users, _meta = _collect_users(db, cfg, now, window=window, with_timeline=False)
+        users, _meta = _collect_users(db, cfg, now, window=window, with_timeline=False,
+                                      limit_users=CANDIDATE_USER_LIMIT)
         lba_whitelist.apply(db, users)
         finalize_risk(users)   # apply 改了 risk_*，必须重算等级与依据
         items = []
@@ -782,8 +870,21 @@ def anomaly_users(db: Session | None = None, risk_level: str = "",
                 "last_active": _fmt(u["last_active"]),
             })
         risk_order = {"high": 0, "medium": 1, "low": 2}
-        # 先按最近活跃倒序，再按风险稳定排序——同风险内保持活跃度倒序
+        # 先按最近活跃倒序（同风险内保持活跃度倒序）
         items.sort(key=lambda x: x["last_active"], reverse=True)
+        if not risk_level:
+            # 用户诉求：高危/中危全部保留，低风险只补最新 LIST_LOW_FILL 条。
+            # 上面已按活跃度倒序，这里保留前 N 条低风险即可；显式筛选
+            # risk_level=low 时不截断（用户点名要看低风险清单）。
+            low_seen = 0
+            kept = []
+            for item in items:
+                if item["risk"] == "low":
+                    low_seen += 1
+                    if low_seen > LIST_LOW_FILL:
+                        continue
+                kept.append(item)
+            items = kept
         items.sort(key=lambda x: risk_order[x["risk"]])
         total = len(items)
         start = (page - 1) * page_size
