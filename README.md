@@ -11,7 +11,7 @@ English | [简体中文](README.zh-CN.md)
 [![Frontend](https://img.shields.io/badge/frontend-Vue3%20%2F%20Element%20Plus-brightgreen)]()
 [![Queue](https://img.shields.io/badge/queue-Celery%20%2B%20Redis-red)]()
 
-**In one sentence: without touching your log platform, AegisSoc receives alerts from Graylog and other sources, manages IOC centrally, and executes block/unblock actions against security devices through plugins — with async task scheduling, full-chain auditing, AI inspection, MCP log patrol and a natural-language console built in.**
+**In one sentence: without touching your log platform, AegisSoc receives alerts from Graylog and other sources, manages IOC centrally, and executes block/unblock actions against security devices through plugins — with async task scheduling, full-chain auditing, AI inspection, MCP log patrol, login behavior analysis, edge security product analytics and a natural-language console built in.**
 
 > 🌏 Note: the detailed guides under `docs/` are currently written in Chinese; English translations are on the roadmap.
 
@@ -29,12 +29,15 @@ English | [简体中文](README.zh-CN.md)
 - ✅ **Blacklist as append-only history**: every hit creates its own record (no merging); each keeps its added/expiry time and source alert; sources auto-classified as IPS / WAF / ZTNA / threat intel; blocked attempts are kept as `rejected` records so you can always answer "why wasn't this blocked?"
 - ✅ **AI inspection (two layers)**: first checks protection effectiveness — tri-stream coverage (IPS/WAF/ZTNA), **block-gap attribution** (why alerts didn't get blocked), 7-day remediation-rate trend, cross-day persistent attackers; then platform health — devices, blacklist, task queue, expiry risks, whitelist, policies, system. Outputs a weighted health score, KPI snapshot and actionable advice; auto-inspection daily at 08:30, reports are kept for review; optional LLM-generated summaries
 - ✅ **Graylog MCP config UI**: set the MCP endpoint, API token, auth scheme and IPS/WAF/ZTNA stream mapping from the page — no `.env` edit, no restart. Token is write-only (masked on read), every save is audited, and a "Test connection" button validates the draft before saving
-- ✅ **Log patrol (P0, read-only)**: every 5 minutes it queries Graylog IPS/WAF/ZTNA streams over **MCP** and applies deterministic rules — unblocked IPS alerts, WAF pass-through, ZTNA brute force, high-frequency sources, cross-stream hits, threat-intel tags — to surface attack sources that Graylog rules missed. Dry-run only: no blacklist writes, no blocking
+- ✅ **Log patrol (P0, read-only)**: every 5 minutes it queries Graylog IPS/WAF/ZTNA streams over **MCP** and applies 11 deterministic rules — unblocked IPS alerts, WAF pass-through, WAF reject bursts, login brute force, multi-domain / directory scans, spoofed source IP, ZTNA auth brute force, high-frequency sources, cross-stream hits, threat-intel tags — to surface attack sources that Graylog rules missed. Dry-run only: no blacklist writes, no blocking
+- ✅ **Login behavior analysis (LBA)**: every 5 minutes it pre-aggregates ZTNA logs into `lba_user_hourly` (first run backfills 30 days; watermark + event-key dedupe). All windows — 1h/24h/7d/30d — are **local-table reads only, instant**; low/medium/high risk with readable reasons (failure count, public device count, country count); username/IP search; user detail with device-distribution and access-path charts (target domain × time); read-time whitelisting (Feishu preset off by default, whitelisted devices stay in distribution charts). At 10k-user scale, SQL narrows candidates to 300 users and skips per-bucket `events` parsing
+- ✅ **Edge security product analytics (IPS / WAF / NTA)**: same 5-minute pre-aggregation into `edge_event_hourly` (source × hourly bucket); reports cover event volume, trend, severity distribution and top attack IPs. **Menus are generated from data-source `purpose`** — tick "Edge analysis" and set a stream_id and a new product entry appears automatically, no code change to extend. Source-level "additional query" supports target-IP / URL filtering (e.g. excluding access-control pass-through logs)
 - ✅ **Natural-language console**: ask in Chinese — "blacklist top countries", "any unblocked IP logs across devices in the last 3 days" — and it routes to MySQL aggregates or Graylog MCP by itself. No text2SQL: the router only emits a whitelisted DSL that code compiles into parameterised `SELECT`s or MCP searches; read-only, rate-limited, fully audited, and works without any LLM
 - ✅ **Alert-ingest IP allowlist**: decide which source IPs may call the alert webhook, right from the settings page — off by default, applied on save (no `.env` edit, no restart). The source IP is nginx `$remote_addr`; a client-supplied `X-Forwarded-For` is ignored
 - ✅ **Version & update check (read-only)**: the sidebar and settings page show `vX.Y.Z` plus the build commit; "Check for updates" asks the GitHub Releases API once (10-minute cache, mirror-friendly via `AEGIS_GITHUB_API_BASE`) and, if a newer tag exists, prints the upgrade commands. It never downloads or restarts anything — upgrading stays a deliberate, human-run step
 - ✅ **Bilingual UI (Chinese / English)**: one click at the bottom of the sidebar (Chinese by default, choice persisted locally) — menus, tables, forms, toasts and pagination all follow. Enum values stay stored as English codes and are only translated at render time, so **switching language never changes your filters**. Business data (IPs, domains, remarks, geolocation) is displayed as-is, never translated
 - ✅ **IP geolocation**: blacklist shows country / province·city (snapshot on write, offline ip2region database — 11 MB, no network, no licensing), filterable by country
+- ✅ **Dashboard posture panels**: alongside the original alert / IOC / device / task cards, two new panels — "User behavior posture" (active users, devices, high-risk users, pending anomalies) and "Edge protection posture" (per-configured-source event volume / attack IPs), both 24h, local pre-aggregated tables only; empty tables show a "not generated yet" placeholder without affecting the operations cards
 - ✅ **Hard safety boundaries**: whitelist first, RFC1918/loopback/reserved addresses never blocked, IOC-type vs device-capability matching, global kill switch
 - ✅ **Reliable async tasks**: Celery + Beat with idempotency, exponential-backoff retries, timeout control and scheduled unblock
 - ✅ **Full-chain audit**: manual actions, automatic blocks, raw device request/response payloads all recorded
@@ -48,9 +51,16 @@ English | [简体中文](README.zh-CN.md)
 
 ### Dashboard
 
-Live overview of alerts / IOCs / devices and tasks, with risk distribution and recent alerts:
+Live overview of alerts / IOCs / devices and tasks, with risk distribution and recent alerts. Two new posture panels sit below: "User behavior posture" (active users / devices / high-risk / pending) and "Edge protection posture" (dynamically generated per configured data source):
 
 ![Dashboard](docs/screenshots/dashboard.png)
+
+### Login Behavior Analysis / Edge Security Product Analytics
+
+Two analysis groups under the "AI Operations" menu — backed by 5-minute local pre-aggregation in MySQL, instant page loads:
+
+- **Login behavior analysis**: overview report (client / country distribution) + anomaly user list + user detail (device distribution, access-path chart), with username/IP search and whitelisting. See [docs/lba-design.md](docs/lba-design.md) and [docs/lba-api.md](docs/lba-api.md)
+- **Edge security product analytics**: IPS / WAF / NTA analysis pages with event volume, trend, severity and top attack IPs. Menus follow the data-source "Edge analysis" purpose dynamically. See [docs/edge-analysis.md](docs/edge-analysis.md)
 
 ### IP Blacklist (append-only records · source · geolocation)
 
@@ -90,6 +100,12 @@ Log sources: WAF / IPS / Firewall / NDR / EDR / Nginx / app logs
 │        │     Policy engine · IOC · whitelist · audit    │
 │        └──────────────┬───────────────────┘              │
 │          Plugin gateway (Manifest capability match)      │
+│                                                          │
+│  ┌────────── Analytics (read-only pre-aggregation) ─────┐  │
+│  │ Beat every 5min → LBA/edge collectors → MySQL hourly │  │
+│  │   lba_user_hourly · edge_event_hourly               │  │
+│  │   → login behavior / edge analytics / dashboard cards │  │
+│  └──────────────────────────────────────────────────────┘  │
 └───────────────────────┬─────────────────────────────────┘
                         ▼
      mock / generic HTTP / SSH firewall / Sangfor IPS / WAF / PA
@@ -150,6 +166,8 @@ http://<platform-host>/api/v1/alerts/graylog?secret=YOUR_GRAYLOG_WEBHOOK_SECRET
 👉 See [docs/graylog-config-guide.md](docs/graylog-config-guide.md)
 
 > 📐 **Log sources and field contract**: the platform talks only to Graylog. Four sources (ips / waf / ztna / nta), one normalized stream each — see [docs/log-source-spec.md](docs/log-source-spec.md). The ztna Graylog pipeline rules and stream setup live in [deploy/graylog](deploy/graylog/README.md); health is visible under **Settings → Data sources**.
+>
+> ⏱️ **Analytics cold start**: login behavior and edge analytics read local pre-aggregated tables. On a fresh deployment or right after configuring a data source, "generating data / not generated yet" is expected — Beat collects every 5 minutes and the first run backfills 30 days. For edge analytics, first edit the source under **Data ingestion → Data sources**, tick the **Edge analysis** purpose and set its Graylog stream_id; otherwise the collector finds no sources (status stays `-`). See [docs/edge-analysis.md](docs/edge-analysis.md).
 
 > You can try the full loop without Graylog: the built-in `mock` plugin plus the `curl` samples in `docs/graylog-config-guide.md` run the entire chain "alert → policy → task → dispatch → expiry unblock".
 > Demo mode (one-click Graylog + ES + MongoDB) is planned for v1.1, see `docker-compose-demo.yml`.
@@ -165,7 +183,7 @@ http://<platform-host>/api/v1/alerts/graylog?secret=YOUR_GRAYLOG_WEBHOOK_SECRET
 
 ```
 aegis-soc/
-├── sql/                  # init.sql (20 tables), seed.sql (roles/policies/sample devices)
+├── sql/                  # init.sql (32 tables), seed.sql (roles/policies/sample devices)
 ├── backend/
 │   ├── app/              # FastAPI: config / models / schemas / api / engines / services
 │   ├── plugins/          # plugin abstraction + Manifest + built-in plugins
@@ -174,7 +192,7 @@ aegis-soc/
 ├── frontend/             # Vue3 + Element Plus + Vite
 ├── deploy/               # nginx.conf / my.cnf
 ├── scripts/              # install.sh (one-command deploy) / smoke_test.py (post-deploy smoke checks)
-├── docs/                 # install / deploy-cloud / verify / graylog / plugin-dev / api / security / architecture / blacklist-history / geoip / ai-inspection / graylog-patrol / chat-nlq / i18n / lba-design / lba-api / log-source-spec
+├── docs/                 # install / deploy-cloud / verify / graylog / plugin-dev / api / security / architecture / blacklist-history / geoip / ai-inspection / graylog-patrol / chat-nlq / i18n / lba-design / lba-api / log-source-spec / edge-analysis / user-manual
 ├── .github/workflows/    # ci.yml (compile+test+build+compose lint), release.yml (tag-triggered multi-arch images)
 ├── docker-compose.yml
 ├── .env.example
@@ -270,9 +288,9 @@ git tag v1.0.0 && git push origin v1.0.0   # tagging triggers a release
 | Version | Scope |
 |---|---|
 | ✅ v1.0.0 | RBAC/JWT, IP/domain blacklists, IP whitelist + import, Graylog/generic alert ingestion, policy engine, plugin gateway, async tasks & expiry unblock, auditing, kill switch, Swagger, Docker Compose |
-| 📅 v1.1.0 | AI security inspection plugin, NLQ follow-up context + log×blacklist cross-check + optional LLM fallback, enhanced approval flows, visual DAG orchestration, DMZ relay agent, full demo-mode compose |
-| 📅 v1.2.0 | Real dispatch for domain/URL/hash, alert suppression & IP groups, out-of-process plugins with signature checks, plugin marketplace |
-| 📅 v2.0 | Report export, threat-intel integration, more vendor plugins |
+| ✅ v1.1.0 | AI security inspection, Graylog MCP config UI, natural-language console, bilingual UI, IP geolocation, blacklist history & source classification; **new**: login behavior analysis (LBA with whitelisting / search / visualizations), edge security product analytics (IPS/WAF/NTA), dashboard posture panels, 5-minute local pre-aggregation pipeline |
+| 📅 v1.2.0 | Cross-source correlation rules (IP×user×edge, slow brute force, attack kill-chain), NLQ follow-up context + optional LLM fallback, real dispatch for domain/URL/hash, alert suppression & IP groups, enhanced approval flows, visual DAG orchestration, DMZ relay agent, full demo-mode compose |
+| 📅 v2.0 | Report export, threat-intel integration, out-of-process plugins with signature checks, plugin marketplace, more vendor plugins |
 
 ---
 

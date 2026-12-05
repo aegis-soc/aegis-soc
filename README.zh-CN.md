@@ -11,7 +11,7 @@
 [![Frontend](https://img.shields.io/badge/frontend-Vue3%20%2F%20Element%20Plus-brightgreen)]()
 [![Queue](https://img.shields.io/badge/queue-Celery%20%2B%20Redis-red)]()
 
-**一句话定位：不改造日志平台，接收 Graylog 等多源告警，统一管理 IOC，插件化向各类安全设备执行封禁/解封，自带异步任务调度、全链路审计、AI 巡检、MCP 日志巡检与人机对话（自然语言查询）能力。**
+**一句话定位：不改造日志平台，接收 Graylog 等多源告警，统一管理 IOC，插件化向各类安全设备执行封禁/解封，自带异步任务调度、全链路审计、AI 巡检、MCP 日志巡检、登录行为分析、边界安全产品分析与人机对话（自然语言查询）能力。**
 
 > 区别于重型商业 SOAR：通用化、开箱即用、Docker Compose 一键部署，AI 研判能力以插件方式渐进接入。
 > 职责边界清晰：**Graylog 负责日志采集、分析、告警判定；宙斯盾 AegisSoc 负责 IOC 管理、策略编排、设备 API 联动、任务与审计**。
@@ -27,12 +27,15 @@
 - ✅ **黑名单流水**：同一 IP 每次命中独立成条（同值不合并），各自保留添加时间 / 过期时间 / 来源告警；来自 IPS / WAF / 零信任 / 威胁情报 自动分类；被拦截的地址以 `rejected` 留痕，可回答「为什么没封」
 - ✅ **AI 巡检**：两层体检——先看防护是否生效（三流覆盖、**封禁缺口归因**、处置率 7 日趋势、跨日持续攻击），再看平台是否健康（设备、黑名单、任务、到期解封、白名单、策略、系统）；输出加权健康分、KPI 快照与可执行建议，每天 08:30 自动巡检，报告可回看；可选接入大模型生成总结
 - ✅ **Graylog MCP 配置界面**：页面直接维护 MCP 地址、API Token、鉴权方式与 IPS/WAF/ZTNA 三流映射，不用改 `.env`、不用重启；Token 只写不读（接口只回尾号），保存写审计，支持「测试连接」用草稿先验证
-- ✅ **日志巡检（P0，只读）**：每 5 分钟通过 **MCP** 读取 Graylog 三流日志（IPS / WAF / 零信任），用确定性规则（IPS 未阻断、WAF 放行、认证爆破、高频访问、跨流命中、情报命中）找出 Graylog 规则漏掉的攻击源；当前 dry-run，只出报告不封禁
+- ✅ **日志巡检（P0，只读）**：每 5 分钟通过 **MCP** 读取 Graylog 三流日志（IPS / WAF / 零信任），用确定性规则（IPS 未阻断、WAF 放行、WAF 拒绝高频、登录爆破、多域名/目录扫描、伪造源 IP、认证爆破、高频访问、跨流命中、情报命中共 11 条）找出 Graylog 规则漏掉的攻击源；当前 dry-run，只出报告不封禁
+- ✅ **登录行为分析（LBA）**：每 5 分钟把零信任日志预聚合进 `lba_user_hourly`（首轮回填 30 天、水位增量、事件键去重），1h/24h/7d/30d **全部只读本地表、秒开**；低/中/高三级风险 + 可读判定依据（失败次数、公网设备数、国家数）；支持用户名/IP 搜索、用户详情页设备分布图与访问路径图（目标域名 × 时间）；加白规则读时豁免（飞书预设默认关、白设备不从分布图隐藏）；1 万用户量下 SQL 候选集收敛到 300 人、整桶跳过 events 解析
+- ✅ **边界安全产品分析（IPS / WAF / NTA）**：同样 5 分钟预聚合到 `edge_event_hourly`（源 × 小时桶），报表含事件量、趋势、严重级别分布、Top 攻击 IP；**菜单按数据源「用途」动态生成**——勾了「边界分析」且配了 stream_id 就自动多一个分析入口，后续扩展新产品不改代码；支持数据源级「附加查询」做目标 IP / URL 过滤（如排除访问控制放行类日志）
 - ✅ **人机对话（自然语言查询）**：直接问中文——「分析黑名单来源 top10 和 top 国家」「最近 3 天各设备有未拦截的 IP 日志」——自动判断查 MySQL 统计还是查 Graylog MCP 三流日志。不做 text2SQL：路由只产出受控 DSL，由代码编译成参数化 `SELECT` 或 MCP 检索；只读、限流、全程审计，且不依赖大模型
 - ✅ **告警接口来源白名单**：系统设置页维护「哪些 IP 可以调用告警接入接口」，默认关闭，保存即生效——不用改 `.env`、不用重启容器。来源 IP 取 nginx 的 `$remote_addr`，客户端自带的 `X-Forwarded-For` 不参与判断
 - ✅ **版本与更新检查（只读）**：侧边栏与系统设置页显示 `vX.Y.Z` 与构建提交号；「检查更新」只向 GitHub Releases 问一次（缓存 10 分钟，可用 `AEGIS_GITHUB_API_BASE` 走镜像），有新版仅给出升级命令，不下载、不重启任何容器——升级仍是人工确认的一步
 - ✅ **界面中英文切换**：侧边栏底部一键切换（默认中文，选择存本地），菜单 / 表格 / 表单 / 提示 / 分页等全量跟随；枚举值仍以英文 code 存储，只在显示层翻译——**切语言不会改变筛选条件**。业务数据（IP、域名、备注、归属地）保持原样不翻译
 - ✅ **IP 归属地**：黑名单直接显示国家 / 省·市（如「中国 · 广东省·深圳市」），来自 ip2region 离线库（11 MB，无需联网、无需 ipip 授权），写入时快照落库、支持按国家筛选
+- ✅ **首页大盘态势**：原有告警 / IOC / 设备 / 任务运营卡之外，新增「用户行为态势」（活跃用户、识别设备、高危用户、待核查异常）与「边界防护态势」（按已配置源动态生成事件量 / 攻击 IP 数）两块数字卡，统一近 24h 口径、只读本地预聚合表，表空时显示「尚未生成」占位而不影响运营卡片
 - ✅ **硬性安全边界**：白名单优先、内网/环回/保留地址禁止封禁、IOC 类型与设备能力匹配、全局熔断开关
 - ✅ **可靠异步任务**：Celery + Beat，幂等约束、指数退避重试、超时控制、到期自动解封
 - ✅ **全链路审计**：人工操作、自动封禁、设备请求/响应报文全留痕，满足等保追溯
@@ -46,9 +49,17 @@
 
 ### 首页大盘
 
-告警 / IOC / 设备与任务的实时状态总览，含风险分布与最近告警：
+告警 / IOC / 设备与任务的实时状态总览，含风险分布与最近告警；下方两块新增态势卡：
+「用户行为态势」（活跃用户 / 设备 / 高危 / 待核查）与「边界防护态势」（按已配置数据源动态生成）：
 
 ![首页大盘](docs/screenshots/dashboard.png)
+
+### 登录行为分析 / 边界安全产品分析
+
+左侧菜单「AI 运营」下的两组分析页，数据均由后台 5 分钟预聚合写入 MySQL、页面只读秒开：
+
+- **登录行为分析**：总报表（客户端 / 国家分布）+ 异常用户清单 + 用户详情（设备分布、访问路径图），支持用户名 / IP 搜索与加白规则。详见 [docs/lba-design.md](docs/lba-design.md)、[docs/lba-api.md](docs/lba-api.md)
+- **边界安全产品分析**：IPS / WAF / 态感三个产品分析页，事件量、趋势、严重级别、Top 攻击 IP。菜单随数据源「边界分析」用途动态生成。详见 [docs/edge-analysis.md](docs/edge-analysis.md)
 
 ### IP 黑名单（流水记录 · 来源 · 归属地）
 
@@ -90,6 +101,12 @@
 │        │          策略引擎 · IOC · 白名单 · 审计          │
 │        └──────────────┬───────────────────┘              │
 │                 插件网关（Manifest 能力匹配）              │
+│                                                          │
+│  ┌──────────── 分析链路（只读预聚合，秒开）─────────────┐  │
+│  │ Beat 每5min → LBA/边界采集器 → MySQL 小时桶预聚合表   │  │
+│  │   lba_user_hourly  ·  edge_event_hourly             │  │
+│  │   → 登录行为分析 / 边界产品分析 / 首页大盘态势卡       │  │
+│  └──────────────────────────────────────────────────────┘  │
 └───────────────────────┬─────────────────────────────────┘
                         ▼
      mock / 通用 HTTP / SSH 防火墙 / 深信服 IPS / WAF / PA
@@ -150,6 +167,8 @@ http://<平台地址>/api/v1/alerts/graylog?secret=你的GRAYLOG_WEBHOOK_SECRET
 👉 详见 [docs/graylog-config-guide.md](docs/graylog-config-guide.md)
 
 > 📐 **日志源与字段规范**：平台只与 Graylog 对接，四类源（ips / waf / ztna / nta）各一条归一化流，字段契约见 [docs/log-source-spec.md](docs/log-source-spec.md)；ztna 的 Graylog pipeline 规则与建流步骤见 [deploy/graylog](deploy/graylog/README.md)，可在「系统设置 → 数据源」页查看健康度。
+>
+> ⏱️ **分析页首轮冷启动**：登录行为分析与边界分析读的是本地预聚合表，首次部署或刚配置数据源时显示「数据生成中 / 尚未生成」属正常——Beat 每 5 分钟采集一次、首轮回填 30 天，稍等即有数据。边界分析需先在「数据接入 → 数据源」编辑对应源、**勾选「边界分析」用途并填好 Graylog stream_id**，否则采集器筛不到源（状态全 `-`）。完整排查路径见 [docs/edge-analysis.md](docs/edge-analysis.md)。
 
 > 无 Graylog 也能完整体验：内置 `mock` 插件 + `docs/graylog-config-guide.md` 里的 `curl` 样例即可跑通「告警 → 策略 → 任务 → 下发 → 到期解封」闭环。
 > Demo 模式（一键拉起 Graylog + ES + MongoDB）规划于 v1.1，见 `docker-compose-demo.yml`。
@@ -165,7 +184,7 @@ http://<平台地址>/api/v1/alerts/graylog?secret=你的GRAYLOG_WEBHOOK_SECRET
 
 ```
 aegis-soc/
-├── sql/                  # init.sql（20 张表）、seed.sql（角色/策略/示例设备）
+├── sql/                  # init.sql（32 张表）、seed.sql（角色/策略/示例设备）
 ├── backend/
 │   ├── app/              # FastAPI：config / models / schemas / api / engines / services
 │   ├── plugins/          # 插件抽象 + Manifest + 4 个内置插件
@@ -174,7 +193,7 @@ aegis-soc/
 ├── frontend/             # Vue3 + Element Plus + Vite
 ├── deploy/               # nginx.conf / my.cnf
 ├── scripts/              # install.sh（一键部署）/ smoke_test.py（部署后冒烟验收，仅标准库）
-├── docs/                 # install / deploy-cloud / verify / graylog / plugin-dev / api / security / architecture / blacklist-history / geoip / ai-inspection / graylog-patrol / chat-nlq / i18n / lba-design / lba-api / log-source-spec
+├── docs/                 # install / deploy-cloud / verify / graylog / plugin-dev / api / security / architecture / blacklist-history / geoip / ai-inspection / graylog-patrol / chat-nlq / i18n / lba-design / lba-api / log-source-spec / edge-analysis / user-manual
 ├── .github/workflows/    # ci.yml（编译+测试+构建+编排校验）、release.yml（tag 触发多架构镜像发布）
 ├── docker-compose.yml
 ├── .env.example
@@ -270,8 +289,9 @@ git tag v1.0.0 && git push origin v1.0.0   # 打 tag 即触发发布
 | 版本 | 内容 |
 |---|---|
 | ✅ v1.0.0 | RBAC/JWT、IP/域名黑名单、IP 白名单+导入、Graylog/通用告警接入、策略引擎、插件网关、异步任务与到期解封、审计、熔断、Swagger、Docker Compose |
-| 📅 v1.1.0 | AI 安全巡检插件（WorkBuddy + Graylog MCP 多 Stream 巡检）、人机对话增强（追问上下文、日志与黑名单交叉比对、可选大模型兜底）、审批流增强、可视化 DAG 编排、DMZ 中转 Agent、Demo 模式全套编排 |
-| 📅 v1.2.0 | 域名/URL/Hash 真实下发、告警抑制与 IP 分组、插件独立进程与签名校验、插件市场 |
+| ✅ v1.1.0 | AI 安全巡检、Graylog MCP 配置界面、人机对话（自然语言查询）、中英文切换、IP 归属地、日志流水与来源分类；**新增**：登录行为分析（LBA，含加白规则/搜索/可视化）、边界安全产品分析（IPS/WAF/NTA）、首页大盘态势卡、5 分钟本地预聚合采集链路 |
+| 📅 v1.2.0 | 跨源协同关联规则（IP×用户×边界、慢速爆破、攻击升级链）、人机对话增强（追问上下文、可选大模型兜底）、域名/URL/Hash 真实下发、告警抑制与 IP 分组、审批流增强、可视化 DAG 编排、DMZ 中转 Agent、Demo 模式全套编排 |
+| 📅 v2.0 | 报表导出、威胁情报联动、插件独立进程与签名校验、插件市场、更多厂商官方插件 |
 | 📅 v2.0 | 报表导出、威胁情报联动、更多厂商官方插件 |
 
 ---
