@@ -44,7 +44,51 @@
       </div>
     </div>
 
-    <div class="table-card" style="margin-bottom: 16px">
+    <div class="section-title">
+      <h3>{{ t('dashboard.lba.title') }}</h3>
+      <span class="section-hint">{{ t('dashboard.lba.pendingHint') }}</span>
+    </div>
+    <div v-if="data.lba_source === 'store_empty'" class="empty-hint">{{ t('dashboard.lba.empty') }}</div>
+    <div v-else class="stat-grid lba-grid">
+      <div class="stat-card">
+        <div class="stat-label">{{ t('dashboard.lba.activeUsers') }}</div>
+        <div class="stat-value">{{ data.lba_active_users }}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">{{ t('dashboard.lba.devices') }}</div>
+        <div class="stat-value">{{ data.lba_devices }}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">{{ t('dashboard.lba.highRisk') }}</div>
+        <div class="stat-value danger">{{ data.lba_high_risk_users }}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">{{ t('dashboard.lba.pending') }}</div>
+        <div class="stat-value warning">{{ data.lba_pending_anomaly }}</div>
+      </div>
+    </div>
+
+    <div class="section-title">
+      <h3>{{ t('dashboard.edge.title') }}</h3>
+    </div>
+    <div v-if="!data.edge_protection || !data.edge_protection.length" class="empty-hint">
+      {{ t('dashboard.edge.none') }}
+    </div>
+    <div v-else class="stat-grid edge-grid">
+      <div v-for="src in data.edge_protection" :key="src.source_code" class="stat-card">
+        <div class="stat-label">{{ src.label }}</div>
+        <template v-if="src.source === 'store_empty'">
+          <div class="stat-value muted-value">—</div>
+          <div class="stat-hint">{{ t('dashboard.edge.empty') }}</div>
+        </template>
+        <template v-else>
+          <div class="stat-value">{{ src.requests }}</div>
+          <div class="stat-hint">{{ t('dashboard.edge.attackIps') }}：{{ src.src_ips }}</div>
+        </template>
+      </div>
+    </div>
+
+    <div class="table-card" style="margin-bottom: 16px; margin-top: 16px">
       <h3 style="margin: 0 0 12px; font-size: 14px">{{ t('dashboard.risk.title') }}</h3>
       <el-space wrap>
         <el-tag v-for="(count, level) in data.risk_distribution" :key="level" :type="riskType(level)" effect="light">
@@ -81,6 +125,8 @@ const data = reactive({
   whitelist_count: 0, device_online: 0, device_total: 0,
   task_pending: 0, task_success: 0, task_failed: 0, task_total: 0,
   kill_switch: false, risk_distribution: {}, recent_alerts: [],
+  lba_active_users: 0, lba_devices: 0, lba_high_risk_users: 0,
+  lba_pending_anomaly: 0, lba_source: 'store_empty', edge_protection: [],
 })
 
 function riskType(level) {
@@ -101,3 +147,17 @@ async function load() {
 }
 onMounted(load)
 </script>
+
+<style scoped>
+.section-title { display: flex; align-items: baseline; gap: 12px; margin: 4px 0 12px; }
+.section-title h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.section-hint { font-size: 11px; color: #909399; }
+.empty-hint {
+  background: #f4f4f5; border-radius: 6px; padding: 14px 16px;
+  font-size: 12px; color: #909399; margin-bottom: 18px;
+}
+.lba-grid { grid-template-columns: repeat(4, minmax(150px, 1fr)); }
+.stat-value.danger { color: #f56c6c; }
+.stat-value.warning { color: #e6a23c; }
+.stat-value.muted-value { color: #c0c4cc; }
+</style>

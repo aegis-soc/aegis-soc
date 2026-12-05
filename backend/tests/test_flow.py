@@ -111,7 +111,13 @@ def test_policy_plugin_device_audit(client, auth_headers):
     assert client.get("/api/v1/audit", headers=auth_headers).json()["data"]["total"] >= 1
     dashboard = client.get("/api/v1/dashboard", headers=auth_headers)
     assert dashboard.status_code == 200
-    assert "task_total" in dashboard.json()["data"]
+    dash_data = dashboard.json()["data"]
+    assert "task_total" in dash_data
+    # 大盘新增的两块分析态势字段：LBA 四指标 + 边界动态清单
+    for key in ("lba_active_users", "lba_devices", "lba_high_risk_users",
+                "lba_pending_anomaly", "lba_source", "edge_protection"):
+        assert key in dash_data
+    assert isinstance(dash_data["edge_protection"], list)
 
 
 def test_kill_switch(client, auth_headers):

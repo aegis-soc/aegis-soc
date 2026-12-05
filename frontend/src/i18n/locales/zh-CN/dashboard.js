@@ -35,4 +35,20 @@ export default {
     risk: '风险',
     status: '处置状态',
   },
+  lba: {
+    title: '用户行为态势',
+    activeUsers: '活跃用户',
+    devices: '识别设备',
+    highRisk: '高危用户',
+    pending: '待核查异常',
+    pendingHint: '近 24 小时 · 本地预聚合',
+    empty: '本地数据尚未生成，采集器运行中',
+  },
+  edge: {
+    title: '边界防护态势',
+    events: '事件量',
+    attackIps: '攻击 IP',
+    empty: '该类源本地数据尚未生成',
+    none: '暂无已启用的边界分析数据源',
+  },
 }

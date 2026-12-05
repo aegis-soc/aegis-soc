@@ -348,6 +348,14 @@ class DashboardOut(BaseModel):
     kill_switch: bool
     risk_distribution: dict[str, int]
     recent_alerts: list[AlertOut]
+    # 用户行为态势（近 24h，只读 lba_user_hourly）
+    lba_active_users: int = 0
+    lba_devices: int = 0
+    lba_high_risk_users: int = 0
+    lba_pending_anomaly: int = 0
+    lba_source: str = "store_empty"
+    # 边界防护态势（近 24h，只读 edge_event_hourly，按已配置源动态生成）
+    edge_protection: list[dict] = []
 
 
 class KillSwitchIn(BaseModel):

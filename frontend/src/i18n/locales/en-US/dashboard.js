@@ -35,4 +35,20 @@ export default {
     risk: 'Risk',
     status: 'Status',
   },
+  lba: {
+    title: 'User behavior',
+    activeUsers: 'Active users',
+    devices: 'Devices identified',
+    highRisk: 'High-risk users',
+    pending: 'Pending review',
+    pendingHint: 'Last 24h · local pre-aggregated',
+    empty: 'Local data not ready yet, collector running',
+  },
+  edge: {
+    title: 'Edge protection',
+    events: 'Events',
+    attackIps: 'Attack IPs',
+    empty: 'Local data not ready for this source',
+    none: 'No enabled edge-analysis sources',
+  },
 }
