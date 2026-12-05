@@ -19,10 +19,10 @@ const fmt = (ts) => {
 }
 
 const APPS = [
-  { id: 'app-finance', url: '/api/report/list' },
-  { id: 'app-oa', url: '/api/flow/approve' },
-  { id: 'app-crm', url: '/api/customer/detail' },
-  { id: 'app-wiki', url: '/pages/index' },
+  { id: 'app-finance', url: '/api/report/list', domain: 'app-finance.corp.example.com' },
+  { id: 'app-oa', url: '/api/flow/approve', domain: 'app-oa.corp.example.com' },
+  { id: 'app-crm', url: '/api/customer/detail', domain: 'app-crm.corp.example.com' },
+  { id: 'app-wiki', url: '/pages/index', domain: 'app-wiki.corp.example.com' },
 ]
 
 const DEVICES = {
@@ -73,10 +73,12 @@ const IPS = {
 }
 
 const USERS = [
-  { username: 'zhangsan', risk: 'low', fails: 0, risk_reasons: [], device_count: 1, device_types: ['pc'], ip_count_7d: 3, country_count_7d: 1, pending_events: 0, last_active: ago(5 * 60000) },
-  { username: 'lisi', risk: 'high', fails: 14, risk_reasons: ['401/403 失败 14 次（阈值 10）', '跨 2 个国家/地区（阈值 2）'], device_count: 2, device_types: ['feishu', 'pc'], ip_count_7d: 4, country_count_7d: 2, pending_events: 3, last_active: ago(11 * 60000) },
-  { username: 'wangwu', risk: 'medium', fails: 1, risk_reasons: ['公网设备 3 台（阈值 3）'], device_count: 3, device_types: ['pc', 'mobile', 'feishu'], ip_count_7d: 2, country_count_7d: 1, pending_events: 1, last_active: ago(38 * 60000) },
-  { username: 'zhaoliu', risk: 'low', fails: 0, risk_reasons: [], device_count: 1, device_types: ['mobile'], ip_count_7d: 2, country_count_7d: 1, pending_events: 0, last_active: ago(2 * 3600000) },
+  { username: 'zhangsan', risk: 'low', fails: 0, risk_reasons: [], device_count: 1, device_types: ['pc'], ip_count_7d: 3, country_count_7d: 1, country: '中国', pending_events: 0, last_active: ago(5 * 60000) },
+  { username: 'lisi', risk: 'high', fails: 14, risk_reasons: ['401/403 失败 14 次（阈值 10）', '跨 2 个国家/地区（阈值 2）'], device_count: 2, device_types: ['feishu', 'pc'], ip_count_7d: 4, country_count_7d: 2, country: '中国', pending_events: 3, last_active: ago(11 * 60000) },
+  { username: 'wangwu', risk: 'medium', fails: 1, risk_reasons: ['公网设备 3 台（阈值 3）'], device_count: 3, device_types: ['pc', 'mobile', 'feishu'], ip_count_7d: 2, country_count_7d: 1, country: '中国', pending_events: 1, last_active: ago(38 * 60000) },
+  { username: 'zhaoliu', risk: 'low', fails: 0, risk_reasons: [], device_count: 1, device_types: ['mobile'], ip_count_7d: 2, country_count_7d: 1, country: '中国', pending_events: 0, last_active: ago(2 * 3600000) },
+  { username: 'chenyi', risk: 'high', fails: 12, risk_reasons: ['401/403 失败 12 次（阈值 10）', '跨 2 个国家/地区（阈值 2）'], device_count: 2, device_types: ['pc', 'mobile'], ip_count_7d: 5, country_count_7d: 2, country: '俄罗斯', pending_events: 2, last_active: ago(52 * 60000) },
+  { username: 'sunqi', risk: 'medium', fails: 2, risk_reasons: ['公网设备 3 台（阈值 3）'], device_count: 3, device_types: ['mobile', 'feishu'], ip_count_7d: 3, country_count_7d: 1, country: '德国', pending_events: 1, last_active: ago(75 * 60000) },
 ]
 
 function mockTimeline(username) {
@@ -94,6 +96,7 @@ function mockTimeline(username) {
     items.push({
       ts: ago(Math.round((i * DAY) / count / 60000) * 60000),
       app_id: app.id,
+      domain: app.domain,
       url: app.url,
       method: i % 4 === 0 ? 'POST' : 'GET',
       status_code: status,
@@ -126,7 +129,7 @@ function mockDevices(username) {
   })
 }
 
-function mockDetail(username) {
+function mockDetail(username, range = '7d') {
   const u = USERS.find((x) => x.username === username) || USERS[0]
   const history = { lisi: [
     { ts: ago(6 * DAY), from: 'low', to: 'medium', policy: '陌生 IP 短时间批量访问多个内部应用', reason: '1h 内访问 4 个应用，IP 来自 2 个国家' },
@@ -139,7 +142,8 @@ function mockDetail(username) {
     risk: u.risk,
     fails: u.fails || 0,
     risk_reasons: u.risk_reasons || [],
-    requests_24h: username === 'lisi' ? 128 : 34,
+    range,
+    requests: username === 'lisi' ? 128 : 34,
     ip_count_7d: u.ip_count_7d,
     country_count_7d: u.country_count_7d,
     device_count: u.device_count,
@@ -166,6 +170,15 @@ export const lbaApi = {
           devices_total: 4820,
           pending_anomaly_users: 16,
           high_risk_users: 3,
+          client_breakdown: USERS.reduce((acc, u) => {
+            for (const t of (u.device_types || [])) acc[t] = (acc[t] || 0) + 1
+            return acc
+          }, {}),
+          country_breakdown: USERS.reduce((acc, u) => {
+            const c = u.country || '中国'
+            acc[c] = (acc[c] || 0) + 1
+            return acc
+          }, {}),
           window_desc: { window: range },
         })
       // 首屏聚合需扫描本地预聚合桶；15s 默认超时偏紧，单独放宽到 60s
@@ -185,7 +198,7 @@ export const lbaApi = {
 
   userProfile: (username, range = '7d') =>
     LBA_MOCK
-      ? Promise.resolve(mockDetail(username))
+      ? Promise.resolve(mockDetail(username, range))
       : http.get(`/lba/profile/user/${encodeURIComponent(username)}`, { params: { range }, timeout: 60000 }),
 
   // 搜索用户：用户名/展示名模糊，或源 IP 精确匹配

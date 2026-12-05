@@ -55,12 +55,21 @@ Live overview of alerts / IOCs / devices and tasks, with risk distribution and r
 
 ![Dashboard](docs/screenshots/dashboard.png)
 
-### Login Behavior Analysis / Edge Security Product Analytics
+### Login Behavior Analysis
 
-Two analysis groups under the "AI Operations" menu — backed by 5-minute local pre-aggregation in MySQL, instant page loads:
+Under "AI Operations → User Behavior Analysis". Overview report (device type / country distribution) + anomaly user list (risk badges, failure counts, risk reasons) + user detail (device distribution, access-path chart), with username/IP search and whitelisting. Backed by 5-minute local pre-aggregation in MySQL, instant page loads:
 
-- **Login behavior analysis**: overview report (client / country distribution) + anomaly user list + user detail (device distribution, access-path chart), with username/IP search and whitelisting. See [docs/lba-design.md](docs/lba-design.md) and [docs/lba-api.md](docs/lba-api.md)
-- **Edge security product analytics**: IPS / WAF / NTA analysis pages with event volume, trend, severity and top attack IPs. Menus follow the data-source "Edge analysis" purpose dynamically. See [docs/edge-analysis.md](docs/edge-analysis.md)
+![Login behavior analysis](docs/screenshots/lba-login.png)
+
+User detail — device type donut chart, access-path chart (target domain × time), and a timeline with risk markers:
+
+![User detail](docs/screenshots/lba-user-detail.png)
+
+See [docs/lba-design.md](docs/lba-design.md) and [docs/lba-api.md](docs/lba-api.md).
+
+### Edge Security Product Analytics
+
+IPS / WAF / NTA analysis pages with event volume, trend, severity and top attack IPs; menus follow the data-source "Edge analysis" purpose dynamically. See [docs/edge-analysis.md](docs/edge-analysis.md).
 
 ### IP Blacklist (append-only records · source · geolocation)
 

@@ -54,12 +54,21 @@
 
 ![首页大盘](docs/screenshots/dashboard.png)
 
-### 登录行为分析 / 边界安全产品分析
+### 登录行为分析
 
-左侧菜单「AI 运营」下的两组分析页，数据均由后台 5 分钟预聚合写入 MySQL、页面只读秒开：
+左侧菜单「AI 运营 → 用户行为分析」下。总报表（设备类型 / 国家分布）+ 异常用户清单（风险色标、失败次数、判定依据）+ 用户详情（设备分布、访问路径图），支持用户名 / IP 搜索与加白规则。数据由后台每 5 分钟预聚合写入 MySQL、页面只读秒开：
 
-- **登录行为分析**：总报表（客户端 / 国家分布）+ 异常用户清单 + 用户详情（设备分布、访问路径图），支持用户名 / IP 搜索与加白规则。详见 [docs/lba-design.md](docs/lba-design.md)、[docs/lba-api.md](docs/lba-api.md)
-- **边界安全产品分析**：IPS / WAF / 态感三个产品分析页，事件量、趋势、严重级别、Top 攻击 IP。菜单随数据源「边界分析」用途动态生成。详见 [docs/edge-analysis.md](docs/edge-analysis.md)
+![登录行为分析](docs/screenshots/lba-login.png)
+
+用户详情页——设备类型分布环图、访问路径图（目标域名 × 时间），以及带风险标记的时间线：
+
+![用户详情](docs/screenshots/lba-user-detail.png)
+
+详见 [docs/lba-design.md](docs/lba-design.md)、[docs/lba-api.md](docs/lba-api.md)。
+
+### 边界安全产品分析
+
+IPS / WAF / 态感三个产品分析页，事件量、趋势、严重级别、Top 攻击 IP；菜单随数据源「边界分析」用途动态生成。详见 [docs/edge-analysis.md](docs/edge-analysis.md)。
 
 ### IP 黑名单（流水记录 · 来源 · 归属地）
 
