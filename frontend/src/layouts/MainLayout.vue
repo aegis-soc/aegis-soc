@@ -113,7 +113,7 @@ const baseMenus = [
         children: [
           { path: '/analysis/ips', titleKey: 'menu.ipsAnalysis', icon: 'Lock' },
           { path: '/analysis/waf', titleKey: 'menu.wafAnalysis', icon: 'Umbrella' },
-          { path: '/analysis/situ', titleKey: 'menu.situAnalysis', icon: 'View' },
+          { path: '/analysis/nta', titleKey: 'menu.situAnalysis', icon: 'View' },
         ],
       },
       { path: '/patrol', titleKey: 'menu.patrol', icon: 'Aim' },

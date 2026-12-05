@@ -68,6 +68,9 @@ def overview(db: Session | None = None, source_code: str = "", range_key: str = 
              refresh: bool = False) -> dict[str, Any]:
     """单源统计报表：只读本地预聚合，返回攻击IP/动作/级别/趋势/Top IP。"""
     code = (source_code or "").strip().lower()
+    # 兼容历史静态菜单用过的 /analysis/situ（态感），统一到规范的 nta
+    if code == "situ":
+        code = "nta"
     if code not in ("ips", "waf", "nta"):
         raise BizError(f"source 需为 ips/waf/nta，收到 {code or '空'}", 400, 400)
     key_range = _range_of(range_key)

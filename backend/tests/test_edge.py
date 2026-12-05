@@ -102,6 +102,14 @@ def test_overview_rejects_bad_source(db):
         edge_analysis.overview(db, source_code="ztna", range_key="24h")
 
 
+def test_overview_situ_alias_maps_to_nta(db, monkeypatch):
+    """历史路径 /analysis/situ（态感）归一到 nta，不再 400。"""
+    monkeypatch.setattr(edge_analysis, "utcnow", lambda: NOW)
+    ov = edge_analysis.overview(db, source_code="situ", range_key="24h", refresh=True)
+    assert ov["source_code"] == "nta"
+    assert ov["source"] == "store_empty"
+
+
 def test_purpose_edge_flag_survives_normalize():
     """purpose 含 edge 的源规范化后仍保留 edge（菜单/采集器依赖它）。"""
     streams = patrol_settings.normalize_streams([

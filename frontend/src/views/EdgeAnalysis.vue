@@ -100,7 +100,11 @@ import { LBA_RANGES } from '../api/lba'
 const { t } = useI18n()
 const route = useRoute()
 
-const source = computed(() => (route.params.module || 'ips').toLowerCase())
+// 兼容历史静态菜单用过的 /analysis/situ（态感），统一到规范 code nta
+const source = computed(() => {
+  const m = (route.params.module || 'ips').toLowerCase()
+  return m === 'situ' ? 'nta' : m
+})
 const SOURCE_LABELS = { ips: 'menu.ipsAnalysis', waf: 'menu.wafAnalysis', nta: 'menu.situAnalysis' }
 const meta = computed(() => ({ label: t(SOURCE_LABELS[source.value] || 'menu.edgeAnalysis') }))
 
