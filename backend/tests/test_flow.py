@@ -120,6 +120,32 @@ def test_policy_plugin_device_audit(client, auth_headers):
     assert isinstance(dash_data["edge_protection"], list)
 
 
+def test_dashboard_reads_lba_metrics(client, auth_headers, monkeypatch):
+    """大盘用户行为态势必须真正取到 lba.login_overview 的指标。
+
+    回归防护：dashboard 取数被 `except Exception: pass` 包裹，若误写不存在的
+    函数名（如 lba.overview）会被静默吞掉、永远返回 0 + store_empty。此测试
+    只打桩 login_overview，故函数名写错时四项指标取不到，断言必然失败。
+    """
+    from app.api.v1 import dashboard as dashboard_api
+
+    fake = {
+        "active_users": 123,
+        "devices_total": 45,
+        "high_risk_users": 6,
+        "pending_anomaly_users": 7,
+        "window_desc": {"source": "store"},
+    }
+    monkeypatch.setattr(dashboard_api.lba, "login_overview", lambda *a, **k: fake)
+
+    data = client.get("/api/v1/dashboard", headers=auth_headers).json()["data"]
+    assert data["lba_active_users"] == 123
+    assert data["lba_devices"] == 45
+    assert data["lba_high_risk_users"] == 6
+    assert data["lba_pending_anomaly"] == 7
+    assert data["lba_source"] == "store"
+
+
 def test_kill_switch(client, auth_headers):
     enabled = client.post(
         "/api/v1/system/kill-switch", headers=auth_headers,

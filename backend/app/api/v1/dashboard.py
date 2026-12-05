@@ -39,14 +39,14 @@ def dashboard(
         db.query(AlertEvent).order_by(AlertEvent.received_at.desc()).limit(10).all()
     )
 
-    # 用户行为态势：复用 lba.overview 的 24h 口径（内部已按候选集优化并缓存），
+    # 用户行为态势：复用 lba.login_overview 的 24h 口径（内部已按候选集优化并缓存），
     # 取不到（首次部署/表空/异常）时给 0 + store_empty，不影响运营卡片。
     lba_block = {
         "lba_active_users": 0, "lba_devices": 0, "lba_high_risk_users": 0,
         "lba_pending_anomaly": 0, "lba_source": "store_empty",
     }
     try:
-        lba_ov = lba.overview(db, range_key="24h")
+        lba_ov = lba.login_overview(db, range_key="24h")
         lba_block.update({
             "lba_active_users": int(lba_ov.get("active_users") or 0),
             "lba_devices": int(lba_ov.get("devices_total") or 0),
