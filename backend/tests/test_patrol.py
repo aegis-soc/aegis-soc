@@ -139,31 +139,21 @@ def test_l1_rules_and_internal_ips_ignored():
     assert top.rule_counts["intel_hit"] == 1
 
 
-def test_ztna_burst_needs_threshold():
-    """ztna_burst 按 redirect_auth（认证重定向）计数——网关失败也回 200，
-    status_code 不可靠（2026-11-26 真机确认）；普通请求不计数。"""
+def test_access_stream_never_counts_ip_volume():
+    """零信任是全量访问日志：同一 IP 同一账号刷 60 条也不该进 IP 候选。
+
+    对照告警类：WAF 60 条每条都是一次已判定事件，high_freq 才是有效信号。
+    """
     now = utcnow()
-    few = [patrol._flatten(graylog_message(f"z{i}", "45.33.20.20", action="pass",
-            extra={"l7_app_request_type": "redirect_auth"})) for i in range(3)]
-    for item in few:
-        item.setdefault("_stream", "ZTNA")
-    candidates, _ = patrol.build_candidates(few, now)
-    assert candidates == []  # 少于阈值不构成理由
+    items = [_zt("45.33.20.20", user="emp-1", i=i) for i in range(60)]
+    candidates, _ = patrol.build_candidates(items, now)
+    assert candidates == []
 
-    many = [patrol._flatten(graylog_message(f"z{i}", "45.33.20.20", action="pass",
-             extra={"l7_app_request_type": "redirect_auth"})) for i in range(12)]
-    for item in many:
-        item.setdefault("_stream", "ZTNA")
-    candidates, _ = patrol.build_candidates(many, now)
-    assert candidates[0].rule_counts["ztna_burst"] == 12
+    waf = [_waf("45.33.20.21", action="permit", i=i) for i in range(60)]
+    candidates, _ = patrol.build_candidates(waf, now)
+    assert candidates[0].rule_counts["high_freq"] == 1
+    assert candidates[0].hits == 60
 
-    # 只有 anonymous_access（无 redirect_auth）不触发认证爆破
-    anon = [patrol._flatten(graylog_message(f"a{i}", "45.33.20.21", action="pass",
-             extra={"l7_app_request_type": "anonymous_access"})) for i in range(15)]
-    for item in anon:
-        item.setdefault("_stream", "ZTNA")
-    candidates, _ = patrol.build_candidates(anon, now)
-    assert all("ztna_burst" not in c.rule_counts for c in candidates)
 
 
 
@@ -174,10 +164,14 @@ def _waf(ip, action="reject", url="/api/x", extra=None, i=0):
     return item
 
 
-def _zt(ip, rtype="anonymous_access", domain="h1.example.com", url="/a/b", i=0):
-    item = patrol._flatten(graylog_message(f"t{i}", ip, action="pass",
-                    extra={"l7_app_request_type": rtype, "dst_domain": domain,
-                           "request_uri": url}))
+def _zt(ip, rtype="anonymous_access", domain="h1.example.com", url="/a/b", i=0,
+        user="", ua=""):
+    extra = {"l7_app_request_type": rtype, "dst_domain": domain, "request_uri": url}
+    if user:
+        extra["username"] = user
+    if ua:
+        extra["ua_raw"] = ua
+    item = patrol._flatten(graylog_message(f"t{i}", ip, action="pass", extra=extra))
     item.setdefault("_stream", "ZTNA")
     return item
 
@@ -239,38 +233,43 @@ def test_waf_spoofed_xff():
     assert all("waf_spoofed" not in c.rule_counts for c in candidates)
 
 
-def test_zt_multi_domain_scan():
+def test_account_cross_domain_is_account_level():
+    """跨域访问是账号信号，不是 IP 信号：同账号 8 个域才提示，且不产生 IP 候选。"""
     now = utcnow()
-    domains = [f"h{n}.example.com" for n in range(4)]
-    items = [_zt("45.33.20.50", domain=d, url=f"/h{n}/x", i=n) for n, d in enumerate(domains)]
+    domains = [f"h{n}.example.com" for n in range(8)]
+    items = [_zt("45.33.20.50", user="emp-9", domain=d, url=f"http://{d}/x", i=n)
+             for n, d in enumerate(domains)]
     candidates, _ = patrol.build_candidates(items, now)
-    assert candidates[0].rule_counts["zt_multi_domain"] == 4
-    # 3 个域名不触发
-    items = [_zt("45.33.20.51", domain=f"h{n}.e.com", url=f"/h{n}/x", i=n) for n in range(3)]
-    candidates, _ = patrol.build_candidates(items, now)
-    assert all("zt_multi_domain" not in c.rule_counts for c in candidates)
+    assert candidates == []          # 访问类不进 IP 候选
+    findings, stats = patrol.build_account_findings(items, now)
+    assert findings[0].account == "emp-9"
+    assert findings[0].rule_counts["acct_cross_domain"] == 8
+    assert stats["accounts"] == 1
+
+    # 7 个域名未达阈值（正常员工也会开多个应用）
+    items = [_zt("45.33.20.51", user="emp-10", domain=f"h{n}.e.com",
+                 url=f"http://h{n}.e.com/x", i=n) for n in range(7)]
+    findings, _ = patrol.build_account_findings(items, now)
+    assert all("acct_cross_domain" not in f.rule_counts for f in findings)
 
 
-def test_zt_dir_scan_needs_uri_and_prefix():
+def test_access_stream_uri_volume_is_not_a_signal():
+    """目录扫描口径已取消：全量访问日志里 SPA 一次操作就是几十个接口，
+    按 URI 数判扫描必然误伤正常用户。"""
     now = utcnow()
-    # 20 个不同 URI 且前缀分散 → 触发
     uris = [f"/app{a}/mod{b}/file" for a in range(5) for b in range(4)]
-    items = [_zt("45.33.20.60", url=u, domain="h.e.com", i=n) for n, u in enumerate(uris)]
+    items = [_zt("45.33.20.60", user="emp-3", url=u, i=n) for n, u in enumerate(uris)]
     candidates, _ = patrol.build_candidates(items, now)
-    assert candidates[0].rule_counts["zt_dir_scan"] == 20
-    # URI 多但前缀集中（同一 /app/mod 下翻页参数不同）→ 不触发
-    uris = [f"/app/mod/file?x={n}" for n in range(25)]
-    items = [_zt("45.33.20.61", url=u, domain="h.e.com", i=n) for n, u in enumerate(uris)]
-    candidates, _ = patrol.build_candidates(items, now)
-    assert all("zt_dir_scan" not in c.rule_counts for c in candidates)
+    assert candidates == []
+    findings, _ = patrol.build_account_findings(items, now)
+    assert all("acct_cross_domain" not in f.rule_counts for f in findings)
 
 
 def test_ip_whitelist_skips_candidates():
     now = utcnow()
-    items = [_zt("180.184.86.192", domain=f"h{n}.e.com", url=f"/h{n}/x", i=n)
-             for n in range(6)]
+    items = [_waf("180.184.86.192", i=i) for i in range(5)]     # 5 次 REJECT
     candidates, ignored = patrol.build_candidates(items, now)
-    assert candidates and candidates[0].rule_counts.get("zt_multi_domain")  # 无白名单时照常触发
+    assert candidates and candidates[0].rule_counts.get("waf_reject")   # 无白名单时正常触发
     candidates, ignored = patrol.build_candidates(
         items, now, ip_whitelist={"180.184.86.192"})
     assert candidates == []          # 白名单命中：不进候选
@@ -396,17 +395,18 @@ def test_api_run_latest_and_list(client, auth_headers, monkeypatch):
     assert listing["mode"] == "dry-run"
 
 
-def test_zt_domain_derived_from_url_when_dst_domain_missing():
+def test_account_domain_derived_from_url_when_dst_domain_missing():
     """真机回归：dst_domain 缺失时从 request_uri 派生域名（NameError 修复）。"""
     now = utcnow()
     items = []
-    for i in range(4):
-        item = _zt("45.33.20.60", domain="", url=f"http://oa{i}.xx.com/h/x", i=i)
+    for i in range(8):
+        item = _zt("45.33.20.60", user="emp-7", domain="",
+                   url=f"http://oa{i}.xx.com/h/x", i=i)
         item.pop("dst_domain", None)   # 模拟该字段不存在
         items.append(item)
-    candidates, _ = patrol.build_candidates(items, now)
-    assert candidates[0].rule_counts["zt_multi_domain"] == 4
-    assert len(candidates[0].zt_domains) == 4   # 全部从 URL 派生，非 dst_domain
+    findings, _ = patrol.build_account_findings(items, now)
+    assert len(findings[0].domains) == 8      # 全部从 URL 派生，非 dst_domain
+    assert findings[0].rule_counts["acct_cross_domain"] == 8
 
 
 def test_candidates_use_verdict_client_with_trusted_proxy():

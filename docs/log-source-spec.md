@@ -42,7 +42,7 @@ Graylog  ── 接入、解析、归一化、路由、留存      ← 厂商差
 
 | source_code | 中文名 | 用途 | 消费方 | 归一化流 | 量级 |
 |---|---|---|---|---|---|
-| `ztna` | 零信任 7 层网关 | 用户访问行为 | **LBA**（用户×设备×IP）、巡检（认证爆破） | `norm-ztna` | 高 |
+| `ztna` | 零信任 7 层网关 | 用户访问行为 | **LBA**（用户×设备×IP）、巡检（账号异常研判） | `norm-ztna` | 高 |
 | `ips` | 入侵防御 | 攻击事件 | SOAR 封禁、巡检、告警 | `norm-ips` | 中 |
 | `waf` | Web 应用防火墙 | Web 攻击事件 | SOAR 封禁、巡检、告警 | `norm-waf` | 高 |
 | `nta` | 态势感知 / 全流量 | 全流量威胁 | SOAR、告警 | `norm-nta` | 高 |
@@ -50,7 +50,8 @@ Graylog  ── 接入、解析、归一化、路由、留存      ← 厂商差
 补充约定：
 
 - **`ztna` 是 LBA 的唯一数据源。** LBA 不得读取 `ips/waf/nta`；需要攻击上下文时通过风险事件的 `src_ip` 反查，不直接拉别家日志。
-- **`ztna` 同时被巡检使用**，但两者读的字段子集不同：LBA 读 `username / ua_* / app_id / url`，巡检只读 `src_ip / status_code / ts` 做爆破计数。同一份数据、两份契约，不重复采集。
+- **`ztna` 同时被巡检使用，但口径与攻击源完全不同。** 它是**全量访问日志**（`log_nature=access`），绝大多数是正常访问，威胁模型是账号被盗用；因此巡检按 `username` 聚合研判（多地登录/多设备/认证爆发/跨域），只提示、不封 IP。`ips/waf/nta` 是**告警类**（`log_nature=alert`），每条即一次已判定事件，按 IP 计频次并可封禁。同一份数据、两份契约，不重复采集。
+- **日志性质决定判定主体，不能只按流名猜。** 确有厂商把告警写进零信任流，所以 `log_nature` 可在数据源页显式覆盖；不填时按 `source_code` 推导（`ztna`→`access`，其余→`alert`）。
 - 新增源（如 EDR、邮件安全）**必须先在本文档登记**，再在 Graylog 建流、在平台加 `log_source` 记录；顺序不能颠倒。
 
 ## 3. 标准字段规范
@@ -411,6 +412,7 @@ end
     "stream_id": "6xxxxxxxxxxxxxxx",
     "query": "",
     "purpose": ["lba", "patrol"],
+    "log_nature": "access",
     "schema_version": "1.0",
     "required_fields": ["ts", "src_ip", "url", "method", "status_code", "ua_raw", "ua_class",
                         "username", "display_name"],

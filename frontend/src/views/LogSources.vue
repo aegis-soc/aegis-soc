@@ -86,6 +86,16 @@
           </template>
         </el-table-column>
 
+        <el-table-column :label="t('logSources.col.nature')" width="110" align="center">
+          <template #default="{ row }">
+            <el-tooltip :content="t(`logSources.form.natureHint.${row.log_nature || 'alert'}`)" placement="top">
+              <el-tag size="small" :type="row.log_nature === 'access' ? 'info' : 'warning'" effect="plain">
+                {{ t(`logSources.nature.${row.log_nature || 'alert'}`) }}
+              </el-tag>
+            </el-tooltip>
+          </template>
+        </el-table-column>
+
         <el-table-column :label="t('logSources.col.required')" width="110" align="center">
           <template #default="{ row }">
             <el-popover placement="top" width="260" trigger="hover">
@@ -304,6 +314,14 @@
           />
         </el-form-item>
 
+        <el-form-item :label="t('logSources.form.nature')">
+          <el-radio-group v-model="form.log_nature">
+            <el-radio value="alert">{{ t('logSources.nature.alert') }}</el-radio>
+            <el-radio value="access">{{ t('logSources.nature.access') }}</el-radio>
+          </el-radio-group>
+          <div class="form-hint">{{ t(`logSources.form.natureHint.${form.log_nature}`) }}</div>
+        </el-form-item>
+
         <el-form-item :label="t('logSources.form.purpose')">
           <el-checkbox-group v-model="form.purpose">
             <el-checkbox v-for="p in ['lba', 'patrol', 'soar', 'edge']" :key="p" :value="p">
@@ -485,6 +503,7 @@ const drawer = reactive({ open: false, row: null, title: '' })
 const form = reactive({
   label: '', stream_id: '', query: '', schema_version: '1.0',
   required_fields: [], field_mapping: [], value_mapping: [], purpose: [], enabled: true,
+  log_nature: 'alert',
 })
 // 平台标准动作词表：规则只认这些值，厂商枚举在值映射里翻过来
 const ACTION_VOCAB = ['observe', 'audit', 'block', 'ban', 'pass', 'reject']
@@ -613,6 +632,8 @@ function openEdit(row) {
     }))
   form.ip_whitelist_text = (row.ip_whitelist || []).join('\n')
   form.purpose = [...(row.purpose || [])]
+  // 日志性质：后端已按源补默认（零信任=访问类，其余=告警类），老数据也读得到
+  form.log_nature = row.log_nature || (row.source_code === 'ztna' ? 'access' : 'alert')
   form.enabled = row.enabled !== false
   drawer.open = true
   sortStreams()
@@ -793,6 +814,7 @@ async function save() {
       ip_whitelist,
       purpose: form.purpose,
       enabled: form.enabled,
+      log_nature: form.log_nature,
     })
     ElMessage.success(t('logSources.form.saved'))
     drawer.open = false

@@ -70,6 +70,13 @@ FIELD_ALIASES: dict[str, tuple[str, ...]] = {
     "url": ("url", "r_url", "request_uri", "uri", "http_url", "cs_uri_stem"),
     "request_type": ("l7_app_request_type", "request_type", "access_type", "auth_type"),
     "domain": ("dst_domain", "domain", "hostname", "host"),
+    # 账号：访问类日志（零信任）的真实身份，判定主体。映射表把 employee_id 反写成
+    # username 后这里取得到；缺账号的消息只计数，不进账号研判（匿名访问无法归因）。
+    "username": ("username", "user_name", "employee_id", "employee_no", "account",
+                 "account_name", "userid", "user_id"),
+    "display_name": ("display_name", "employee_name", "real_name", "displayname"),
+    "ua_raw": ("ua_raw", "request_user_agent", "user_agent", "http_user_agent"),
+    "ua_class": ("ua_class", "device_class"),
 }
 
 # 平台标准动作词表：巡检规则只认这六个值，厂商差异由两级机制抹平——
@@ -109,18 +116,29 @@ def normalize_action(value: str, value_map: dict[str, str] | None = None) -> str
     return classify_action(value)
 
 # L1 规则表：key -> (中文名, 权重, 说明)
+# 全部是「告警类」规则：每条日志本身就是一次已判定事件，条数即风险强度。
 RULES: dict[str, tuple[str, int, str]] = {
     "ips_observed": ("IPS 告警未阻断", 3, "IPS 侧动作是告警/审计，攻击未被拦下"),
     "waf_observed": ("WAF 放行/仅记录", 2, "WAF 对攻击请求放行或仅记录"),
     "waf_reject": ("WAF 拒绝高频", 3, "同一 IP 窗口内被 WAF 多次 REJECT，建议拉黑"),
     "bruteforce_login": ("登录爆破", 3, "同一 IP 高频访问登录页被 WAF 拒绝"),
-    "zt_multi_domain": ("零信任多域名扫描", 4, "同一 IP 窗口内访问多个不同域名，疑似扫描器"),
-    "zt_dir_scan": ("零信任目录扫描", 2, "同一 IP 大量不同 URI 与路径前缀，疑似目录爆破"),
     "waf_spoofed": ("WAF 伪造源 IP", 2, "XForwardedFor 与来源 IP 不一致，疑似伪造"),
-    "ztna_burst": ("零信任认证爆破", 3, "同源认证重定向（redirect_auth）次数超过阈值"),
     "high_freq": ("高频访问", 2, "窗口内同源日志条数超过阈值"),
     "multi_stream": ("跨流命中", 2, "同一 IP 同时出现在两条以上日志流"),
     "intel_hit": ("情报命中", 4, "日志字段显示威胁情报 / 网监清单命中"),
+    # 访问类（全量日志）唯一保留的 IP 侧信号：一个源 IP 对多个账号发起认证，
+    # 这是撞库/喷洒的特征——风险在 IP，可封。其余访问类规则全部移到账号维度。
+    "ip_multi_account": ("同源多账号", 4, "一个源 IP 窗口内对多个账号发起访问，疑似撞库/账号喷洒"),
+}
+
+# 账号维度规则（访问类日志）：key -> (中文名, 权重, 说明)。
+# 主体是账号，不是 IP——账号被盗用的正确处置是锁账号/强制 MFA/踢会话，
+# 封 IP 既封不住（攻击者走代理池）又会打断整个办公出口。
+ACCOUNT_RULES: dict[str, tuple[str, int, str]] = {
+    "acct_multi_ip": ("账号多地登录", 3, "同账号窗口内来自多个源 IP，疑似账号共享或已被盗用"),
+    "acct_multi_ua": ("账号多设备", 2, "同账号窗口内多个 User-Agent，疑似会话劫持或多处登录"),
+    "acct_auth_burst": ("账号认证爆发", 3, "同账号认证重定向次数超过阈值，疑似密码爆破"),
+    "acct_cross_domain": ("账号跨域访问", 2, "同账号访问多个目标域，疑似越权横向"),
 }
 
 # 黑名单来源 → 展示名：说明「已封」是谁封的（第一层规则 / 第二层巡检 / 人工）
@@ -135,14 +153,18 @@ SOURCE_LABELS: dict[str, str] = {
     "API": "外部 API",
 }
 
-ZTNA_FAIL_THRESHOLD = 10   # 同一 IP 窗口内 redirect_auth 次数
 HIGH_FREQ_THRESHOLD = 50   # 同一 IP 在本窗口内的日志条数
 WAF_REJECT_THRESHOLD = 5   # 同一 IP 窗口内 WAF REJECT 次数
 BRUTE_LOGIN_THRESHOLD = 10 # 同一 IP 窗口内登录页 REJECT 次数
-ZT_DOMAIN_THRESHOLD = 4    # 同一 IP 窗口内不同目标域名数（≥4 疑似扫描）
-DIR_SCAN_URI_THRESHOLD = 20     # 目录扫描：不同 URI 数
-DIR_SCAN_PREFIX_THRESHOLD = 15  # 目录扫描：不同路径前缀数（前两段）
 MAX_CANDIDATES = 200       # 单轮最多落库的候选 IP，防止异常日志把表撑爆
+
+# ---- 访问类（全量日志）阈值：主体是账号，量级与告警类完全不同 ----
+ACCT_MULTI_IP_THRESHOLD = 3      # 同账号窗口内不同源 IP 数（多地登录/账号共享）
+ACCT_MULTI_UA_THRESHOLD = 3      # 同账号窗口内不同 UA 数（多设备/会话劫持）
+ACCT_AUTH_BURST_THRESHOLD = 10   # 同账号认证重定向次数（密码爆破）
+ACCT_CROSS_DOMAIN_THRESHOLD = 8  # 同账号不同目标域数（正常员工会开多个应用，阈值放宽）
+IP_MULTI_ACCOUNT_THRESHOLD = 5   # 同源 IP 窗口内不同账号数（撞库/账号喷洒）
+ACCOUNT_MAX_FINDINGS = 50        # 单轮最多输出的账号异常条数
 
 DEFAULT_STREAMS: list[dict[str, str]] = [
     {"name": "IPS", "label": "IPS 入侵防御", "stream_id": "", "query": ""},
@@ -484,15 +506,11 @@ def has_intel_signal(record: dict[str, Any]) -> bool:
 @dataclass
 class Candidate:
     ip: str
-    hits: int = 0
+    hits: int = 0           # 窗口内「告警类」日志条数（访问类不计数，见 AccountFinding）
     streams: set[str] = field(default_factory=set)
     rule_counts: dict[str, int] = field(default_factory=dict)
-    ztna_attempts: int = 0   # 零信任 redirect_auth 计数，达阈值才升级成规则
     waf_rejects: int = 0     # WAF REJECT 计数
     brute_logins: int = 0    # 登录页 REJECT 计数
-    zt_domains: set[str] = field(default_factory=set)   # 零信任去重域名
-    zt_uris: set[str] = field(default_factory=set)      # 零信任去重 URI
-    zt_prefixes: set[str] = field(default_factory=set)  # 零信任去重路径前缀
     spoofed: bool = False    # XFF 与来源 IP 不一致
     severity: int = 0
     first_seen: datetime | None = None
@@ -517,8 +535,94 @@ class Candidate:
         ]
 
 
+def _natures(stream_nature: dict[str, str] | None = None) -> dict[str, str]:
+    """流名 → 日志性质。显式配置优先，否则按内置三流取值，未知流按告警类处理。
+
+    未知流退告警类是有意的：告警类规则要求「动作/频次」等证据，落空时不会产出
+    候选；反过来把未知流当访问类，会让真实告警静默消失。
+    """
+    base = {
+        str(s.get("name") or "").upper(): str(s.get("log_nature") or "alert")
+        for s in patrol_settings.DEFAULT_STREAMS
+    }
+    for key, value in (stream_nature or {}).items():
+        name = str(key).upper()
+        base[name] = value if value in patrol_settings.LOG_NATURES else "alert"
+    return base
+
+
+def _nature_of_stream(stream: str, natures: dict[str, str]) -> str:
+    return natures.get(str(stream or "").upper(), "alert")
+
+
+@dataclass
+class AccountFinding:
+    """访问类日志（零信任等）的账号异常：一条 = 某轮对某个账号的研判。
+
+    与 :class:`Candidate` 的根本差别是**主体**：这里是账号，IP 只是证据。
+    处置在账号侧（锁定 / 强制 MFA / 踢会话），**不产生 IP 封禁**——封 IP 对
+    盗用者无效（代理池、移动网络），却会打断同一出口下的所有正常用户。
+    """
+
+    account: str
+    display_name: str = ""
+    hits: int = 0
+    auth_count: int = 0     # redirect_auth（一次认证尝试）计数
+    ips: dict[str, int] = field(default_factory=dict)
+    uas: set[str] = field(default_factory=set)
+    domains: set[str] = field(default_factory=set)
+    rule_counts: dict[str, int] = field(default_factory=dict)
+    severity: int = 0
+    first_seen: datetime | None = None
+    last_seen: datetime | None = None
+
+    @property
+    def weight(self) -> int:
+        return sum(ACCOUNT_RULES[k][1] * n for k, n in self.rule_counts.items()
+                   if k in ACCOUNT_RULES)
+
+    def add_rule(self, key: str, count: int = 1) -> None:
+        if key in ACCOUNT_RULES:
+            self.rule_counts[key] = count
+
+    def rules_payload(self) -> list[dict[str, Any]]:
+        return [
+            {"key": key, "name": ACCOUNT_RULES[key][0], "count": count}
+            for key, count in sorted(self.rule_counts.items(), key=lambda kv: -kv[1])
+            if key in ACCOUNT_RULES
+        ]
+
+    def to_payload(self) -> dict[str, Any]:
+        top_ips = [
+            {"ip": ip, "hits": hits}
+            for ip, hits in sorted(self.ips.items(), key=lambda kv: -kv[1])[:5]
+        ]
+        return {
+            "account": self.account,
+            "display_name": self.display_name,
+            "hits": self.hits,
+            "auth_count": self.auth_count,
+            "ip_count": len(self.ips),
+            "top_ips": top_ips,
+            "ua_count": len(self.uas),
+            "domain_count": len(self.domains),
+            "rules": self.rules_payload(),
+            "risk": self.weight,
+            "severity": self.severity,
+            "first_seen": self.first_seen.isoformat() + "Z" if self.first_seen else None,
+            "last_seen": self.last_seen.isoformat() + "Z" if self.last_seen else None,
+            # 明确写出来，避免运营把它当成"另一种待封 IP"：处置在账号侧
+            "action": "账号处置（锁定 / 强制 MFA / 踢下线）",
+            "ip_block": None,
+        }
+
+
 def _url_prefix(url: str) -> str:
-    """路径前缀（前两段）：/a/b/c/d?x=1 -> /a/b，用于目录扫描的「前缀数」。"""
+    """路径前缀（前两段）：/a/b/c/d?x=1 -> /a/b。
+
+    保留给后续目录型规则的路径聚合；当前 L1 不按 URI 数量判扫描——
+    全量访问日志里 SPA 一次操作就是几十个接口，按 URI 计数必然误伤。
+    """
     path = (url or "").split("?", 1)[0].split("#", 1)[0]
     segs = [seg for seg in path.split("/") if seg]
     return "/" + "/".join(segs[:2]) if segs else "/"
@@ -529,18 +633,28 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                      ip_whitelist: set[str] | None = None,
                      verdict_cfg: ip_verdict.IpVerdictConfig | None = None,
                      proxy_stats: dict[str, Any] | None = None,
+                     stream_nature: dict[str, str] | None = None,
                      ) -> tuple[list[Candidate], int]:
-    """把归一后的日志压成「IP -> 原因」；返回 (候选列表, 被忽略的非公网条数)。
+    """把「告警类」日志压成「IP -> 原因」；返回 (候选列表, 被忽略的非公网条数)。
 
     ``action_maps``：流名 → 数据源级值映射（``{"action": {"1": "observe"}}``），
     供厂商数字枚举翻译成标准词表；``ip_whitelist``：全流共享的 IP 白名单
     （如监控探针），命中的地址不进候选。两者都是巡检设置里的可配置项。
 
+    ``stream_nature``：流名 → 日志性质（alert / access）。**访问类流（零信任等
+    全量访问日志）不参与 IP 计数规则**：那里的条数只反映业务活跃度，办公出口
+    NAT、SPA 的多接口请求都能轻松越过「高频/多域名/多 URI」阈值。访问类唯一
+    保留的 IP 侧信号是 ``ip_multi_account``（一个源 IP 对多个账号发起访问，
+    撞库特征，风险确实在 IP）；账号维度的研判交给
+    :func:`build_account_findings`，主体不同，不能合流。
+
     IP 口径走 ``ip_verdict.display_ip``（C 方案）：配可信代理网段时用判定
     推导的真实客户端做候选；没配时私网代理源不进候选，写入 ``proxy_stats``
     单列统计。返回签名不变，兼容既有调用与测试。
     """
+    natures = _natures(stream_nature)
     bucket: dict[str, Candidate] = {}
+    access_ip: dict[str, dict[str, Any]] = {}
     ignored_non_public = 0
     whitelist = ip_whitelist or set()
     verdict_cfg = verdict_cfg or ip_verdict.load_config()
@@ -575,6 +689,26 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                                   (vmap or {}).get("action"))
         rule_name = _first(record, FIELD_ALIASES["rule"])
         seen_at = _parse_time(_first(record, FIELD_ALIASES["timestamp"]), window_end)
+
+        if _nature_of_stream(stream, natures) == "access":
+            # 访问类（全量访问日志）：不按 IP 计数、不进 IP 候选，只记
+            # 「源 IP → 账号集合」供撞库判定；账号研判在 build_account_findings。
+            stat = access_ip.get(ip)
+            if stat is None:
+                stat = access_ip[ip] = {
+                    "hits": 0, "accounts": set(), "streams": set(),
+                    "severity": 0, "first": seen_at, "last": seen_at,
+                }
+            stat["hits"] += 1
+            if stream:
+                stat["streams"].add(stream)
+            stat["severity"] = max(stat["severity"], severity)
+            stat["first"] = min(stat["first"] or seen_at, seen_at)
+            stat["last"] = max(stat["last"] or seen_at, seen_at)
+            account = str(_first(record, FIELD_ALIASES["username"]) or "").strip()
+            if account:
+                stat["accounts"].add(account)
+            continue
 
         candidate = bucket.get(ip)
         if candidate is None:
@@ -613,23 +747,28 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                 l3_value = str(record.get("source_ip") or raw_ip)
                 if last_hop and last_hop != l3_value:
                     candidate.spoofed = True   # XFF 链最后一个 ≠ 直连 L3 → 疑似伪造
-        if stream == "ZTNA":
-            rtype = str(_first(record, FIELD_ALIASES["request_type"]) or "").strip().lower()
-            if rtype == "redirect_auth":
-                # 认证重定向才是「一次认证尝试」；网关对失败也回 200，
-                # status_code 区不了成败（2026-11-26 真机确认），这里不用它
-                candidate.ztna_attempts += 1
-            url_value = str(_first(record, FIELD_ALIASES["url"]) or "").strip()
-            domain = str(_first(record, FIELD_ALIASES["domain"]) or "").strip().lower()
-            if not domain and url_value:
-                domain = (urllib.parse.urlparse(url_value).hostname or "").lower()
-            if domain:
-                candidate.zt_domains.add(domain)
-            if url_value:
-                candidate.zt_uris.add(url_value.split("?", 1)[0])
-                candidate.zt_prefixes.add(_url_prefix(url_value))
         if has_intel_signal(record):
             candidate.add_rule("intel_hit")
+
+    # 访问类唯一的 IP 侧信号：一个源 IP 对多个账号发起访问（撞库/账号喷洒）。
+    # 风险在 IP，可交给封禁链路；同一 IP 若有告警类命中则合并，不另开一条。
+    for ip, stat in access_ip.items():
+        account_count = len(stat["accounts"])
+        if account_count < IP_MULTI_ACCOUNT_THRESHOLD:
+            continue
+        candidate = bucket.get(ip)
+        if candidate is None:
+            candidate = Candidate(ip=ip, hits=stat["hits"],
+                                  first_seen=stat["first"], last_seen=stat["last"])
+            bucket[ip] = candidate
+        else:
+            candidate.first_seen = min(candidate.first_seen or stat["first"], stat["first"])
+            candidate.last_seen = max(candidate.last_seen or stat["last"], stat["last"])
+        candidate.streams.update(stat["streams"])
+        candidate.severity = max(candidate.severity, stat["severity"])
+        candidate.rule_counts["ip_multi_account"] = account_count
+        if len(candidate.samples) < 3:
+            candidate.samples.append(f"{account_count} 个账号")
 
     candidates: list[Candidate] = []
     for candidate in bucket.values():
@@ -638,17 +777,10 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         if len(candidate.streams) >= 2:
             candidate.add_rule("multi_stream")
         # 计数型规则：达阈值才升级，计数值写进 rule_counts 供告警详情展示
-        if candidate.ztna_attempts >= ZTNA_FAIL_THRESHOLD:
-            candidate.rule_counts["ztna_burst"] = candidate.ztna_attempts
         if candidate.waf_rejects >= WAF_REJECT_THRESHOLD:
             candidate.rule_counts["waf_reject"] = candidate.waf_rejects
         if candidate.brute_logins >= BRUTE_LOGIN_THRESHOLD:
             candidate.rule_counts["bruteforce_login"] = candidate.brute_logins
-        if len(candidate.zt_domains) >= ZT_DOMAIN_THRESHOLD:
-            candidate.rule_counts["zt_multi_domain"] = len(candidate.zt_domains)
-        if (len(candidate.zt_uris) >= DIR_SCAN_URI_THRESHOLD
-                and len(candidate.zt_prefixes) >= DIR_SCAN_PREFIX_THRESHOLD):
-            candidate.rule_counts["zt_dir_scan"] = len(candidate.zt_uris)
         if candidate.spoofed:
             candidate.add_rule("waf_spoofed")
         # 一条规则都没命中（如 IPS 已阻断、单次低危访问）就不进候选，避免噪音
@@ -658,6 +790,87 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
 
     candidates.sort(key=lambda c: (c.severity, c.weight, c.hits), reverse=True)
     return candidates[:MAX_CANDIDATES], ignored_non_public
+
+
+def build_account_findings(items: list[dict[str, Any]], window_end: datetime,
+                            stream_nature: dict[str, str] | None = None,
+                            ) -> tuple[list[AccountFinding], dict[str, Any]]:
+    """把「访问类」日志按账号聚合，输出异常账号清单（主体是账号，不封 IP）。
+
+    为什么不能按 IP：零信任日志是全量访问记录，一个办公出口 NAT 后面几十个人，
+    按 IP 计频次只会定位到「出口」——既不是攻击者也不是受害者；反过来同一个
+    账号从多个出口、多个设备登录，才是账号被盗用的特征。
+
+    只读、只提示：这里不产出 :class:`Candidate`，因此不会进入封禁闸门。真正要
+    处置时走账号侧（锁定 / 强制 MFA / 踢会话），不是防火墙下发。
+
+    返回 ``(异常账号, 统计)``；统计含访问记录数、可归因账号数、无账号记录数
+    （匿名访问无法归因，单列说明，不算缺陷）。
+    """
+    natures = _natures(stream_nature)
+    bucket: dict[str, AccountFinding] = {}
+    total = 0
+    anonymous = 0
+    for record in items:
+        stream = str(record.get("_stream") or record.get("stream") or "").upper()
+        if _nature_of_stream(stream, natures) != "access":
+            continue
+        total += 1
+        account = str(_first(record, FIELD_ALIASES["username"]) or "").strip()
+        if not account:
+            anonymous += 1
+            continue
+        finding = bucket.get(account)
+        if finding is None:
+            finding = bucket[account] = AccountFinding(account=account[:64])
+        finding.hits += 1
+        display = str(_first(record, FIELD_ALIASES["display_name"]) or "").strip()
+        if display and not finding.display_name:
+            finding.display_name = display[:64]
+        raw_ip = str(_first(record, FIELD_ALIASES["ip"]) or "").strip()
+        if raw_ip:
+            finding.ips[raw_ip] = finding.ips.get(raw_ip, 0) + 1
+        ua = str(_first(record, FIELD_ALIASES["ua_raw"]) or "").strip()
+        if ua:
+            finding.uas.add(ua[:200])
+        url_value = str(_first(record, FIELD_ALIASES["url"]) or "").strip()
+        domain = str(_first(record, FIELD_ALIASES["domain"]) or "").strip().lower()
+        if not domain and url_value:      # dst_domain 缺失时从 URL 派生
+            domain = (urllib.parse.urlparse(url_value).hostname or "").lower()
+        if domain:
+            finding.domains.add(domain)
+        rtype = str(_first(record, FIELD_ALIASES["request_type"]) or "").strip().lower()
+        if rtype == "redirect_auth":
+            # 认证重定向才是「一次认证尝试」；网关对失败也回 200，
+            # status_code 区不了成败（2026-11-26 真机确认），这里不用它
+            finding.auth_count += 1
+        seen_at = _parse_time(_first(record, FIELD_ALIASES["timestamp"]), window_end)
+        finding.first_seen = min(finding.first_seen or seen_at, seen_at)
+        finding.last_seen = max(finding.last_seen or seen_at, seen_at)
+        finding.severity = max(
+            finding.severity, parse_severity(_first(record, FIELD_ALIASES["severity"])))
+
+    findings: list[AccountFinding] = []
+    for finding in bucket.values():
+        if len(finding.ips) >= ACCT_MULTI_IP_THRESHOLD:
+            finding.add_rule("acct_multi_ip", len(finding.ips))
+        if len(finding.uas) >= ACCT_MULTI_UA_THRESHOLD:
+            finding.add_rule("acct_multi_ua", len(finding.uas))
+        if finding.auth_count >= ACCT_AUTH_BURST_THRESHOLD:
+            finding.add_rule("acct_auth_burst", finding.auth_count)
+        if len(finding.domains) >= ACCT_CROSS_DOMAIN_THRESHOLD:
+            finding.add_rule("acct_cross_domain", len(finding.domains))
+        if not finding.rule_counts:
+            continue
+        findings.append(finding)
+    findings.sort(key=lambda f: (f.weight, f.hits, f.auth_count), reverse=True)
+    stats = {
+        "records": total,
+        "accounts": len(bucket),
+        "anonymous_records": anonymous,
+        "findings": len(findings),
+    }
+    return findings[:ACCOUNT_MAX_FINDINGS], stats
 
 
 def apply_gates(db: Session, candidates: list[Candidate], now: datetime,
@@ -984,6 +1197,7 @@ def _fetch_stream(client: McpHttpClient, stream: dict[str, Any], start: datetime
         "stream_id": stream.get("stream_id", ""), "fetched": 0, "error": "",
         "skipped": "", "source_code": stream.get("source_code") or "",
         "schema_version": stream.get("schema_version") or "",
+        "log_nature": stream.get("log_nature") or "alert",
     }
     if stream.get("enabled") is False:
         status["skipped"] = "数据源已禁用"
@@ -1018,6 +1232,9 @@ def _fetch_stream(client: McpHttpClient, stream: dict[str, Any], start: datetime
     for record in records:
         record.setdefault("_stream", stream["name"])
     status["fetched"] = len(records)
+    # 达到单轮上限说明后面的日志没读：全量访问日志（零信任）最容易打满，
+    # 此时条数类判定只覆盖窗口的一部分，必须让页面看得见，而不是静默截断。
+    status["truncated"] = bool(limit and len(records) >= limit)
     # 字段契约健康度：巡检顺手统计，前端「数据源」页直接读，不必再单独扫一遍日志
     required = stream.get("required_fields") or []
     missing: dict[str, int] = {}
@@ -1422,6 +1639,7 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
         run.summary = {
             "note": "P0 dry-run：未配置 MCP，未读取任何日志",
             "streams": [], "rules": [], "decisions": {},
+            "account_rules": [], "accounts": [], "account_total": 0,
         }
         run.duration_ms = int((time.monotonic() - started) * 1000)
         db.add(run)
@@ -1453,10 +1671,16 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
     ip_whitelist = {ip.strip() for s in cfg.streams
                     for ip in (s.get("ip_whitelist") or []) if ip.strip()}
     proxy_stats: dict[str, Any] = {"count": 0, "ips": {}}
+    natures = {str(s["name"]).upper(): str(s.get("log_nature") or "alert")
+               for s in cfg.streams}
     candidates, ignored_non_public = build_candidates(
         records, end, action_maps=action_maps, ip_whitelist=ip_whitelist,
-        verdict_cfg=verdict_cfg, proxy_stats=proxy_stats)
+        verdict_cfg=verdict_cfg, proxy_stats=proxy_stats, stream_nature=natures)
     apply_gates(db, candidates, now, cfg)
+    # 访问类日志按账号研判（只提示，不产生 IP 封禁）
+    account_findings, account_stats = build_account_findings(records, end, natures)
+    access_streams = sorted(name for name, nature in natures.items() if nature == "access")
+    alert_streams = sorted(name for name, nature in natures.items() if nature != "access")
 
     decisions: dict[str, int] = {}
     rule_hits: dict[str, int] = {}
@@ -1464,6 +1688,10 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
         decisions[candidate.decision] = decisions.get(candidate.decision, 0) + 1
         for key in candidate.rule_counts:
             rule_hits[key] = rule_hits.get(key, 0) + 1
+    account_rule_hits: dict[str, int] = {}
+    for finding in account_findings:
+        for key in finding.rule_counts:
+            account_rule_hits[key] = account_rule_hits.get(key, 0) + 1
 
     run.fetched = len(records)
     run.candidate_count = len(candidates)
@@ -1480,7 +1708,9 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
         run.error = "；".join(f"{e['name']}: {e['error']}" for e in errors)[:1000]
 
     run.summary = {
-        "note": "P0 只读巡检：不创建 IOC、不下发封禁；decision 为“如果执行会怎样”",
+        "note": ("P0 只读巡检：不创建 IOC、不下发封禁。告警类日志（IPS/WAF/态感）"
+                 "按 IP 计频次判封禁；访问类日志（零信任等全量访问）按账号研判，"
+                 "只提示、不封 IP"),
         "configured_mode": mode,
         "window": {
             "start": start.isoformat() + "Z",
@@ -1488,6 +1718,16 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
             "overlap_seconds": cfg.overlap,
         },
         "streams": stream_status,
+        # 两类日志的分流口径：候选数与账号数分开计，避免混在一起读
+        "nature_split": {
+            "alert": {"streams": alert_streams,
+                      "records": len(records) - int(account_stats["records"]),
+                      "candidates": len(candidates)},
+            "access": {"streams": access_streams, "records": account_stats["records"],
+                       "accounts": account_stats["accounts"],
+                       "anonymous_records": account_stats["anonymous_records"],
+                       "findings": account_stats["findings"]},
+        },
         "ignored_non_public": ignored_non_public,
         # 未配可信代理网段时无法还原的私网代理源：单列，不进 top_ips
         "proxy_unresolved": {
@@ -1501,6 +1741,14 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
             {"key": key, "name": RULES[key][0], "count": count}
             for key, count in sorted(rule_hits.items(), key=lambda kv: -kv[1]) if key in RULES
         ],
+        # 账号维度：主体是账号，处置在账号侧，不进 IP 封禁候选
+        "account_rules": [
+            {"key": key, "name": ACCOUNT_RULES[key][0], "count": count}
+            for key, count in sorted(account_rule_hits.items(), key=lambda kv: -kv[1])
+            if key in ACCOUNT_RULES
+        ],
+        "accounts": [f.to_payload() for f in account_findings[:20]],
+        "account_total": len(account_findings),
         "decisions": decisions,
         # 已封仍命中：不是"要不要封"，而是"封了没挡住"，单列供排查设备/规则
         "ineffective": [

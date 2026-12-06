@@ -26,11 +26,15 @@ export default {
     title: 'Feed status',
     readFailed: 'Read failed',
     count: '{n} logs',
+    truncated: '{n} logs (per-run cap hit, rest unread)',
     none: 'No feeds configured',
     hitRules: 'Rules matched:',
+    access: 'Access',
+    accessHint: 'Full access log (e.g. zero trust): volume only reflects activity, so it is not counted per IP. Those logs are judged per account in the table below.',
   },
   candidates: {
     title: 'Candidates (this round)',
+    scope: 'Alert-class logs only (IPS / WAF / NTA). Full access logs such as zero trust are judged per account and never appear here.',
     empty: 'No rule matched this round',
   },
   col: {
@@ -155,6 +159,17 @@ export default {
     banner: 'Block ineffective: {n} blocked IPs are still attacking in this run',
     bannerDesc: 'This is not about whether to block, but about the block never reaching the device that handles the traffic: check whether the target devices cover this path, whether the rule matches this traffic, and whether the device is still in monitor mode.',
     tip: 'These IPs are on the active blacklist yet still produce logs in this window: the block may have hit the wrong device, the rule may not cover this traffic, or the device is still in monitor mode. Patrol will not re-recommend them; check the delivery path.',
+  },
+  accounts: {
+    title: 'Zero-trust account anomalies (no IP block)',
+    total: '{n} accounts',
+    tip: 'The subject of full access logs is the account, not the IP: dozens of people share one office egress, so counting per IP only finds the egress. Handle these accounts on the identity side (lock, force MFA, kill session). Patrol never issues an IP block from them.',
+    account: 'Account',
+    ips: 'Source IPs',
+    ua: 'Devices',
+    domains: 'Domains',
+    auth: 'Auth tries',
+    action: 'Suggested action',
   },
   decision: {
     would_block: 'Blockable',

@@ -111,7 +111,13 @@
         <div class="stream-row">
           <div v-for="s in summary.streams || []" :key="s.name" class="stream-chip" :class="{ 'stream-bad': s.error }">
             <span class="stream-name">{{ s.name }}</span>
-            <span class="stream-meta">{{ s.error ? t('patrol.streams.readFailed') : s.skipped ? s.skipped : t('patrol.streams.count', { n: s.fetched }) }}</span>
+            <span class="stream-meta">{{ s.error ? t('patrol.streams.readFailed') : s.skipped ? s.skipped : (s.truncated ? t('patrol.streams.truncated', { n: s.fetched }) : t('patrol.streams.count', { n: s.fetched })) }}</span>
+            <el-tag v-if="s.log_nature === 'access'" size="small" type="info" effect="plain" style="margin-left: 6px">
+              {{ t('patrol.streams.access') }}
+            </el-tag>
+            <el-tooltip v-if="s.log_nature === 'access'" :content="t('patrol.streams.accessHint')" placement="top">
+              <el-icon class="stream-err" style="cursor: help"><InfoFilled /></el-icon>
+            </el-tooltip>
             <el-tooltip v-if="s.error" :content="s.error" placement="top">
               <el-icon class="stream-err"><Warning /></el-icon>
             </el-tooltip>
@@ -128,6 +134,7 @@
 
       <div class="table-card">
         <div class="card-title">{{ t('patrol.candidates.title') }}</div>
+        <div class="text-muted" style="font-size: 12px; margin-bottom: 8px">{{ t('patrol.candidates.scope') }}</div>
         <el-table :data="run.candidates" v-loading="loading" size="small" :empty-text="t('patrol.candidates.empty')">
           <el-table-column prop="ip_value" :label="t('patrol.col.ip')" width="150">
             <template #default="{ row }"><span class="mono">{{ row.ip_value }}</span></template>
@@ -159,6 +166,50 @@
           </el-table-column>
           <el-table-column :label="t('patrol.col.lastSeen')" width="160">
             <template #default="{ row }"><span class="mono text-muted">{{ fmtTime(row.last_seen) }}</span></template>
+          </el-table-column>
+        </el-table>
+      </div>
+
+      <div v-if="(summary.accounts || []).length" class="table-card" style="margin-top: 16px">
+        <div class="card-title">
+          {{ t('patrol.accounts.title') }}
+          <span class="text-muted" style="font-size: 12px; font-weight: 400; margin-left: 6px">
+            {{ t('patrol.accounts.total', { n: summary.account_total || (summary.accounts || []).length }) }}
+          </span>
+        </div>
+        <el-alert type="info" :closable="false" show-icon
+                  :title="t('patrol.accounts.tip')" style="margin-bottom: 12px" />
+        <el-table :data="summary.accounts" size="small">
+          <el-table-column :label="t('patrol.accounts.account')" width="190">
+            <template #default="{ row }">
+              <span class="mono">{{ row.account }}</span>
+              <div v-if="row.display_name" class="text-muted" style="font-size: 11px">{{ row.display_name }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('patrol.accounts.ips')" width="110" align="right">
+            <template #default="{ row }">
+              <el-tooltip placement="top">
+                <template #content>
+                  <div v-for="i in row.top_ips || []" :key="i.ip">{{ i.ip }} × {{ i.hits }}</div>
+                </template>
+                <span>{{ row.ip_count }}</span>
+              </el-tooltip>
+            </template>
+          </el-table-column>
+          <el-table-column prop="ua_count" :label="t('patrol.accounts.ua')" width="100" align="right" />
+          <el-table-column prop="domain_count" :label="t('patrol.accounts.domains')" width="100" align="right" />
+          <el-table-column prop="auth_count" :label="t('patrol.accounts.auth')" width="100" align="right" />
+          <el-table-column :label="t('patrol.col.reason')" min-width="240">
+            <template #default="{ row }">
+              <el-tag v-for="r in row.rules || []" :key="r.key" size="small" type="warning" effect="plain" style="margin: 2px 4px 2px 0">
+                {{ r.name }}<span v-if="r.count > 1"> ×{{ r.count }}</span>
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('patrol.accounts.action')" width="220">
+            <template #default="{ row }">
+              <span class="text-muted" style="font-size: 12px">{{ row.action }}</span>
+            </template>
           </el-table-column>
         </el-table>
       </div>
@@ -505,7 +556,7 @@ const configuredStreams = computed(
 // 规则名由后端给出（r.name 已是可读中文），本地只维护「处置预判」枚举
 const RULE_TYPE = {
   intel_hit: 'danger', ips_observed: 'warning', waf_observed: 'warning',
-  ztna_burst: 'danger', high_freq: 'info', multi_stream: 'info',
+  ip_multi_account: 'danger', high_freq: 'info', multi_stream: 'info',
 }
 const DECISION_TYPE = {
   would_block: 'danger', skipped_whitelist: 'info',

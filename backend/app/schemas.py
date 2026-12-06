@@ -507,6 +507,10 @@ class PatrolStreamConfig(BaseModel):
     # 流级 IP 白名单（监控探针等可信地址），命中的 IP 不进巡检候选。
     ip_whitelist: list[str] | None = None
     enabled: bool | None = None
+    # 日志性质：alert=告警类（IPS/WAF/态感，每条即一次已判定事件，按 IP 计数封禁）；
+    # access=访问类（零信任等全量访问日志，主体是账号，不按 IP 计频次）。
+    # 不传则按 source_code 推导：ztna → access，其余 → alert。
+    log_nature: str | None = Field(default=None, max_length=16)
 
 
 class PatrolConfigIn(BaseModel):

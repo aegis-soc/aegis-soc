@@ -67,6 +67,7 @@ export default {
     stream: '归一化流',
     version: '契约版本',
     purpose: '用途',
+    nature: '日志性质',
     required: '必填字段',
     fetched: '拉取',
     missing: '缺失率',
@@ -140,11 +141,20 @@ export default {
     ipWhitelist: 'IP 白名单',
     whitelistHint: '每行一个 IP，命中的地址不进巡检候选（如监控探针 180.184.86.192）',
     mapRemove: '删除',
+    nature: '日志性质',
+    natureHint: {
+      alert: '告警类（IPS/WAF/态感）：每条日志都是一次已判定事件，条数即风险强度，巡检按 IP 计频次并可直接封 IP。',
+      access: '访问类（零信任等全量访问日志）：条数只反映业务活跃度，巡检改按账号研判（多地登录、多设备、认证爆发），只提示不封 IP。',
+    },
     purpose: '用途',
     purposeHint: '决定谁能读：LBA 只读带 lba 的源',
     save: '保存',
     cancel: '取消',
     saved: '已保存',
+  },
+  nature: {
+    alert: '告警类',
+    access: '访问类',
   },
   stream: {
     fromGraylog: 'Graylog 流清单',

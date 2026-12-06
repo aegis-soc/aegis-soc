@@ -54,22 +54,38 @@ ZTNA_DEFAULT_MAPPING: dict[str, str] = {
 DEFAULT_STREAMS: list[dict[str, Any]] = [
     {"name": "IPS", "label": "IPS 入侵防御", "stream_id": "", "query": "",
      "source_code": "ips", "purpose": ["patrol", "edge"], "schema_version": "1.0",
-     "required_fields": ["ts", "src_ip", "action", "severity"], "enabled": True},
+     "required_fields": ["ts", "src_ip", "action", "severity"], "enabled": True,
+     "log_nature": "alert"},
     {"name": "WAF", "label": "WAF 应用防火墙", "stream_id": "", "query": "",
      "source_code": "waf", "purpose": ["patrol", "edge"], "schema_version": "1.0",
      "required_fields": ["ts", "src_ip", "action", "severity", "url",
                          "waf_action", "r_url", "xforwardedfor"],
-     "field_mapping": dict(WAF_DEFAULT_MAPPING), "enabled": True},
+     "field_mapping": dict(WAF_DEFAULT_MAPPING), "enabled": True,
+     "log_nature": "alert"},
     {"name": "ZTNA", "label": "零信任接入", "stream_id": "", "query": "",
      "source_code": "ztna", "purpose": ["lba", "patrol"], "schema_version": "1.0",
      "required_fields": ["ts", "src_ip", "url", "status_code", "ua_raw", "ua_class",
                          "username", "display_name", "l7_app_request_type", "dst_domain"],
      "field_mapping": dict(ZTNA_DEFAULT_MAPPING),
-     "enabled": True},
+     "enabled": True, "log_nature": "access"},
     {"name": "NTA", "label": "态势感知 / 全流量", "stream_id": "", "query": "",
      "source_code": "nta", "purpose": ["patrol", "edge"], "schema_version": "1.0",
-     "required_fields": ["ts", "src_ip"], "enabled": True},
+     "required_fields": ["ts", "src_ip"], "enabled": True,
+     "log_nature": "alert"},
 ]
+
+# ---------------------------------------------------------------- 日志性质
+# 决定「巡检用什么主体判定、产出什么处置」，跟流名无关，跟日志本身的语义有关：
+# - alert（告警类）：IPS / WAF / 态感。每条日志都是一次已判定事件（告警/阻断/放行），
+#   条数本身即风险强度，按 IP 计数成立，处置是防火墙封 IP。
+# - access（访问类）：零信任等全量访问日志。每条是正常业务访问，条数只反映活跃度，
+#   按 IP 计频次必然误伤（办公出口 NAT、SPA 多接口）；主体是账号，处置是账号侧。
+# 默认按 source_code 推导，页面/配置可覆盖（确有厂商把告警写进零信任流）。
+LOG_NATURES: tuple[str, ...] = ("alert", "access")
+DEFAULT_NATURE: dict[str, str] = {
+    "ips": "alert", "waf": "alert", "nta": "alert", "ztna": "access",
+}
+NATURE_LABELS: dict[str, str] = {"alert": "告警类", "access": "访问类"}
 
 # name / 中文名 → source_code：旧配置只有 name，靠这张表推导（规范化后写回）
 SOURCE_CODE_BY_NAME = {
@@ -233,6 +249,18 @@ def _string_list(value: Any, limit: int = 16) -> list[str]:
     return out[:limit]
 
 
+def _nature_of(item: dict[str, Any], code: str) -> str:
+    """日志性质：显式值优先，其次按 source_code 推导，非法值退回告警类。
+
+    老配置没有这个字段，读出来即按源补默认，不需要迁移脚本；显式传了非法值
+    也不报错——分流是判定口径，不能让一条脏配置把整轮巡检拦下来。
+    """
+    raw = str(item.get("log_nature") or "").strip().lower()
+    if raw in LOG_NATURES:
+        return raw
+    return DEFAULT_NATURE.get(code, "alert")
+
+
 def normalize_streams(raw: Any) -> list[dict[str, Any]]:
     """把任意来源的流配置收敛成固定形状；非法项丢弃，空列表回退默认。
 
@@ -279,6 +307,8 @@ def normalize_streams(raw: Any) -> list[dict[str, Any]]:
             "value_mapping": _value_mapping(item.get("value_mapping")),
             "ip_whitelist": _string_list(item.get("ip_whitelist"), limit=64),
             "enabled": bool(item.get("enabled", True)),
+            # 日志性质：显式配置优先，否则按源类型推导（零信任=全量访问，其余=告警）
+            "log_nature": _nature_of(item, code),
         })
     return streams or [dict(s) for s in DEFAULT_STREAMS]
 

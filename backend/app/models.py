@@ -518,7 +518,7 @@ class PatrolCandidate(Base):
     run_id: Mapped[int] = mapped_column(BigIntPK, nullable=False)
     ip_value: Mapped[str] = mapped_column(String(64), nullable=False)
     streams: Mapped[str | None] = mapped_column(String(64), nullable=True)   # 命中流，逗号分隔
-    hits: Mapped[int] = mapped_column(Integer, nullable=False, default=0)     # 窗口内日志条数
+    hits: Mapped[int] = mapped_column(Integer, nullable=False, default=0)     # 窗口内命中条数：告警类为事件数，撞库候选为访问条数
     severity: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
     # [{key, name, count}] —— 前端直接展示命中原因，不必再查字典
     rules: Mapped[Any | None] = mapped_column(JSON, nullable=True)

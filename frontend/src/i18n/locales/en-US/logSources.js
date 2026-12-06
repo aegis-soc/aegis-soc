@@ -67,6 +67,7 @@ export default {
     stream: 'Normalized stream',
     version: 'Schema',
     purpose: 'Purpose',
+    nature: 'Nature',
     required: 'Required fields',
     fetched: 'Fetched',
     missing: 'Missing',
@@ -140,11 +141,20 @@ export default {
     ipWhitelist: 'IP whitelist',
     whitelistHint: 'One IP per line; whitelisted addresses are excluded from patrol candidates (e.g. monitoring probes)',
     mapRemove: 'Remove',
+    nature: 'Log nature',
+    natureHint: {
+      alert: 'Alert class (IPS/WAF/NTA): each log is an already-decided event, so volume equals risk; patrol counts per IP and may block the IP.',
+      access: 'Access class (zero trust, full access logs): volume only reflects activity; patrol judges per account (multi-IP, multi-device, auth burst) and never blocks an IP.',
+    },
     purpose: 'Purpose',
     purposeHint: 'Decides who may read it: LBA only reads sources tagged lba',
     save: 'Save',
     cancel: 'Cancel',
     saved: 'Saved',
+  },
+  nature: {
+    alert: 'Alert',
+    access: 'Access',
   },
   stream: {
     fromGraylog: 'Graylog streams',
