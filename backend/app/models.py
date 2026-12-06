@@ -641,7 +641,8 @@ class EdgeEventHourly(Base):
     source_code: Mapped[str] = mapped_column(String(32), nullable=False)   # ips / waf / nta
     bucket: Mapped[datetime] = mapped_column(DateTime, nullable=False)     # 小时起点（UTC naive）
     requests: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    src_ips: Mapped[str | None] = mapped_column(Text, nullable=True)       # JSON {ip: count}
+    src_ips: Mapped[str | None] = mapped_column(Text, nullable=True)       # JSON {ip: count}——真实攻击源
+    proxy_ips: Mapped[str | None] = mapped_column(Text, nullable=True)     # JSON {代理IP: count}——未配白名单时单列，不进攻击榜
     actions: Mapped[str | None] = mapped_column(Text, nullable=True)       # JSON {action: count}
     severities: Mapped[str | None] = mapped_column(Text, nullable=True)    # JSON {severity: count}
     event_keys: Mapped[str | None] = mapped_column(Text, nullable=True)    # JSON [key,...] 去重

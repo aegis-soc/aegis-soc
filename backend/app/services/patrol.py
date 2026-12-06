@@ -515,20 +515,36 @@ def _url_prefix(url: str) -> str:
 def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                      action_maps: dict[str, dict[str, dict[str, str]]] | None = None,
                      ip_whitelist: set[str] | None = None,
+                     verdict_cfg: ip_verdict.IpVerdictConfig | None = None,
+                     proxy_stats: dict[str, Any] | None = None,
                      ) -> tuple[list[Candidate], int]:
     """把归一后的日志压成「IP -> 原因」；返回 (候选列表, 被忽略的非公网条数)。
 
     ``action_maps``：流名 → 数据源级值映射（``{"action": {"1": "observe"}}``），
     供厂商数字枚举翻译成标准词表；``ip_whitelist``：全流共享的 IP 白名单
     （如监控探针），命中的地址不进候选。两者都是巡检设置里的可配置项。
+
+    IP 口径走 ``ip_verdict.display_ip``（C 方案）：配可信代理白名单时用判定
+    推导的真实客户端做候选；没配时私网代理源不进候选，写入 ``proxy_stats``
+    单列统计。返回签名不变，兼容既有调用与测试。
     """
     bucket: dict[str, Candidate] = {}
     ignored_non_public = 0
     whitelist = ip_whitelist or set()
+    verdict_cfg = verdict_cfg or ip_verdict.load_config()
 
     for record in items:
-        ip_value = _first(record, FIELD_ALIASES["ip"])
+        raw_ip = str(_first(record, FIELD_ALIASES["ip"]) or "").strip()
+        if not raw_ip:
+            continue
+        ip_value, is_proxy = ip_verdict.display_ip(record, verdict_cfg, raw_ip=raw_ip)
         if not ip_value:
+            continue
+        if is_proxy:
+            # 未配白名单：私网代理源无法还原，单列统计，不进攻击候选榜
+            if proxy_stats is not None:
+                proxy_stats["count"] += 1
+                proxy_stats["ips"][ip_value] = proxy_stats["ips"].get(ip_value, 0) + 1
             continue
         check = validate_ioc("IP", ip_value)
         if not check.ok:
@@ -538,7 +554,7 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
             continue
 
         ip = check.normalized or ip_value
-        if ip_value in whitelist or ip in whitelist:
+        if raw_ip in whitelist or ip in whitelist:
             continue    # 白名单（监控探针等）：既不进候选也不计非公网数
         stream = str(record.get("_stream") or record.get("stream") or "").upper()
         severity = parse_severity(_first(record, FIELD_ALIASES["severity"]))
@@ -575,8 +591,11 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
             xff = _first(record, FIELD_ALIASES["xff"])
             if xff and not candidate.spoofed:
                 last_hop = str(xff).split(",")[-1].strip()
-                if last_hop and last_hop != ip_value:
-                    candidate.spoofed = True   # XFF 链最后一个 ≠ 直连地址 → 疑似伪造
+                # 与原始 L3 直连源比较：配白名单后 ip_value 已是 XFF 推导客户端，
+                # 拿它比会把代理自己追加的那一跳误判成伪造。
+                l3_value = str(record.get("source_ip") or raw_ip)
+                if last_hop and last_hop != l3_value:
+                    candidate.spoofed = True   # XFF 链最后一个 ≠ 直连 L3 → 疑似伪造
         if stream == "ZTNA":
             rtype = str(_first(record, FIELD_ALIASES["request_type"]) or "").strip().lower()
             if rtype == "redirect_auth":
@@ -1390,8 +1409,10 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
                    for s in cfg.streams if s.get("value_mapping")}
     ip_whitelist = {ip.strip() for s in cfg.streams
                     for ip in (s.get("ip_whitelist") or []) if ip.strip()}
+    proxy_stats: dict[str, Any] = {"count": 0, "ips": {}}
     candidates, ignored_non_public = build_candidates(
-        records, end, action_maps=action_maps, ip_whitelist=ip_whitelist)
+        records, end, action_maps=action_maps, ip_whitelist=ip_whitelist,
+        verdict_cfg=ip_verdict.load_config(), proxy_stats=proxy_stats)
     apply_gates(db, candidates, now, cfg)
 
     decisions: dict[str, int] = {}
@@ -1425,6 +1446,14 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
         },
         "streams": stream_status,
         "ignored_non_public": ignored_non_public,
+        # 未配可信代理白名单时无法还原的私网代理源：单列，不进 top_ips
+        "proxy_unresolved": {
+            "count": proxy_stats["count"],
+            "top_ips": [
+                {"ip": ip, "hits": n}
+                for ip, n in sorted(proxy_stats["ips"].items(), key=lambda kv: -kv[1])[:10]
+            ],
+        },
         "rules": [
             {"key": key, "name": RULES[key][0], "count": count}
             for key, count in sorted(rule_hits.items(), key=lambda kv: -kv[1]) if key in RULES

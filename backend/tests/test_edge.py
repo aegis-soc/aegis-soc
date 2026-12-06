@@ -138,3 +138,42 @@ def test_api_overview_and_sources(client, auth_headers, monkeypatch):
     assert src.status_code == 200
     codes = [i["source_code"] for i in src.json()["data"]["items"]]
     assert "ips" in codes and "waf" in codes
+
+
+def test_norm_records_c_scheme_proxy_split():
+    """C 方案：配白名单取 XFF 真实客户端；没配时代理源单列不进攻击榜。"""
+    from app.services import ip_verdict
+
+    raw = {
+        "src_ip": "10.20.30.10", "source_ip": "10.20.30.10",
+        "xff_raw": "203.0.113.77, 10.20.30.10",
+        "ts": "2026-12-03 17:30:00", "action": "block", "severity": "high",
+    }
+    trusted = ip_verdict.IpVerdictConfig(trusted_proxy_cidrs=("10.20.30.0/24",))
+    judged = [dict(raw)]
+    ip_verdict.apply(judged, trusted)
+    out = edge_collector._norm_records(judged, NOW, trusted)
+    assert out[0]["src_ip"] == "203.0.113.77"
+    assert out[0]["proxy_ip"] == ""
+
+    plain = ip_verdict.IpVerdictConfig()
+    judged2 = [dict(raw)]
+    ip_verdict.apply(judged2, plain)
+    out2 = edge_collector._norm_records(judged2, NOW, plain)
+    assert out2[0]["src_ip"] == "10.20.30.10"
+    assert out2[0]["proxy_ip"] == "10.20.30.10"
+
+
+def test_overview_splits_proxy_ips_from_top(db, monkeypatch):
+    """报表：Top 攻击 IP 不含代理源，proxy_ips 单列展示。"""
+    monkeypatch.setattr(edge_analysis, "utcnow", lambda: NOW)
+    recs = [
+        {**_rec("10.20.30.10", NOW - timedelta(minutes=6)), "proxy_ip": "10.20.30.10"},
+        _rec("203.0.113.77", NOW - timedelta(minutes=5)),
+    ]
+    edge_collector.merge_records(db, "waf", recs)
+    db.commit()
+    ov = edge_analysis.overview(db, "waf", "24h", refresh=True)
+    assert [i["ip"] for i in ov["top_ips"]] == ["203.0.113.77"]
+    assert [i["ip"] for i in ov["proxy_ips"]] == ["10.20.30.10"]
+    assert ov["proxy_ip_count"] == 1

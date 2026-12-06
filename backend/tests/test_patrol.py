@@ -125,9 +125,12 @@ def test_l1_rules_and_internal_ips_ignored():
     ]
     for item in items:
         item.setdefault("_stream", "WAF")
-    candidates, ignored = patrol.build_candidates(items, now)
-
-    assert ignored == 1
+    # 私网源不再计入"非公网噪声"，改由 proxy_unresolved 单列（C 方案降级分支）
+    proxy_stats = {"count": 0, "ips": {}}
+    candidates, ignored = patrol.build_candidates(items, now, proxy_stats=proxy_stats)
+    assert ignored == 0
+    assert proxy_stats["count"] == 1
+    assert "10.1.1.5" in proxy_stats["ips"]
     assert len(candidates) == 1
     top = candidates[0]
     assert top.ip == "45.33.20.10"
@@ -404,3 +407,19 @@ def test_zt_domain_derived_from_url_when_dst_domain_missing():
     candidates, _ = patrol.build_candidates(items, now)
     assert candidates[0].rule_counts["zt_multi_domain"] == 4
     assert len(candidates[0].zt_domains) == 4   # 全部从 URL 派生，非 dst_domain
+
+
+def test_candidates_use_verdict_client_with_trusted_proxy():
+    """配可信代理白名单：巡检候选 IP 是 XFF 真实客户端，不是自家代理。"""
+    from app.services import ip_verdict
+
+    cfg = ip_verdict.IpVerdictConfig(trusted_proxy_cidrs=("10.20.30.0/24",))
+    recs = [
+        {"src_ip": "10.20.30.10", "source_ip": "10.20.30.10",
+         "xff_raw": "45.33.20.99, 10.20.30.10", "action": "observe", "severity": "high",
+         "_stream": "WAF", "ts": "2026-12-06 10:00:00"}
+    ]
+    ip_verdict.apply(recs, cfg)
+    candidates, ignored = patrol.build_candidates(recs, utcnow(), verdict_cfg=cfg)
+    assert [c.ip for c in candidates] == ["45.33.20.99"]
+    assert ignored == 0

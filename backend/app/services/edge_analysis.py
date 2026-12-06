@@ -66,7 +66,11 @@ def collect_status(db: Session) -> dict[str, Any]:
 
 def overview(db: Session | None = None, source_code: str = "", range_key: str = "",
              refresh: bool = False) -> dict[str, Any]:
-    """单源统计报表：只读本地预聚合，返回攻击IP/动作/级别/趋势/Top IP。"""
+    """单源统计报表：只读本地预聚合，返回攻击IP/动作/级别/趋势/Top IP。
+
+    Top IP 只含真实攻击源；未配可信代理白名单时无法还原的私网代理源走
+    ``proxy_ips`` 单列，不混进攻击榜（C 方案降级分支）。
+    """
     code = (source_code or "").strip().lower()
     # 兼容历史静态菜单用过的 /analysis/situ（态感），统一到规范的 nta
     if code == "situ":
@@ -86,12 +90,14 @@ def overview(db: Session | None = None, source_code: str = "", range_key: str = 
         ).all()
 
         src_ips: dict[str, int] = {}
+        proxy_ips: dict[str, int] = {}
         actions: dict[str, int] = {}
         severities: dict[str, int] = {}
         trend: dict[str, int] = {}
         requests = 0
         for row in rows:
             ips = _load_json(row.src_ips, {})
+            proxies = _load_json(getattr(row, "proxy_ips", None), {})
             acts = _load_json(row.actions, {})
             sevs = _load_json(row.severities, {})
             # 小时桶整体纳入（含边界桶）。明细存在桶级，无法按事件时间精确裁剪；
@@ -100,6 +106,8 @@ def overview(db: Session | None = None, source_code: str = "", range_key: str = 
             requests += delta
             for ip, cnt in ips.items():
                 src_ips[ip] = src_ips.get(ip, 0) + int(cnt)
+            for ip, cnt in proxies.items():
+                proxy_ips[ip] = proxy_ips.get(ip, 0) + int(cnt)
             for act, cnt in acts.items():
                 actions[act] = actions.get(act, 0) + int(cnt)
             for sev, cnt in sevs.items():
@@ -109,6 +117,8 @@ def overview(db: Session | None = None, source_code: str = "", range_key: str = 
 
         top_ips = [{"ip": ip, "count": cnt} for ip, cnt in
                    sorted(src_ips.items(), key=lambda kv: -kv[1])[:TOP_IP_LIMIT]]
+        top_proxy_ips = [{"ip": ip, "count": cnt} for ip, cnt in
+                         sorted(proxy_ips.items(), key=lambda kv: -kv[1])[:TOP_IP_LIMIT]]
         trend_items = [{"hour": h, "count": trend[h]} for h in sorted(trend)]
         if len(trend_items) > TREND_MAX:
             step = len(trend_items) / TREND_MAX
@@ -124,6 +134,8 @@ def overview(db: Session | None = None, source_code: str = "", range_key: str = 
             "action_breakdown": dict(sorted(actions.items(), key=lambda kv: -kv[1])),
             "severity_breakdown": dict(sorted(severities.items(), key=lambda kv: -kv[1])),
             "top_ips": top_ips,
+            "proxy_ips": top_proxy_ips,        # 待还原代理源，单列展示不进攻击榜
+            "proxy_ip_count": len(proxy_ips),
             "trend": trend_items,
             "window_desc": {
                 "window": key_range,

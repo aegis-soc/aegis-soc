@@ -91,7 +91,7 @@ class Settings:
     patrol_repeat_hours: int          # 同一 IP 在该时间窗内重复命中标记为 repeat
     # IP 真伪研判（通用可配置）：只填可信代理网段，其余用 RFC 标准段 + 统一算法
     ip_verdict_enabled: bool
-    ip_verdict_trusted_proxies: str   # JSON 数组 CIDR，如 ["10.32.252.0/24"]
+    ip_verdict_trusted_proxies: str   # JSON 数组 CIDR：每家公司填自己实际的 LB/WAF 网段（无固定值）；示例用 RFC 文档段 ["192.0.2.0/24"]，请替换。留空=不采信 XFF
     ip_verdict_spoofed_ranges: str    # JSON 数组 CIDR，留空用内置 RFC 标准段
     ip_verdict_xff_chain_policy: str  # skip_trusted / rightmost / leftmost
     ip_verdict_on_unresolved: str     # observe_only / mark_suspicious

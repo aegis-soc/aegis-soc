@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.database import utcnow
 from app.models import EdgeCollectState, EdgeEventHourly
-from app.services import patrol
+from app.services import ip_verdict, patrol
 
 logger = logging.getLogger("aegis")
 
@@ -82,15 +82,23 @@ def _event_key(rec: dict[str, Any]) -> str:
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:32]
 
 
-def _norm_records(records: list[dict[str, Any]], fallback: datetime) -> list[dict[str, Any]]:
+def _norm_records(records: list[dict[str, Any]], fallback: datetime,
+                  verdict_cfg: ip_verdict.IpVerdictConfig | None = None) -> list[dict[str, Any]]:
     """原始记录 → 边界分析视图：只保留聚合需要的契约字段，坏行跳过。
 
     ``_fetch_stream`` 已按 field_mapping 把厂商字段反写回契约字段，这里只读
     ``src_ip`` / ``action`` / ``severity`` / ``ts``，不关心原始列名。
+
+    IP 口径走 ``ip_verdict.display_ip``（C 方案）：配可信代理白名单时用判定
+    推导的真实客户端计数；没配时私网代理源标 ``proxy_ip`` 单列，不进攻击榜。
     """
+    verdict_cfg = verdict_cfg or ip_verdict.load_config()
     out: list[dict[str, Any]] = []
     for record in records:
-        src_ip = str(patrol._first(record, patrol.FIELD_ALIASES["ip"]) or "").strip()
+        raw_ip = str(patrol._first(record, patrol.FIELD_ALIASES["ip"]) or "").strip()
+        if not raw_ip:
+            continue
+        src_ip, is_proxy = ip_verdict.display_ip(record, verdict_cfg, raw_ip=raw_ip)
         if not src_ip:
             continue
         time_text = str(record.get("ts") or "") or patrol._first(
@@ -101,6 +109,7 @@ def _norm_records(records: list[dict[str, Any]], fallback: datetime) -> list[dic
         rule = str(patrol._first(record, patrol.FIELD_ALIASES["rule"]) or "").strip()[:128]
         out.append({
             "seen_at": seen_at, "src_ip": src_ip,
+            "proxy_ip": src_ip if is_proxy else "",
             "action": action or "unknown", "severity": severity or "unknown",
             "rule": rule,
         })
@@ -121,6 +130,7 @@ def _merge_group(db: Session, source_code: str, bucket: datetime,
     keys = list(_load_json(row.event_keys, []))
     key_set = set(keys)
     src_ips = _load_json(row.src_ips, {})
+    proxy_ips = _load_json(getattr(row, "proxy_ips", None), {})
     actions = _load_json(row.actions, {})
     severities = _load_json(row.severities, {})
     requests_delta = 0
@@ -134,7 +144,11 @@ def _merge_group(db: Session, source_code: str, bucket: datetime,
         keys.append(key)
         requests_delta += 1
         ip = rec["src_ip"]
-        src_ips[ip] = src_ips.get(ip, 0) + 1
+        if rec.get("proxy_ip"):
+            # 未配可信代理白名单：私网代理源单列，绝不混进攻击 Top 榜
+            proxy_ips[ip] = proxy_ips.get(ip, 0) + 1
+        else:
+            src_ips[ip] = src_ips.get(ip, 0) + 1
         actions[rec["action"]] = actions.get(rec["action"], 0) + 1
         if rec["severity"] and rec["severity"] != "unknown":
             severities[rec["severity"]] = severities.get(rec["severity"], 0) + 1
@@ -149,7 +163,10 @@ def _merge_group(db: Session, source_code: str, bucket: datetime,
     # IP 明细封顶：按计数保留 Top N（Top 攻击 IP 展示用，聚合计数不受影响）
     if len(src_ips) > IP_CAP:
         src_ips = dict(sorted(src_ips.items(), key=lambda kv: -kv[1])[:IP_CAP])
+    if len(proxy_ips) > IP_CAP:
+        proxy_ips = dict(sorted(proxy_ips.items(), key=lambda kv: -kv[1])[:IP_CAP])
     row.src_ips = _fit_json(src_ips)
+    row.proxy_ips = _fit_json(proxy_ips)
     row.actions = _fit_json(actions)
     row.severities = _fit_json(severities)
     row.event_keys = _fit_json(keys[-KEYS_CAP:])
@@ -183,6 +200,7 @@ def run_collect_one(db: Session, stream: dict[str, Any], now: datetime,
                     cfg: Any, client: Any) -> dict[str, Any]:
     """单个源的一轮增量采集：拉日志 → 合并 → 推进水位。可安全重复执行。"""
     source_code = str(stream["source_code"]).lower()
+    verdict_cfg = ip_verdict.load_config()   # 一轮只加载一次；C 方案聚合口径
     state = db.query(EdgeCollectState).filter_by(source_code=source_code).first()
     if state is None:
         state = EdgeCollectState(source_code=source_code)
@@ -202,7 +220,7 @@ def run_collect_one(db: Session, stream: dict[str, Any], now: datetime,
         _mark(db, now, source_code, "error", f"fetched=0 {status['error']}"[:250])
         return {"source": source_code, "error": status["error"][:250]}
 
-    norm = _norm_records(records, end)
+    norm = _norm_records(records, end, verdict_cfg)
     buckets = merge_records(db, source_code, norm)
 
     # 回溯补拉：单次取数达上限被截断时，从本批最旧时间往前分页补，单轮最多 N 次
@@ -222,7 +240,7 @@ def run_collect_one(db: Session, stream: dict[str, Any], now: datetime,
             logger.warning("边界采集 %s 回溯补拉失败（第 %s 轮）：%s",
                            source_code, rounds + 1, status["error"])
             break
-        batch = _norm_records(records, cursor_end)
+        batch = _norm_records(records, cursor_end, verdict_cfg)
         merge_records(db, source_code, batch)
         total_fetched += len(records)
         rounds += 1

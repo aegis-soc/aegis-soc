@@ -13,6 +13,8 @@ export default {
   trendChart: 'Event volume trend (hourly)',
   topIpTitle: 'Top attack source IPs',
   topIpHint: 'Sorted by event count; block with one click',
+  proxyIpTitle: 'Proxied / unresolved source IPs',
+  proxyIpHint: 'No trusted proxy CIDRs configured, so real clients cannot be resolved. Listed separately, excluded from the attack top list.',
   col: { ip: 'Source IP', count: 'Events', oper: 'Actions' },
   block: 'Block',
   blockConfirm: 'Submit this attack IP to the blocking workflow?',

@@ -4,8 +4,11 @@
 - 与具体网络解耦：每个公司只需填自己的可信代理网段，其余用 RFC 标准段 +
   统一算法判定，不把任何厂商 IP 硬编码进逻辑。
 - 只产出研判字段（``ip_verdict`` / ``src_ip_source`` / ``src_ip_confidence`` /
-  ``spoof_reason``），**绝不改** ``src_ip`` / ``source_ip`` / ``xff_ip`` /
-  ``xff_raw`` 四个事实/契约字段——封禁主键保持稳定，XFF 伪造只进研判。
+  ``spoof_reason`` / ``verdict_client_ip``），**绝不改** ``src_ip`` /
+  ``source_ip`` / ``xff_ip`` / ``xff_raw`` 四个事实/契约字段——封禁主键保持
+  稳定，XFF 伪造只进研判。
+- 聚合口径统一走 :func:`display_ip`：配了可信代理白名单时用判定出的真实
+  客户端，没配时把私网代理源单列展示，不让它霸占攻击 Top 榜。
 - 允许缺失：任一输入缺失时给出 ``unresolved``，不抛异常。
 
 判定口径见 ``docs/log-source-spec.md`` §3.3.2。配置来源：环境变量
@@ -82,7 +85,7 @@ def _cidrs(raw: Any, default: tuple[str, ...] = ()) -> tuple[str, ...]:
                 items = []
         else:
             items = [x.strip() for x in text.split(",")]
-    # 归一 + 丢弃坏值：带主机位的网段（10.32.252.5/24）规范成 10.32.252.0/24
+    # 归一 + 丢弃坏值：带主机位的网段（如文档示例 192.0.2.5/24）规范成 192.0.2.0/24
     out: list[str] = []
     for x in items:
         if not x:
@@ -209,6 +212,7 @@ def judge_ip(record: dict[str, Any], cfg: IpVerdictConfig) -> dict[str, Any]:
     l3_raw = str(record.get("source_ip") or "")
     chain = _xff_chain(record)
     reasons: list[str] = []
+    verdict_client = ""      # 判定推导出的真实客户端，供聚合/展示用
     l3_ip = parse_ip(l3_raw)
     l3_public = is_public_ip(l3_raw, cfg)
     trusted = _networks(cfg.trusted_proxy_cidrs)
@@ -230,6 +234,7 @@ def judge_ip(record: dict[str, Any], cfg: IpVerdictConfig) -> dict[str, Any]:
     if l3_public:
         # 决策树①：L3 直连公网 → 真实客户端，不可伪造
         verdict, source, confidence = "real_client", "l3", "high"
+        verdict_client = str(l3_ip)
         # XFF 与 L3 冲突：L3 已是公网客户端（前面没有代理），XFF 链中却出现
         # 任何与之不同的公网 IP（常见于链首伪造）→ 头注入。逐跳检查全部公网值。
         l3_str = str(l3_ip)
@@ -241,6 +246,7 @@ def judge_ip(record: dict[str, Any], cfg: IpVerdictConfig) -> dict[str, Any]:
         if xff_client:
             # 决策树③：XFF 跳过可信代理后有公网 → 判为客户端
             verdict, source, confidence = "real_client", "xff", "medium"
+            verdict_client = xff_client
         else:
             reasons.append("no_public_xff" if chain else "no_xff")
     else:
@@ -257,7 +263,34 @@ def judge_ip(record: dict[str, Any], cfg: IpVerdictConfig) -> dict[str, Any]:
     record["src_ip_source"] = source
     record["src_ip_confidence"] = confidence
     record["spoof_reason"] = ",".join(reasons)
+    # 只有判为 real_client 才给出可用于聚合的客户端 IP；伪造/不可判定留空。
+    record["verdict_client_ip"] = verdict_client if verdict == "real_client" else ""
     return record
+
+
+def display_ip(record: dict[str, Any], cfg: IpVerdictConfig | None = None,
+               raw_ip: Any = None) -> tuple[str, bool]:
+    """返回 ``(聚合/展示用 IP, 是否为待还原代理源)``——C 方案的统一口径。
+
+    - 配了可信代理白名单，且判定出真实客户端 → 用推导 IP（真实攻击源），
+      ``is_proxy=False``，直接进攻击 Top 榜；
+    - 没配白名单（或判不出来）时，原始 IP 落在私网/保留段 → 原值照返，
+      ``is_proxy=True``，调用方把它单列到「经代理/待还原」，不混进攻击榜；
+    - 公网直连等其它情况 → 原值 + ``False``，与旧版行为一致。
+
+    ``raw_ip`` 由调用方传入其契约字段的归一值（patrol._first），避免本模块
+    反向 import patrol 造成模块循环。本函数不修改 record。
+    """
+    cfg = cfg or load_config()
+    raw = str(raw_ip if raw_ip is not None
+              else (record.get("src_ip") or record.get("source_ip") or "")).strip()
+    derived = str(record.get("verdict_client_ip") or "").strip()
+    if (cfg.enabled and cfg.trusted_proxy_cidrs and derived
+            and record.get("ip_verdict") == "real_client"):
+        return derived, False
+    if cfg.enabled and raw and not is_public_ip(raw, cfg):
+        return raw, True
+    return raw, False
 
 
 def apply(records: list[dict[str, Any]], cfg: IpVerdictConfig | None = None) -> list[dict[str, Any]]:

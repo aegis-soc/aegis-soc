@@ -153,3 +153,44 @@ def test_derive_ip_layers_integrates_verdict():
     patrol._derive_ip_layers([rec])
     assert rec["ip_verdict"] == "real_client"
     assert rec["src_ip"] == "45.33.20.60"
+
+
+def test_verdict_client_ip_and_display_ip_c_scheme():
+    """C 方案统一口径：配白名单取真实客户端；没配时私网代理单列；公网直连不变。"""
+    display_ip = ip_verdict.display_ip
+
+    # ① 配白名单：L3 是自家代理，XFF 有公网客户端 → 用推导客户端
+    cfg = IpVerdictConfig(trusted_proxy_cidrs=("10.20.30.0/24",))
+    rec = {"src_ip": "10.20.30.10", "source_ip": "10.20.30.10",
+           "xff_raw": "203.0.113.77, 10.20.30.10"}
+    judge_ip(rec, cfg)
+    assert rec["verdict_client_ip"] == "203.0.113.77"
+    assert display_ip(rec, cfg, raw_ip="10.20.30.10") == ("203.0.113.77", False)
+
+    # ② 没配白名单：同一份日志 → 代理源单列，不进攻击榜
+    plain = IpVerdictConfig()
+    rec2 = {"src_ip": "10.20.30.10", "source_ip": "10.20.30.10",
+            "xff_raw": "203.0.113.77, 10.20.30.10"}
+    judge_ip(rec2, plain)
+    assert rec2["verdict_client_ip"] == ""
+    assert display_ip(rec2, plain, raw_ip="10.20.30.10") == ("10.20.30.10", True)
+
+    # ③ 公网直连：原值 + 不单列
+    rec3 = {"src_ip": "198.51.100.9", "source_ip": "198.51.100.9"}
+    judge_ip(rec3, plain)
+    assert rec3["verdict_client_ip"] == "198.51.100.9"
+    assert display_ip(rec3, plain, raw_ip="198.51.100.9") == ("198.51.100.9", False)
+
+    # ④ 头注入伪造候选不产出聚合 IP
+    rec4 = {"src_ip": "198.51.100.9", "source_ip": "198.51.100.9",
+            "xff_raw": "8.8.8.8, 198.51.100.9"}
+    judge_ip(rec4, plain)
+    assert rec4["ip_verdict"] == "spoofed_candidate"
+    assert rec4["verdict_client_ip"] == ""
+
+
+def test_display_ip_disabled_is_noop():
+    """关闭研判时完全保持旧行为：原值、不单列。"""
+    cfg = IpVerdictConfig(enabled=False)
+    rec = {"src_ip": "192.168.1.10"}
+    assert ip_verdict.display_ip(rec, cfg, raw_ip="192.168.1.10") == ("192.168.1.10", False)

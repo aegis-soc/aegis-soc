@@ -76,6 +76,13 @@
           </template>
         </el-table-column>
       </el-table>
+      <div v-if="overview.proxy_ips && overview.proxy_ips.length" class="proxy-ips">
+        <span class="proxy-title">{{ t('edge.proxyIpTitle') }}</span>
+        <el-tag v-for="p in overview.proxy_ips" :key="p.ip" size="small" type="info" class="proxy-tag">
+          {{ p.ip }} · {{ p.count }}
+        </el-tag>
+        <span class="dim">{{ t('edge.proxyIpHint') }}</span>
+      </div>
     </el-card>
 
     <div class="collect" v-if="overview.collect">
@@ -234,4 +241,7 @@ watch(() => overview.value, () => { renderCharts() })
 .card-head { display: flex; justify-content: space-between; align-items: center; }
 .dim { color: #909399; font-size: 12px; font-weight: 400; }
 .collect { color: #909399; font-size: 12px; margin-top: 12px; }
+.proxy-ips { margin-top: 12px; padding-top: 10px; border-top: 1px solid #ebeef5; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.proxy-title { font-size: 13px; color: #606266; }
+.proxy-tag { margin-right: 2px; }
 </style>

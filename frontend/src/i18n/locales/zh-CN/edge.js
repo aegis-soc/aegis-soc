@@ -13,6 +13,8 @@ export default {
   trendChart: '事件量时间趋势（按小时）',
   topIpTitle: 'Top 攻击源 IP',
   topIpHint: '按事件数排序，可一键加入封禁黑名单',
+  proxyIpTitle: '经代理 / 待还原源 IP',
+  proxyIpHint: '未配置可信代理网段，无法还原真实客户端；这些地址单列展示，不进攻击榜',
   col: { ip: '来源 IP', count: '事件数', oper: '操作' },
   block: '封禁',
   blockConfirm: '确认将该攻击 IP 提交封禁流程？',

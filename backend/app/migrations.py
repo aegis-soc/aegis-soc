@@ -89,7 +89,14 @@ def upgrade_sqlite_schema(engine: Engine) -> None:
     _finish_interrupted_upgrade(engine)
 
     inspector = inspect(engine)
-    if "ioc_indicator" not in inspector.get_table_names():
+    tables = set(inspector.get_table_names())
+
+    # 边界分析：未配可信代理白名单时，私网代理源单列存储，不混进攻击 Top 榜。
+    # 老库只需补一列，不改历史 src_ips 数据。
+    if "edge_event_hourly" in tables:
+        _ensure_columns(engine, "edge_event_hourly", {"proxy_ips": "TEXT"})
+
+    if "ioc_indicator" not in tables:
         return
 
     columns = _columns(engine, "ioc_indicator")

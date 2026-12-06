@@ -173,10 +173,18 @@ L3 直连源（source_ip）
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `IP_VERDICT_ENABLED` | `true` | 总开关 |
-| `IP_VERDICT_TRUSTED_PROXIES` | `[]` | JSON 数组 CIDR，**每家公司填自己的** LB/WAF/前置地址，如 `["10.32.252.0/24"]` |
+| `IP_VERDICT_TRUSTED_PROXIES` | `[]` | JSON 数组 CIDR，**每家公司填自己实际的** LB/WAF/前置网段，**没有固定值**；示例仅为 RFC 文档段 `["192.0.2.0/24"]`，务必替换。留空表示不采信 XFF，此时代理源 IP 单列展示、不混进攻击榜 |
 | `IP_VERDICT_SPOOFED_RANGES` | 内置 RFC 段 | JSON 数组 CIDR，留空用默认值（RFC 1918/1122/6598/3927/6890/2544 + 组播/保留 + IPv6 ULA/回环/link-local），一般不用改 |
 | `IP_VERDICT_XFF_CHAIN_POLICY` | `skip_trusted` | `skip_trusted` / `rightmost` / `leftmost` |
 | `IP_VERDICT_ON_UNRESOLVED` | `observe_only` | 不可判定时的处置倾向（研判层标注，不改封禁主键） |
+
+**聚合口径（Top 攻击源 IP，C 方案）**：边界分析 `top_ips` 与巡检 `top_ips` 都**不直接数原始 `src_ip`**，统一走 `ip_verdict.display_ip()`：
+
+- 配了可信代理白名单 → 用判定推导的 `verdict_client_ip`（真实客户端）计数，攻击榜直接显示真实攻击源；
+- 没配白名单 → 私网/保留段的代理源写入 `proxy_ips` / `proxy_unresolved` **单列展示**，不混进攻击榜（此时无法还原真实客户端，如实标注）；
+- 公网直连 → 原值照常计数，与旧版行为一致。
+
+因此**没有"某家公司固定网段"的默认值**：每台 WAF/前置只需在各自 `.env` 里填自己实际的代理网段；不配也不会让自家代理霸榜，只是暂时看不到真实客户端。
 
 **Graylog pipeline 侧**：规则只做"派生字段 + 伪造标记"，不要覆盖 `source_ip` / `src_ip` 这类事实字段。典型两条：可信 LB 回源时用其 XFF 头派生 `xff_client_ip` 并标 `xff_suspicious`；XFF 落在私网段时标伪造。真正的真伪判定与封禁分流由本模块统一负责，避免多条规则顺序执行互相覆盖同一字段。
 
