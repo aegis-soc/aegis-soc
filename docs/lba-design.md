@@ -345,13 +345,18 @@ lba_collect_state
 Graylog 网关日志自带 UA 分类字段（`ua_pc` / `ua_mobile` / `ua_feishu` 等，实际字段名以 `list_fields` 实测为准，collector 做显式映射）。设备口径由此派生：
 
 - **设备类型**：`ua_class` = feishu / mobile / pc / unknown（多字段同时命中时优先级 feishu > mobile > pc）
-- **设备标识（2026-12-06 修订为物理终端口径）**：`device_key = sha1(username + terminal_class)`，`terminal_class` 只取 `pc / mobile / other / unknown`（飞书全系并入对应终端类型）。**报表里的「识别终端数量」指物理终端**——同一台笔记本上 Chrome、Edge、飞书客户端、浏览器升级版本都不产生新终端，「一人一台笔记本一部手机」= 2 台
+- **设备标识（2026-12-06 二次修订，三层口径）**：`device_key = sha1(username + platform)`，三层结构——
+  - 一级 `terminal_class`：`pc / mobile / other / unknown`，报表大类；
+  - 二级 `platform`：`windows / macos / linux / android / ios / harmony`，**参与台数**；
+  - 三级 `channel`：`feishu / chrome / edge / safari ...`，只解释「怎么进来的」，**不参与台数**。
+  **报表里的「识别终端数量」指物理终端**：一台 Windows 笔记本 + 一台 Linux 服务器 = 2 台 PC；同一台机器上装飞书客户端和 Chrome 仍是 1 台；浏览器与版本始终不进指纹。`platform` 未识别（other/unknown）时指纹回退 `terminal_class` 粒度，避免 UA 抖动把一台机器拆成两台。**能力上限**：两台同系统电脑仍并成 1 台——UA 没有硬件标识，除非部署终端 Agent
   - 旧口径含 `browser + browser_ver`，浏览器升一个小版本就算新设备，台数虚高；历史行里的旧指纹由读路径 `canonical_device` 重算归并，历史数据自愈
-  - 客户端细分类型仍保留在设备卡里（`ua_class` + `browsers` 集合），只是不参与台数统计
-- **设备台账（2026-12-06 新增）**：`lba_device_registry` 一台物理终端一行，采集每轮 upsert，`last_seen` 建索引。概览的设备数与终端类型分布直接 `COUNT` / `GROUP BY` 台账——这是**统计口径**该有的形态；此前从 `lba_user_hourly.devices` 的 JSON 现算，只能覆盖 `CANDIDATE_USER_LIMIT=300` 个候选用户，真机出现「6000 用户 / 300 设备」的口径打架
+  - 平台从 UA 的 OS 段解析（`parse_ua`）。两个易错点已修：iPhone 的 UA 带 "like Mac OS X"，旧顺序会判成 macOS；OpenHarmony/ArkWeb 的 UA 带 Linux 段，旧顺序会落到 PC 下的 Linux
+- **设备台账（2026-12-06 新增）**：`lba_device_registry` 一台物理终端一行（`username + platform`），列含 `terminal_class / platform / channel`，采集每轮 upsert，`last_seen` 建索引。概览的设备数、平台分布、入口分布直接 `GROUP BY` 台账——这是**统计口径**该有的形态；此前从 `lba_user_hourly.devices` 的 JSON 现算，只能覆盖 `CANDIDATE_USER_LIMIT=300` 个候选用户，真机出现「6000 用户 / 300 设备」的口径打架
+  - 概览 `device_tree` 为三层结构（终端 → 平台 → 入口）。入口按「这台终端用过的客户端」取并集，所以入口合计可能大于台数（一台机器同时算飞书端与浏览器），页面已标注，避免又读成「设备数对不上」
   - 台账未回填时概览回退候选集口径并在 `device_scope=candidates` 标明，页面 KPI 显示「候选集，待回填」，绝不把 300 当真实值
   - 老库升级后跑一次 `docker compose exec api python -m app.cli.backfill_lba_devices` 补齐（幂等，`--rebuild` 可清空重建）
-- **两套口径并存（2026-12-06）**：报表台数按物理终端，**风险信号仍按客户端指纹**（终端类型 × 浏览器）。原因：`terminal_class` 只有 pc/mobile 两类，若风险也按终端计，正常员工「笔记本 + 手机」就顶到 3 台阈值，一号多端信号彻底失效；而盗号者换浏览器、换机器都会改变指纹。因此 `risk_public_devices` 统计的是有公网足迹的指纹数，`device_count` 是终端台数，两者刻意不同
+- **两套口径并存（2026-12-06）**：报表台数按物理终端（含平台层），**风险信号仍按「终端大类 × 浏览器」指纹**。原因：正常员工一台手机就装飞书 + Safari 两个客户端，若风险指纹再叠加平台，阈值 3 太容易触发；而盗号者换浏览器、换机器都会改变指纹，这个信号才有区分度。因此 `risk_public_devices` 统计的是有公网足迹的指纹数，`device_count` 是终端台数，两者刻意不同
 - **浏览器**：从原始 UA 解析（Chrome / Edge / Firefox / 飞书 / 企业微信 / WeChat 内置 / 其他），设备卡展示这台终端用过的浏览器集合
 - **客户端判定树（2026-11-29 修订，ua_raw 优先）**：`feishu_mobile / feishu_pc / mobile / pc` 四类——UA 含 lark/feishu → 飞书系，再按 Mobile/iPhone/Android/OpenHarmony 细分移动/桌面；无飞书按移动词分 mobile/pc。不信管道配置值（真机 `ua_is_pc=true` 会把飞书客户端埋没）。仅 `ua_raw` 缺失时回退旧词表值
 - **判定树换版自愈（2026-11-29）**：设备指纹含 `ua_class`，worker 滚动更新前后同一 UA 会以不同 class 落进不同小时桶（如旧桶 `feishu`、新桶 `feishu_mobile`），导致同一设备分裂两张卡。store 设备 JSON 存有 `ua_raw`，读路径 `canonical_device` 按判定树重算 class 并重算指纹归并，历史数据自愈，无需清表；跨小时桶设备 IP 明细同步 union

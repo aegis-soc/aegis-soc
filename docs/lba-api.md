@@ -20,6 +20,17 @@
   "high_risk_users": 0,
   "requests_total": 12653,
   "client_breakdown": {"pc": 62, "mobile": 27},
+  "device_tree": [
+    {"terminal": "pc", "count": 62, "platforms": [
+      {"platform": "windows", "count": 48, "channels": {"chrome": 40, "feishu": 12}},
+      {"platform": "macos", "count": 10, "channels": {"safari": 9, "chrome": 4}},
+      {"platform": "linux", "count": 4, "channels": {"firefox": 4}}
+    ]},
+    {"terminal": "mobile", "count": 27, "platforms": [
+      {"platform": "ios", "count": 16, "channels": {"feishu": 14, "safari": 5}},
+      {"platform": "android", "count": 11, "channels": {"feishu": 9, "chrome": 4}}
+    ]}
+  ],
   "country_breakdown": {"中国": 70, "内网": 15, "美国": 2},
   "window_desc": {
     "window": "24h",
@@ -34,7 +45,7 @@
 }
 ```
 
-口径：`active_users` = 窗口内 distinct username；`devices_total` = 窗口内**物理终端**台数（读 `lba_device_registry` 台账，`last_seen >= 窗口起点`，全量准确）；`device_scope` = `registry` / `candidates`（台账未回填时回退候选集口径，页面 KPI 会标注，绝不当真值）；`pending_anomaly_users` = 窗口内中/高风险用户数；`requests_total` = 窗口内总请求量；`client_breakdown` = **终端类型**分布（`pc / mobile / other / unknown`，飞书客户端并入对应终端）；`country_breakdown` = 国家/地区分布（按 AI 预判常住地统计用户数，总报表环形图用）。`window_desc` 是取数诊断：`fetched/records` 为实际从 Graylog 取回并参与聚合的条数，`data_first_seen/data_last_seen` 为数据自身时间跨度——三个窗口结果接近时先看它：跨度 < 窗口说明日志本身就只有这么久（流刚接入），跨度异常则查时间字段映射。
+口径：`active_users` = 窗口内 distinct username；`devices_total` = 窗口内**物理终端**台数（读 `lba_device_registry` 台账，`last_seen >= 窗口起点`，全量准确）；`device_scope` = `registry` / `candidates`（台账未回填时回退候选集口径，页面 KPI 会标注，绝不当真值）；`pending_anomaly_users` = 窗口内中/高风险用户数；`requests_total` = 窗口内总请求量；`client_breakdown` = **终端大类**分布（`pc / mobile / other / unknown`，兼容字段）；`device_tree` = 三层构成（终端 `terminal` → 平台 `platform`（windows/macos/linux/android/ios/harmony）→ 入口 `channels`），台数逐层可加，但 **`channels` 是「该终端用过的客户端」并集**，一台机器同时装飞书与浏览器会两边都计数，所以入口合计可能大于台数（页面已标注）；`country_breakdown` = 国家/地区分布（按 AI 预判常住地统计用户数，总报表环形图用）。`window_desc` 是取数诊断：`fetched/records` 为实际从 Graylog 取回并参与聚合的条数，`data_first_seen/data_last_seen` 为数据自身时间跨度——三个窗口结果接近时先看它：跨度 < 窗口说明日志本身就只有这么久（流刚接入），跨度异常则查时间字段映射。
 
 ### GET /lba/login/anomaly-users?risk_level=&page=&page_size=
 
@@ -157,7 +168,7 @@ Redis 缓存：overview/列表 120s、详情 60s）。lba-collector 落地前的
 | `risk` | 启发式（2026-12-06 口径）：有公网足迹的**客户端指纹**（终端类型 × 浏览器）≥5 或跨国家 ≥2 或 24h 401/403 ≥10 → `high`；指纹 ≥3 → `medium`；否则 `low`。**同一台设备的多个公网 IP 视为漫游不计风险**（WiFi↔4G 切换）；内网 IP 全程不计。网关对认证失败也回 200，status_code 不可靠，风险判定不依赖它 |
 | 匿名消息 | `username` 缺失/`-`/`anonymous` 的记录不进用户维度聚合 |
 | UA 派生 | `ua_class` 缺失时从 `ua_raw` 弱派生（feishu/mobile 关键字，否则 pc）；browser/主版本/OS 同 pipeline ztna.rules 口径 |
-| 设备指纹 | 报表台数用 `sha1(username|terminal_class)`（物理终端，只有 pc/mobile/other/unknown）；风险信号用「终端类型 × 浏览器」指纹数——两套口径并存的原因见 lba-design §11.1 |
+| 设备指纹 | 报表台数用 `sha1(username|platform)`（物理终端：Windows 与 Linux 是两台，同机换浏览器仍一台）；风险信号用「终端大类 × 浏览器」指纹数——两套口径并存的原因见 lba-design §11.1 |
 
 ## 6. 加白规则接口（2026-12-02）
 
@@ -202,7 +213,7 @@ Redis 缓存：overview/列表 120s、详情 60s）。lba-collector 落地前的
 `GET /lba/login/overview`：
 
 - `active_users`、`requests_total` 仍为全量准确值（SQL `COUNT DISTINCT` / `SUM`）；
-- `devices_total`、`client_breakdown` 自 2026-12-06 起读设备台账，**全量准确**，不再受候选集影响；
+- `devices_total`、`client_breakdown`、`device_tree` 自 2026-12-06 起读设备台账，**全量准确**，不再受候选集影响；
 - `country_breakdown`、`high_risk_users`、`pending_anomaly_users` 仍基于候选集（默认最多 300 用户：失败倾向 150 + 最近活跃 150）；
 - `window_desc.candidates` 新增：本轮候选用户数，便于诊断；
 - `device_scope`：`registry`（台账口径，正常）/ `candidates`（台账为空，回退候选集，需跑一次回填）。

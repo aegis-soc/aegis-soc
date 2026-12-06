@@ -111,6 +111,9 @@ def _create_missing_tables() -> None:
                    {"ineffective_hits": "INT NOT NULL DEFAULT 3"})
     # 跨窗判定：老库补候选的跨窗统计快照列与留痕表（表由 create_all 建，列需显式补）
     ensure_columns(engine, "patrol_candidate", {"history": "JSON NULL"})
+    # 设备台账二级平台 / 三级入口：老库补列，缺列时概览读不到子分类（回退为未识别）
+    ensure_columns(engine, "lba_device_registry",
+                   {"platform": "VARCHAR(16) NULL", "channel": "VARCHAR(16) NULL"})
 
 
 def ensure_schema() -> None:

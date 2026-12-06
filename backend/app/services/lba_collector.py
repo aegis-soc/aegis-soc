@@ -162,10 +162,16 @@ def _merge_group(db: Session, username: str, bucket: datetime,
             ua_c = rec.get("ua_class") or ""
             if ua_c and ua_c not in entry["clients"]:
                 entry["clients"].append(ua_c)
-        dkey = lba.device_key_of(username, lba.terminal_class_of(rec["ua_class"]))
+        # 物理终端指纹（2026-12-06）：用户 × 平台；平台未知时回退终端类型
+        platform = lba.platform_of(rec)
+        terminal = lba.terminal_of_platform(platform) or lba.terminal_class_of(
+            rec["ua_class"])
+        dkey = lba.device_key_of(username, terminal, platform)
         device = devices.setdefault(dkey, {
             "ua_class": rec["ua_class"],
-            "terminal_class": lba.terminal_class_of(rec["ua_class"]),
+            "terminal_class": terminal,
+            "platform": platform,
+            "channel": lba.channel_of(rec["browser"] or ""),
             "browser": rec["browser"], "browser_ver": rec["browser_ver"],
             "ua_raw": rec["ua_raw"], "managed": "unknown", "ips": {},
             "browsers": [], "last_active": _ts_str(rec["seen_at"])})
@@ -221,18 +227,24 @@ def _sync_devices(db: Session, records: list[dict[str, Any]]) -> int:
     JSON 现算，只能覆盖候选集 300 人。设备是低基数慢变化数据，写入时按
     (用户, 物理终端) upsert，读取时一条 COUNT —— 统计不该解析明细。
 
-    ``device_key = sha1(username|terminal_class)``：同一台机器换浏览器、
+    ``device_key = sha1(username|platform)``（2026-12-06 二次修订）：一台
+    Windows 笔记本 + 一台 Linux 服务器是两台终端；同一台机器换浏览器、
     升级版本都不产生新设备；``browsers`` 记这台机器用过的浏览器集合。
+    ``platform`` 不可识别时指纹回退终端类型，与升级前口径一致。
     """
     pending: dict[tuple[str, str], dict[str, Any]] = {}
     for rec in records:
         name = rec.get("username")
         if not name:
             continue
-        terminal = lba.terminal_class_of(rec.get("ua_class"))
-        key = (name, lba.device_key_of(name, terminal))
+        platform = lba.platform_of(rec)
+        terminal = lba.terminal_of_platform(platform) or lba.terminal_class_of(
+            rec.get("ua_class"))
+        key = (name, lba.device_key_of(name, terminal, platform))
         item = pending.setdefault(key, {
-            "terminal": terminal, "first": rec["seen_at"], "last": rec["seen_at"],
+            "terminal": terminal, "platform": platform,
+            "channel": lba.channel_of(rec.get("browser") or ""),
+            "first": rec["seen_at"], "last": rec["seen_at"],
             "ua_class": rec.get("ua_class"), "browser": rec.get("browser"),
             "browser_ver": rec.get("browser_ver"), "ua_raw": rec.get("ua_raw"),
             "browsers": [],
@@ -240,6 +252,7 @@ def _sync_devices(db: Session, records: list[dict[str, Any]]) -> int:
         item["first"] = min(item["first"], rec["seen_at"])
         if rec["seen_at"] >= item["last"]:
             item["last"] = rec["seen_at"]
+            item["channel"] = lba.channel_of(rec.get("browser") or "")
             for field in ("ua_class", "browser", "browser_ver", "ua_raw"):
                 if rec.get(field):
                     item[field] = rec[field]
@@ -264,15 +277,18 @@ def _sync_devices(db: Session, records: list[dict[str, Any]]) -> int:
         if row is None:
             db.add(LbaDeviceRegistry(
                 username=name, device_key=dkey, terminal_class=item["terminal"],
+                platform=item["platform"], channel=item["channel"],
                 ua_class=item["ua_class"], browser=item["browser"],
                 browser_ver=item["browser_ver"], ua_raw=item["ua_raw"],
                 browsers=_fit_json(browsers), managed="unknown",
                 first_seen=item["first"], last_seen=item["last"]))
             continue
         row.terminal_class = item["terminal"]
+        row.platform = item["platform"]
         row.first_seen = min(row.first_seen, item["first"])
         if item["last"] >= row.last_seen:
             row.last_seen = item["last"]
+            row.channel = item["channel"] or row.channel
             row.ua_class = item["ua_class"] or row.ua_class
             row.ua_raw = item["ua_raw"] or row.ua_raw
             row.browser = item["browser"] or row.browser

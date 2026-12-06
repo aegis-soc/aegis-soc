@@ -44,14 +44,46 @@
       </el-row>
 
       <el-row :gutter="16" style="margin-top: 16px">
-        <el-col :span="12">
+        <el-col :span="14">
           <el-card shadow="never">
-            <template #header><span>{{ t('lba.report.deviceChart') }}</span></template>
-            <div ref="deviceChartEl" class="chart-box"></div>
-            <el-empty v-if="!deviceChartData.length" :description="t('lba.report.noData')" :image-size="60" />
+            <template #header>
+              <div class="card-head">
+                <span>{{ t('lba.report.deviceChart') }}</span>
+                <span class="dim tree-hint">{{ t('lba.report.deviceTreeHint') }}</span>
+              </div>
+            </template>
+            <div class="device-split">
+              <div class="device-pie">
+                <div ref="deviceChartEl" class="chart-box"></div>
+                <el-empty v-if="!deviceChartData.length" :description="t('lba.report.noData')" :image-size="60" />
+              </div>
+              <!-- 三层：终端（台数）→ 平台（台数）→ 入口（并集，仅解释怎么进来的） -->
+              <div v-if="deviceTree.length" class="device-tree">
+                <div v-for="node in deviceTree" :key="node.terminal" class="tree-group">
+                  <div class="tree-head">
+                    <el-tag size="small" :type="node.terminal === 'mobile' ? 'success' : 'info'">
+                      {{ pick('lba.detail.deviceClassValue', node.terminal) }}
+                    </el-tag>
+                    <span class="tree-total">{{ t('lba.report.deviceUnits', { n: node.count }) }}</span>
+                  </div>
+                  <div v-for="p in node.platforms" :key="p.platform" class="tree-row">
+                    <i class="tree-dot" :style="{ background: platformColor(p.platform) }"></i>
+                    <span class="tree-name">{{ pick('lba.detail.platformValue', p.platform) }}</span>
+                    <span class="tree-count">{{ p.count }}</span>
+                    <span class="tree-bar"><i :style="{ width: barWidth(p.count, node.count) }"></i></span>
+                    <span class="tree-channels">
+                      <el-tag v-for="(cn, ch) in p.channels" :key="ch" size="small" effect="plain">
+                        {{ pick('lba.detail.browserValue', ch) }} {{ cn }}
+                      </el-tag>
+                    </span>
+                  </div>
+                </div>
+                <div class="tree-note">{{ t('lba.report.channelNote') }}</div>
+              </div>
+            </div>
           </el-card>
         </el-col>
-        <el-col :span="12">
+        <el-col :span="10">
           <el-card shadow="never">
             <template #header><span>{{ t('lba.report.countryChart') }}</span></template>
             <div ref="countryChartEl" class="chart-box"></div>
@@ -275,14 +307,29 @@ const sourceLabel = computed(() => {
   return t('lba.source.live')
 })
 
-// 终端类型分布（物理终端口径：PC / 移动 / 其他，2026-12-06 起不再按客户端细分）
-// 客户端细分仍保留在用户详情设备卡里（browsers 集合），但不参与台数统计
-const clientBreakdown = computed(() => {
-  const cb = overview.value.client_breakdown || {}
-  const order = ['pc', 'mobile', 'other', 'unknown']
-  return order.filter((k) => cb[k]).map((k) => ({
-    type: k, count: cb[k], label: pick('lba.detail.deviceClassValue', k),
-  }))
+// 三层设备构成：终端 → 平台 → 入口（后端 overview.device_tree；
+// 台账未回填时后端用候选集算同一结构，所以页面不需要分支）
+const deviceTree = computed(() => overview.value.device_tree || [])
+const barWidth = (count, total) => `${Math.max(4, Math.round((count / (total || 1)) * 100))}%`
+
+// 饼图按平台汇总：右侧明细与它同色，颜色本身就是图例（窄卡里不再放 echarts 图例）
+const PLATFORM_COLORS = {
+  windows: '#5470c6', macos: '#91cc75', linux: '#fac858',
+  android: '#ee6666', ios: '#73c0de', harmony: '#3ba272',
+  other: '#909399', unknown: '#c0c4cc',
+}
+const platformColor = (key) => PLATFORM_COLORS[key] || '#c0c4cc'
+const deviceChartData = computed(() => {
+  const list = []
+  for (const node of deviceTree.value) {
+    for (const p of node.platforms) {
+      list.push({
+        name: pick('lba.detail.platformValue', p.platform),
+        value: p.count, key: p.platform,
+      })
+    }
+  }
+  return list
 })
 
 // 国家/地区分布（按 AI 预判常住地统计用户数，后端 overview.country_breakdown）
@@ -290,8 +337,6 @@ const countryChartData = computed(() => {
   const cb = overview.value.country_breakdown || {}
   return Object.entries(cb).map(([name, value]) => ({ name, value, key: name }))
 })
-const deviceChartData = computed(() => clientBreakdown.value.map((c) => ({
-  name: c.label, value: c.count, key: c.type })))
 
 const pick = (ns, v) => (v ? (te(`${ns}.${v}`) ? t(`${ns}.${v}`) : v) : '-')
 const riskLabel = (v) => pick('enums.risk', v)
@@ -325,16 +370,17 @@ const countryColor = (name, i) => {
   return PIE_COLORS[i % PIE_COLORS.length]
 }
 
-function renderChart(el, instance, data, colorOf) {
+function renderChart(el, instance, data, colorOf, opts = {}) {
   if (!el || !data.length) { if (instance) instance.clear(); return }
   const chart = instance || echarts.init(el)
   chart.setOption({
     tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
-    legend: { type: 'scroll', orient: 'vertical', right: 8, top: 'middle',
-              textStyle: { color: '#606266', fontSize: 12 } },
+    legend: opts.legend === false ? { show: false }
+      : { type: 'scroll', orient: 'vertical', right: 8, top: 'middle',
+          textStyle: { color: '#606266', fontSize: 12 } },
     color: data.map((d, i) => (colorOf ? colorOf(d.key, i) : PIE_COLORS[i % PIE_COLORS.length])),
     series: [{
-      type: 'pie', radius: ['42%', '68%'], center: ['38%', '50%'],
+      type: 'pie', radius: opts.radius || ['42%', '68%'], center: opts.center || ['38%', '50%'],
       avoidLabelOverlap: true,
       itemStyle: { borderColor: '#fff', borderWidth: 2 },
       label: { show: false },
@@ -347,8 +393,9 @@ function renderChart(el, instance, data, colorOf) {
 
 async function renderCharts() {
   await nextTick()
-  deviceChart = renderChart(deviceChartEl.value, deviceChart,
-                            deviceChartData.value, (_k, i) => PIE_COLORS[i % PIE_COLORS.length])
+  deviceChart = renderChart(deviceChartEl.value, deviceChart, deviceChartData.value,
+                            platformColor, { legend: false, center: ['50%', '50%'],
+                                             radius: ['46%', '72%'] })
   countryChart = renderChart(countryChartEl.value, countryChart,
                              countryChartData.value, countryColor)
 }
@@ -542,4 +589,22 @@ watch(() => overview.value, () => { renderCharts() })
 .mono { font-family: var(--font-mono, monospace); font-size: 12px; }
 .wl-op { color: var(--el-text-color-secondary); font-size: 12px; margin: 0 4px; }
 .risk-reason { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; cursor: help; }
+
+/* 三层设备构成：左侧一级饼图，右侧终端 → 平台 → 入口明细 */
+.device-split { display: flex; align-items: stretch; gap: 12px; }
+.device-pie { flex: 0 0 44%; min-width: 0; }
+.device-pie .chart-box { height: 268px; }
+.device-tree { flex: 1 1 auto; min-width: 0; max-height: 268px; overflow-y: auto; padding-right: 4px; }
+.tree-hint { font-size: 12px; font-weight: normal; }
+.tree-group + .tree-group { margin-top: 10px; }
+.tree-head { display: flex; align-items: center; gap: 8px; }
+.tree-total { font-size: 12px; color: var(--el-text-color-secondary); }
+.tree-row { display: grid; grid-template-columns: 8px 74px 32px 1fr; align-items: center; gap: 6px; padding: 3px 0 0 4px; }
+.tree-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.tree-name { font-size: 12px; }
+.tree-count { font-size: 12px; text-align: right; color: var(--el-text-color-primary); }
+.tree-bar { height: 6px; background: var(--el-fill-color-light); border-radius: 3px; overflow: hidden; }
+.tree-bar i { display: block; height: 100%; background: var(--el-color-primary); border-radius: 3px; }
+.tree-channels { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0 4px; }
+.tree-note { font-size: 11px; color: var(--el-text-color-secondary); margin-top: 6px; line-height: 1.5; }
 </style>

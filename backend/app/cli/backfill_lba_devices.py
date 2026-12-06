@@ -59,12 +59,15 @@ def _merge(merged: dict[tuple[str, str], dict], username: str, bucket: datetime,
            meta: dict) -> None:
     """把历史行里的一个设备条目并进内存台账。"""
     ua_raw = str(meta.get("ua_raw") or "")
-    terminal = lba.terminal_class_of(
-        lba.classify_ua_raw(ua_raw) if ua_raw else str(meta.get("ua_class") or ""))
-    key = (username, lba.device_key_of(username, terminal))
+    platform = lba.platform_of(meta)
+    cls = lba.classify_ua_raw(ua_raw) if ua_raw else str(meta.get("ua_class") or "")
+    terminal = lba.terminal_of_platform(platform) or lba.terminal_class_of(cls)
+    key = (username, lba.device_key_of(username, terminal, platform))
     first, last = _device_times(meta, bucket)
     item = merged.setdefault(key, {
-        "terminal": terminal, "first": first, "last": last,
+        "terminal": terminal, "platform": platform,
+        "channel": lba.channel_of(meta.get("browser") or ""),
+        "first": first, "last": last,
         "ua_class": meta.get("ua_class"), "browser": meta.get("browser"),
         "browser_ver": meta.get("browser_ver"), "ua_raw": meta.get("ua_raw"),
         "browsers": [],
@@ -72,6 +75,7 @@ def _merge(merged: dict[tuple[str, str], dict], username: str, bucket: datetime,
     item["first"] = min(item["first"], first)
     if last >= item["last"]:
         item["last"] = last
+        item["channel"] = lba.channel_of(meta.get("browser") or "")
         for field in ("ua_class", "browser", "browser_ver", "ua_raw"):
             if meta.get(field):
                 item[field] = meta[field]
@@ -147,6 +151,7 @@ def run(rebuild: bool = False, dry_run: bool = False, batch: int = 2000,
             if row is None:
                 session.add(LbaDeviceRegistry(
                     username=name, device_key=dkey, terminal_class=item["terminal"],
+                    platform=item["platform"], channel=item["channel"],
                     ua_class=item["ua_class"], browser=item["browser"],
                     browser_ver=item["browser_ver"], ua_raw=item["ua_raw"],
                     browsers=json.dumps(browsers, ensure_ascii=False),
@@ -154,9 +159,11 @@ def run(rebuild: bool = False, dry_run: bool = False, batch: int = 2000,
                 inserted += 1
                 continue
             row.terminal_class = item["terminal"]
+            row.platform = item["platform"]
             row.first_seen = min(row.first_seen, item["first"])
             if item["last"] >= row.last_seen:
                 row.last_seen = item["last"]
+                row.channel = item["channel"] or row.channel
                 for field in ("ua_class", "browser", "browser_ver", "ua_raw"):
                     if item.get(field):
                         setattr(row, field, item[field])

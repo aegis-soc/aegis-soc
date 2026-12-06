@@ -144,9 +144,10 @@ def test_user_detail_device_card_has_terminal_class_and_browsers(db, monkeypatch
     dev = next(iter(users[0]["devices"].values()))
     payload = lba._device_payload(dev)
     assert payload["terminal_class"] == "pc"
+    assert payload["platform"] == "windows" and payload["channel"] == "chrome"
     assert payload["browsers"] == ["chrome 131"]
-    # 旧指纹被重算成物理终端指纹
-    assert payload["device_key"] == lba.device_key_of("zhao", "pc")
+    # 旧指纹被重算成物理终端指纹（用户 × 平台）
+    assert payload["device_key"] == lba.device_key_of("zhao", "pc", "windows")
 
 
 def test_backfill_cli_rebuilds_registry_from_hourly(db, monkeypatch):

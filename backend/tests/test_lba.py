@@ -404,13 +404,17 @@ def test_canonical_device_normalizes_to_physical_endpoint():
         "ua_class": "feishu", "browser": "chrome", "browser_ver": "144", "ua_raw": ua})
     assert meta["ua_class"] == "feishu_mobile"      # 细分类型按 UA 重算
     assert meta["terminal_class"] == "mobile"       # 终端类型归一
-    assert key == lba.device_key_of("zhang", "mobile")
+    # 二级平台进指纹：Android 手机与 iOS 手机不再是同一个指纹
+    assert meta["platform"] == "android" and meta["channel"] == "chrome"
+    assert key == lba.device_key_of("zhang", "mobile", "android")
     assert meta["browsers"] == ["chrome 144"]       # 浏览器集合供设备卡展示
 
-    # 无 ua_raw 的更老数据：保留原细分，终端类型仍按 class 推导
+    # 无 ua_raw 的更老数据：保留原细分，终端类型仍按 class 推导；
+    # 平台未识别 → 指纹回退终端粒度，与升级前口径一致（不会把一机拆成两台）
     k2, m2 = lba.canonical_device("zhang", legacy_key, {
         "ua_class": "feishu", "browser": "chrome", "browser_ver": "144"})
     assert m2["ua_class"] == "feishu" and m2["terminal_class"] == "pc"
+    assert m2["platform"] == "unknown"
     assert k2 == lba.device_key_of("zhang", "pc")
 
 

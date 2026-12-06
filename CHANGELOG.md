@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+### 新增：终端三层子分类（终端 → 平台 → 入口，2026-12-06）
+- 用户口径：物理终端只有 PC / 移动两大类，但要有子分类——PC 下分 Windows/macOS/Linux，移动下分 Android/iOS/HarmonyOS，移动端还要能看出「飞书端」
+- 三层：`terminal_class`（pc/mobile/other）→ `platform`（windows/macos/linux/android/ios/harmony，**参与台数**）→ `channel`（feishu/chrome/edge/safari…，只解释入口，**不参与台数**）
+- 指纹 `device_key = sha1(username|platform)`：一台 Windows + 一台 Linux = 2 台 PC（旧口径并成 1 台，正是台数偏少的成因之一）；同机换浏览器/升级版本仍 1 台。`platform` 未识别时回退终端粒度，防 UA 抖动拆机
+- 台账 `lba_device_registry` 增 `platform` / `channel` 列；概览新增 `device_tree`（终端 → 平台 → 入口），入口按「该终端用过的客户端」并集统计，合计可能大于台数，页面已标注
+- 修两个 UA 判定错误：iPhone 的 UA 带 `like Mac OS X`，旧顺序判成 macOS（进而算 PC）；OpenHarmony/ArkWeb 带 Linux 段，旧顺序落到 PC 下的 Linux。`_MOBILE_UA_WORDS` 重复定义导致 `openharmony` 关键词被覆盖
+- 前端：设备卡改「PC端 · Windows · Chrome 131 / 飞书 8.7」，浏览器标签翻中文；总报表设备卡左侧饼图（按平台呈现，与右侧同色，窄卡内不放 echarts 图例）+ 右侧三层明细（终端分组台数、平台条、入口 chip）；详情页分布图改按平台
+- **升级需 `backfill_lba_devices --rebuild`**（换指纹必须重建，否则新旧键并存台数翻倍）；新列由 `ensure_columns` 自动补
+- 454 测试通过（新增 `test_lba_platform.py` 8 项：六类平台识别、iOS/鸿蒙回归、指纹拆分、台账两 PC、移动飞书端、三层树、回退路径、回填补算）
+
+
 ### 新增：巡检跨窗判定 + 覆盖度显式化（2026-12-06）
 - 问题：阈值只在 5 分钟单窗内计算，攻击者把速率压到每窗 4 条就同时躲过高频(50)/REJECT(5)/爆破(10)，8 小时累计 384 条也不触发；更隐蔽的是低量 IP 没命中规则就被 `build_candidates` 丢掉，`patrol_candidate` 里连行都没有，跨窗累计连原料都不存在
 - 留痕表 `patrol_ip_round`：在规则阈值**之前**按 `hits ≥ 3` 每轮写快照；`agg_start` = 上一轮终点、`agg_end` = 本轮终点，取数回看的 overlap 段不计入统计（否则 24h 虚增 20%，阈值被悄悄拉低）

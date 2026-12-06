@@ -69,13 +69,16 @@
       <el-empty v-if="!detail.devices || !detail.devices.length" />
       <div v-for="dev in detail.devices" :key="dev.device_key" class="device-card">
         <div class="device-head">
-          <!-- 2026-12-06 起设备卡按物理终端展示：一台机器一张卡，卡内列出用过的浏览器 -->
+          <!-- 设备卡按物理终端展示：一台机器一张卡，卡内列出平台与用过的客户端 -->
           <el-tag :type="(dev.terminal_class || 'unknown') === 'mobile' ? 'success' : 'info'">
             {{ pick('lba.detail.deviceClassValue', dev.terminal_class || 'unknown') }}
           </el-tag>
+          <el-tag v-if="dev.platform && dev.platform !== 'unknown'" size="small" effect="plain">
+            {{ pick('lba.detail.platformValue', dev.platform) }}
+          </el-tag>
           <span class="device-browser">
             <el-tag v-for="b in (dev.browsers || [])" :key="b" size="small" effect="plain"
-              style="margin-right: 4px">{{ b }}</el-tag>
+              style="margin-right: 4px">{{ browserLabel(b) }}</el-tag>
             <span v-if="!(dev.browsers || []).length">
               {{ pick('lba.detail.browserValue', dev.browser) }} {{ dev.browser_ver }}
             </span>
@@ -150,11 +153,19 @@ let deviceChart = null
 const deviceChartData = computed(() => {
   const counts = {}
   for (const dev of (detail.value.devices || [])) {
-    const k = pick('lba.detail.deviceClassValue', dev.ua_class)
+    const k = pick('lba.detail.platformValue', dev.platform || 'unknown')
     counts[k] = (counts[k] || 0) + 1
   }
   return Object.entries(counts).map(([name, value]) => ({ name, value }))
 })
+
+// 设备卡里的浏览器集合是 "chrome 131" 这种原始标签，展示时把家族名翻成中文
+const browserLabel = (label) => {
+  const [fam, ...rest] = String(label || '').split(' ')
+  const name = fam && te(`lba.detail.browserValue.${fam}`)
+    ? t(`lba.detail.browserValue.${fam}`) : fam
+  return `${name || ''} ${rest.join(' ')}`.trim()
+}
 
 // ---------------------------------------------------------------- 访问路径图
 // 只需要目标域名 + 时间，按坐标展示：x=访问时间，y=域名，连线即访问路径。

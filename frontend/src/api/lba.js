@@ -106,27 +106,56 @@ function mockTimeline(username) {
   return items.sort((a, b) => b.ts - a.ts)
 }
 
+// 终端平台（mock 用）：与后端 parse_ua 同序，iOS 先于 macOS、鸿蒙先于 Linux
+function platformOfUa(uaRaw) {
+  const ua = String(uaRaw || '').toLowerCase()
+  if (ua.includes('ophone') || ua.includes('openharmony') || ua.includes('harmonyos') || ua.includes('arkweb')) return 'harmony'
+  if (ua.includes('iphone') || ua.includes('ipad')) return 'ios'
+  if (ua.includes('macintosh') || ua.includes('mac os')) return 'macos'
+  if (ua.includes('android')) return 'android'
+  if (ua.includes('linux')) return 'linux'
+  if (ua.includes('windows')) return 'windows'
+  return 'unknown'
+}
+const TERMINAL_OF_PLATFORM = {
+  windows: 'pc', macos: 'pc', linux: 'pc',
+  android: 'mobile', ios: 'mobile', harmony: 'mobile',
+}
+
 function mockDevices(username) {
   const dev = DEVICES[username] || DEVICES.zhangsan
   const allIps = IPS[username] || IPS.zhangsan
-  return dev.map((d, di) => {
+  const out = new Map()
+  dev.forEach((d, di) => {
+    const platform = platformOfUa(d.ua_raw)
+    const terminal = TERMINAL_OF_PLATFORM[platform]
+      || (String(d.ua_class || '').startsWith('feishu_m') || d.ua_class === 'mobile' ? 'mobile' : 'pc')
     const n = Math.max(1, Math.round(allIps.length / dev.length))
-    const slice = allIps.slice(di * n, di * n + n)
-    return {
-      device_key: `mock-${username}-${di}`,
-      ua_class: d.ua_class,
-      browser: d.browser,
-      browser_ver: d.browser_ver,
-      managed: d.managed,
-      ua_raw: d.ua_raw,
-      last_active: fmt(ago(15 * 60000 * (di + 1))),
-      ips: slice.map((x, ii) => ({
-        ...x,
-        first_seen: fmt(ago((7 - ii) * DAY)),
-        last_seen: fmt(ago(ii === 0 ? 15 * 60000 * (di + 1) : (ii + 1) * DAY)),
-      })),
+    const slice = allIps.slice(di * n, di * n + n).map((x, ii) => ({
+      ...x,
+      first_seen: fmt(ago((7 - ii) * DAY)),
+      last_seen: fmt(ago(ii === 0 ? 15 * 60000 * (di + 1) : (ii + 1) * DAY)),
+    }))
+    const label = `${d.browser} ${d.browser_ver}`.trim()
+    const cur = out.get(platform)
+    if (!cur) {
+      // 同平台合并成一台物理终端（与后端 device_key = 用户 × 平台一致）
+      out.set(platform, {
+        device_key: `mock-${username}-${platform}`,
+        ua_class: d.ua_class, terminal_class: terminal, platform,
+        channel: d.browser, browser: d.browser, browser_ver: d.browser_ver,
+        managed: d.managed, ua_raw: d.ua_raw, browsers: [label],
+        last_active: fmt(ago(15 * 60000 * (di + 1))), ips: slice,
+      })
+      return
     }
+    if (label && !cur.browsers.includes(label)) cur.browsers.push(label)
+    for (const x of slice) {
+      if (!cur.ips.some((y) => y.ip === x.ip)) cur.ips.push(x)
+    }
+    cur.channel = d.browser || cur.channel
   })
+  return [...out.values()]
 }
 
 function mockDetail(username, range = '7d') {
@@ -184,6 +213,27 @@ export const lbaApi = {
             }
             return acc
           }, {}),
+          // 三层设备构成（mock）：终端 → 平台 → 入口，与后端 device_tree 同结构
+          device_tree: (() => {
+            const tree = new Map()
+            for (const u of USERS) {
+              for (const d of mockDevices(u.username)) {
+                const node = tree.get(d.terminal_class)
+                  || { terminal: d.terminal_class, count: 0, platforms: new Map() }
+                tree.set(d.terminal_class, node)
+                node.count += 1
+                const pf = node.platforms.get(d.platform)
+                  || { platform: d.platform, count: 0, channels: {} }
+                node.platforms.set(d.platform, pf)
+                pf.count += 1
+                pf.channels[d.channel || 'other'] = (pf.channels[d.channel || 'other'] || 0) + 1
+              }
+            }
+            return [...tree.values()].map((t) => ({
+              terminal: t.terminal, count: t.count,
+              platforms: [...t.platforms.values()],
+            }))
+          })(),
           country_breakdown: USERS.reduce((acc, u) => {
             const c = u.country || '中国'
             acc[c] = (acc[c] || 0) + 1

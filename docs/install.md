@@ -361,6 +361,20 @@ docker compose exec api python -m app.cli.backfill_lba_devices --rebuild  # 清�
 回填只读 `lba_user_hourly`，按 `(用户, 物理终端)` 归并后写入台账；幂等，重复执行结果一致。
 规模参考：1 万用户 / 10 万小时行，通常 10–60 秒完成。之后由采集轮增量维护，不用再跑。
 
+**终端子分类与指纹升级（2026-12-06 二次修订）**：设备指纹从 `sha1(用户|终端大类)`
+改为 `sha1(用户|平台)`——同一用户的 Windows 笔记本与 Linux 服务器会拆成两台
+（PC 下分 Windows/macOS/Linux，移动下分 Android/iOS/HarmonyOS；飞书端属于入口
+`channel`，不参与台数）。升级后**必须重建台账**，否则新旧指纹并存、台数翻倍：
+
+```bash
+docker compose exec api python -m app.cli.backfill_lba_devices --dry-run   # 先看规模
+docker compose exec api python -m app.cli.backfill_lba_devices --rebuild
+```
+
+新列 `platform` / `channel` 由启动自举 `ensure_columns` 自动补，无需手工 ALTER。
+重建后「识别终端数量」会比以前高，这是口径变准（此前 Windows + Linux 只算一台），
+不是回填错误。两台同系统电脑仍会并成一台——UA 里没有硬件标识。
+
 **新表 `patrol_ip_round` 与新列 `patrol_candidate.history`（跨窗判定，2026-12-06）**：
 同样由启动自举补建/补列（`create_all` + `ensure_columns`），无需手工迁移。跨窗
 判定需要历史留痕才有数据，**上线后前 2 小时只能看到单窗结论**，24 小时后

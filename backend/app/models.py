@@ -672,21 +672,31 @@ class LbaDeviceRegistry(Base):
     打架（用户 6000 / 设备 300）。设备是**低基数慢变化**数据，正确做法是写入时
     维护台账、读取时一条 ``COUNT``——统计不该去解析明细 JSON。
 
-    口径：``device_key = sha1(username|terminal_class)``，不含浏览器与版本，
-    同一台笔记本换浏览器/升级版本不产生新设备；``terminal_class`` 只分
-    pc / mobile / other / unknown（飞书客户端并入对应终端类型）。
+    口径（2026-12-06 二次修订，用户定义）：``device_key = sha1(username|platform)``。
+    ``terminal_class`` 是**一级大类**（pc / mobile / other / unknown），
+    ``platform`` 是**二级子类**（windows / macos / linux / android / ios /
+    harmony），``channel`` 是**三级入口**（feishu / chrome / edge / safari ...）。
+
+    为什么 platform 参与台数、channel 不参与：一台 Windows 笔记本 + 一台
+    Linux 服务器确实是两台物理终端（platform 不同）；同一台机器上装飞书
+    客户端和 Chrome 仍是一台（channel 不同）。浏览器与版本依旧不进指纹。
+    ``platform`` 无法识别（other/unknown）时指纹回退到 terminal 粒度，避免
+    UA 解析抖动把一台机器拆成两台。
     """
     __tablename__ = "lba_device_registry"
     __table_args__ = (
         UniqueConstraint("username", "device_key", name="uk_lba_device"),
         Index("idx_lba_device_last_seen", "last_seen"),
         Index("idx_lba_device_terminal", "terminal_class"),
+        Index("idx_lba_device_platform", "platform"),
     )
 
     id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
     username: Mapped[str] = mapped_column(String(64), nullable=False)
-    device_key: Mapped[str] = mapped_column(String(64), nullable=False)      # sha1(username|terminal)
+    device_key: Mapped[str] = mapped_column(String(64), nullable=False)      # sha1(username|platform)
     terminal_class: Mapped[str] = mapped_column(String(16), nullable=False, default="unknown")
+    platform: Mapped[str | None] = mapped_column(String(16), nullable=True)   # 二级：windows/macos/linux/android/ios/harmony
+    channel: Mapped[str | None] = mapped_column(String(16), nullable=True)    # 三级：最近一次入口（feishu/chrome/...）
     ua_class: Mapped[str | None] = mapped_column(String(24), nullable=True)  # 细分类型（展示用）
     browser: Mapped[str | None] = mapped_column(String(32), nullable=True)
     browser_ver: Mapped[str | None] = mapped_column(String(16), nullable=True)

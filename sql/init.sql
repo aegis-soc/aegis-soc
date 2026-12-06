@@ -545,8 +545,10 @@ CREATE TABLE IF NOT EXISTS `lba_user_hourly` (
 CREATE TABLE IF NOT EXISTS `lba_device_registry` (
   `id`             BIGINT       NOT NULL AUTO_INCREMENT,
   `username`       VARCHAR(64)  NOT NULL COMMENT '账号',
-  `device_key`     VARCHAR(64)  NOT NULL COMMENT 'sha1(username|terminal_class)',
-  `terminal_class` VARCHAR(16)  NOT NULL DEFAULT 'unknown' COMMENT 'pc/mobile/other/unknown',
+  `device_key`     VARCHAR(64)  NOT NULL COMMENT 'sha1(username|platform)',
+  `terminal_class` VARCHAR(16)  NOT NULL DEFAULT 'unknown' COMMENT '一级：pc/mobile/other/unknown',
+  `platform`       VARCHAR(16)  NULL COMMENT '二级：windows/macos/linux/android/ios/harmony',
+  `channel`        VARCHAR(16)  NULL COMMENT '三级：最近入口 feishu/chrome/edge/safari',
   `ua_class`       VARCHAR(24)  NULL COMMENT '细分客户端类型（展示用）',
   `browser`        VARCHAR(32)  NULL,
   `browser_ver`    VARCHAR(16)  NULL,
@@ -560,7 +562,8 @@ CREATE TABLE IF NOT EXISTS `lba_device_registry` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_lba_device` (`username`, `device_key`),
   KEY `idx_lba_device_last_seen` (`last_seen`),
-  KEY `idx_lba_device_terminal` (`terminal_class`)
+  KEY `idx_lba_device_terminal` (`terminal_class`),
+  KEY `idx_lba_device_platform` (`platform`)
 ) ENGINE=InnoDB COMMENT='LBA 设备台账（物理终端）';
 
 -- LBA 加白规则（读时匹配，命中不参与风险统计；缓存键带规则指纹，改规则立即生效）

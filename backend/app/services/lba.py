@@ -46,9 +46,27 @@ UA_CLASSES = {"feishu_mobile", "feishu_pc", "mobile", "pc", "feishu", "tablet", 
 COOP_CLIENTS = {"feishu", "feishu_mobile", "feishu_pc"}   # 飞书全系 = 协同客户端
 _FEISHU_UA_WORDS = ("lark", "feishu")                     # 不区分大小写
 _MOBILE_UA_WORDS = ("mobile", "iphone", "ipad", "android", "openharmony")
-# 客户端分布展示顺序：2026-12-06 起按**物理终端**统计（pc/mobile/other），
-# 细分客户端类型仍存在设备卡里（browsers / ua_class），但不参与台数统计。
+# 客户端分布展示顺序：2026-12-06 起按**物理终端**统计（pc/mobile/other）。
 CLIENT_ORDER = ("pc", "mobile", "other", "unknown")
+
+# 二级子类：终端平台（来自 UA 的 OS 段）。2026-12-06 用户定义——PC 下分
+# Windows/macOS/Linux，移动下分 Android/iOS/HarmonyOS，参与设备台数。
+PLATFORM_ORDER = ("windows", "macos", "linux", "android", "ios", "harmony",
+                  "other", "unknown")
+PLATFORM_LABELS = {
+    "windows": "Windows", "macos": "macOS", "linux": "Linux",
+    "android": "Android", "ios": "iOS", "harmony": "HarmonyOS",
+    "other": "其他系统", "unknown": "未识别",
+}
+# 平台 → 一级终端；同时用于校验：UA 判定树与 OS 段冲突时以 OS 为准
+# （例：鸿蒙 UA 首段常带 Linux，之前会被算成 PC）
+TERMINAL_OF_PLATFORM = {
+    "windows": "pc", "macos": "pc", "linux": "pc",
+    "android": "mobile", "ios": "mobile", "harmony": "mobile",
+}
+# 只有明确可识别的平台才进指纹；other/unknown 回退终端粒度，防 UA 抖动拆机
+FINGERPRINT_PLATFORMS = frozenset(TERMINAL_OF_PLATFORM)
+
 
 # 窗口与限额：页面按需选 1 小时 / 24 小时 / 7 天 / 30 天，全部读本地预聚合；
 # 单次聚合最多拉 5000 条，配合缓存控制 MCP 压力
@@ -79,8 +97,6 @@ HIGH_DEVICE_COUNT = 5      # 有公网足迹的设备 ≥5 → high
 HIGH_COUNTRY_COUNT = 2     # 7d 内跨 ≥2 个国家 → high（IP 维度保留：地理矛盾最强信号）
 MEDIUM_DEVICE_COUNT = 3    # 有公网足迹的设备 ≥3 → medium
 
-_MOBILE_UA_WORDS = ("iphone", "ipad", "android", "mobile")
-
 
 # ---------------------------------------------------------------- UA 派生
 def parse_ua(ua_raw: str | None) -> dict[str, str]:
@@ -107,12 +123,18 @@ def parse_ua(ua_raw: str | None) -> dict[str, str]:
             ver = match.group(1)
     if "windows" in lowered:
         os_name = "windows"
-    elif "macintosh" in lowered or "mac os" in lowered:
-        os_name = "macos"
+    # iOS 必须在 macOS 之前：iPhone/iPad UA 里也带 "like Mac OS X"，
+    # 旧顺序会把所有 iPhone 判成 macos（进而算成 PC）
     elif "iphone" in lowered or "ipad" in lowered:
         os_name = "ios"
+    elif "macintosh" in lowered or "mac os" in lowered:
+        os_name = "macos"
     elif "android" in lowered:
         os_name = "android"
+    # 鸿蒙要在 linux 之前：OpenHarmony/ArkWeb 的 UA 常带 Linux 段，
+    # 否则手机会落到 PC 下的 Linux
+    elif "openharmony" in lowered or "harmonyos" in lowered or "arkweb" in lowered:
+        os_name = "harmony"
     elif "linux" in lowered:
         os_name = "linux"
     else:
@@ -168,14 +190,47 @@ def terminal_class_of(ua_class: str) -> str:
     return "unknown"
 
 
-def device_key_of(username: str, terminal_class: str) -> str:
-    """物理终端指纹：sha1(username + 终端类型)。
+def device_key_of(username: str, terminal_class: str, platform: str | None = None) -> str:
+    """物理终端指纹：``sha1(username | 平台)``。
 
-    2026-12-06 前含 ``browser + browser_ver``，浏览器升一个小版本就算新设备，
-    台数虚高且与服务端「物理终端」口径不符；现在只按用户 × 终端类型。
+    2026-12-06 二次修订（用户定义）：平台参与台数——一台 Windows 笔记本 +
+    一台 Linux 服务器确实是两台物理终端；同一台机器换浏览器、升级版本仍算
+    一台（``channel`` 不进指纹）。两台同系统电脑仍并成一台，因为 UA 里没有
+    硬件标识，这是该口径的能力上限。
+
+    ``platform`` 未传或不可识别时回退终端类型，产出的键与旧口径完全一致，
+    所以老调用点不必同时改。
     """
-    raw = f"{username}|{terminal_class}"
+    seg = platform if str(platform or "").lower() in FINGERPRINT_PLATFORMS \
+        else (terminal_class or "unknown")
+    raw = f"{username}|{seg}"
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+def platform_of(record: dict[str, Any]) -> str:
+    """二级子类：终端平台（UA 的 OS 段）。
+
+    只在 ``ua_raw`` 存在时判定。早期 store 行没有 ua_raw，返回 unknown——
+    平台不参与指纹，回退到终端粒度，与升级前口径等价：宁可少分一层，
+    也不能因为 UA 缺失把同一台机器拆成两台。
+    """
+    ua_raw = str(record.get("ua_raw") or "").strip()
+    if not ua_raw:
+        return "unknown"
+    os_name = parse_ua(ua_raw)["os"]
+    return os_name if os_name in PLATFORM_ORDER else "other"
+
+
+def terminal_of_platform(platform: str) -> str:
+    """平台 → 一级终端；未识别返回空串（调用方保留 UA 判定树结果）。"""
+    return TERMINAL_OF_PLATFORM.get(str(platform or "").strip().lower(), "")
+
+
+def channel_of(browser: str) -> str:
+    """三级入口：客户端家族。飞书端与浏览器分开，才能看「移动 · 飞书端」。"""
+    value = str(browser or "").strip().lower()
+    return value or "other"
+
 
 
 def _browser_label(meta_d: dict[str, Any]) -> str:
@@ -200,13 +255,17 @@ def canonical_device(username: str, dkey: str, meta_d: dict[str, Any]) -> tuple[
         cls = classify_ua_raw(ua_raw)
     else:                                # 无 ua_raw 的更老数据：保持原值兜底
         cls = old_cls if old_cls in UA_CLASSES and old_cls != "unknown" else "unknown"
-    terminal = terminal_class_of(cls)
-    new_key = device_key_of(username, terminal)
+    # 平台优先：鸿蒙 UA 首段带 Linux、旧 iPad UA 带 Mac OS X，用 OS 段校正终端
+    platform = platform_of(meta_d)
+    terminal = terminal_of_platform(platform) or terminal_class_of(cls)
+    new_key = device_key_of(username, terminal, platform)
     browsers = [str(b) for b in (meta_d.get("browsers") or []) if b]
     label = _browser_label(meta_d)
     if label and label not in browsers:
         browsers.append(label)
-    cmeta = {**meta_d, "ua_class": cls, "terminal_class": terminal, "browsers": browsers}
+    cmeta = {**meta_d, "ua_class": cls, "terminal_class": terminal,
+             "platform": platform, "channel": channel_of(meta_d.get("browser") or ""),
+             "browsers": browsers}
     return new_key, cmeta
 
 
@@ -401,10 +460,10 @@ def _public_device_count(user: dict[str, Any]) -> int:
     """有公网足迹的**客户端指纹**数（终端类型 × 浏览器）。
 
     两套口径刻意不同（2026-12-06）：
-    - **报表台数**按物理终端（``terminal_class``），一台笔记本换浏览器不算新终端；
-    - **风险信号**必须按客户端指纹——终端类型只有 pc/mobile 两类，若按终端计，
-      正常员工「笔记本 + 手机」就顶到阈值，一号多端信号直接失效。盗号者换浏览器、
-      换机器都会改变指纹，这个信号才有区分度。
+    - **报表台数**按物理终端（``platform``），一台笔记本换浏览器不算新终端；
+    - **风险信号**必须按「终端大类 × 浏览器」指纹——正常员工一台手机就装飞书
+      与 Safari 两个客户端，若指纹再叠加 platform，阈值 3 太容易触发；而盗号者
+      换浏览器、换机器都会改变指纹，这个信号才有区分度。
 
     公网足迹判定不变：任一 IP 为公网即计入，纯内网终端排除（2026-11-30 口径，
     内网多端是正常办公形态）；IP 明细缺失（更老的 store 行 ips 为空）时按有公网
@@ -687,8 +746,9 @@ def _users_from_store(db: Session, now: datetime, window: timedelta,
                     old["browsers"].append(label)
             if str(cmeta.get("last_active") or "") > str(old.get("last_active") or ""):
                 old["last_active"] = cmeta.get("last_active")
-                # 展示用明细跟随最近一次活跃：终端类型不变，浏览器可能换了
-                for field in ("ua_class", "ua_raw", "browser", "browser_ver"):
+                # 展示用明细跟随最近一次活跃：平台与入口可能换了，终端不变
+                for field in ("ua_class", "ua_raw", "browser", "browser_ver",
+                              "platform", "channel"):
                     if cmeta.get(field):
                         old[field] = cmeta[field]
             for ip, dip in (cmeta.get("ips") or {}).items():
@@ -735,7 +795,32 @@ def _store_has_rows(db: Session, now: datetime, window: timedelta) -> bool:
         LbaUserHourly.bucket >= now - window - timedelta(hours=1)).first() is not None
 
 
-def _store_global_stats(db: Session, now: datetime, window: timedelta) -> dict[str, int]:
+def _tree_payload(tree: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """设备三层结构 → 有序列表（终端 → 平台 → 入口）。
+
+    台账路径与候选集回退路径共用，保证两种口径的页面结构一致，只是数据
+    来源不同（``device_scope`` 会标出来源）。
+    """
+    return [
+        {
+            "terminal": key,
+            "count": node["count"],
+            "platforms": sorted(
+                ({"platform": p, "count": c["count"],
+                  "channels": dict(sorted(c["channels"].items(), key=lambda kv: -kv[1]))}
+                 for p, c in node["platforms"].items()),
+                key=lambda x: (PLATFORM_ORDER.index(x["platform"])
+                               if x["platform"] in PLATFORM_ORDER else 99,
+                               -x["count"]),
+            ),
+        }
+        for key, node in sorted(
+            tree.items(),
+            key=lambda kv: (CLIENT_ORDER.index(kv[0]) if kv[0] in CLIENT_ORDER else 99))
+    ]
+
+
+def _store_global_stats(db: Session, now: datetime, window: timedelta) -> dict[str, Any]:
     """总数类指标走 SQL 聚合，不受候选集裁剪影响。
 
     活跃用户数、请求总量这类"全量才准"的数字用 COUNT(DISTINCT)/SUM 直接让
@@ -747,7 +832,7 @@ def _store_global_stats(db: Session, now: datetime, window: timedelta) -> dict[s
     调用方回退候选集口径并在 ``device_scope`` 里标明，避免把 0 当成真实值。
     """
     start = now - window
-    stats: dict[str, int] = {}
+    stats: dict[str, Any] = {}
     try:
         row = db.query(
             func.count(func.distinct(LbaUserHourly.username)).label("users"),
@@ -765,14 +850,50 @@ def _store_global_stats(db: Session, now: datetime, window: timedelta) -> dict[s
         return {}
     try:
         device_rows = (db.query(LbaDeviceRegistry.terminal_class,
+                                LbaDeviceRegistry.platform,
                                 func.count(LbaDeviceRegistry.id))
                        .filter(LbaDeviceRegistry.last_seen >= start)
-                       .group_by(LbaDeviceRegistry.terminal_class).all())
-        total = sum(int(n or 0) for _cls, n in device_rows)
+                       .group_by(LbaDeviceRegistry.terminal_class,
+                                 LbaDeviceRegistry.platform).all())
+        total = sum(int(n or 0) for _cls, _pf, n in device_rows)
         if total > 0:
             stats["devices_total"] = total
-            stats["device_breakdown"] = {str(cls or "unknown"): int(n or 0)
-                                         for cls, n in device_rows}
+            stats["device_breakdown"] = {}
+            tree: dict[str, dict[str, Any]] = {}
+            for terminal, platform, n in device_rows:
+                t = str(terminal or "unknown")
+                p = str(platform or "unknown")
+                count = int(n or 0)
+                stats["device_breakdown"][t] = stats["device_breakdown"].get(t, 0) + count
+                node = tree.setdefault(t, {"terminal": t, "count": 0, "platforms": {}})
+                node["count"] += count
+                cell = node["platforms"].setdefault(
+                    p, {"platform": p, "count": 0, "channels": {}})
+                cell["count"] += count
+            # 三级入口按「设备用过的客户端并集」统计：一台机器既装飞书又用
+            # 浏览器会同时计入两边，所以入口合计可能大于台数——页面必须标注，
+            # 否则又会读成「设备数对不上」。browsers 是低基数 JSON，逐行解析
+            # 只在窗口内活跃设备（千级）上跑，不影响首屏。
+            # 入口明细单独兜一层：个别脏 JSON 不能让整棵树（含台数）丢掉
+            try:
+                detail = (db.query(LbaDeviceRegistry.terminal_class,
+                                   LbaDeviceRegistry.platform,
+                                   LbaDeviceRegistry.browsers,
+                                   LbaDeviceRegistry.browser)
+                          .filter(LbaDeviceRegistry.last_seen >= start).all())
+                for terminal, platform, browsers_json, browser in detail:
+                    node = tree.get(str(terminal or "unknown"))
+                    cell = (node or {}).get("platforms", {}).get(str(platform or "unknown"))
+                    if not cell:
+                        continue
+                    labels = [str(x) for x in (_loads_json(browsers_json) or []) if x]
+                    if not labels and browser:
+                        labels = [str(browser)]
+                    for fam in {channel_of(label.split(" ")[0]) for label in labels}:
+                        cell["channels"][fam] = cell["channels"].get(fam, 0) + 1
+            except Exception:
+                logger.warning("LBA 入口分布统计失败，仅返回终端/平台两级", exc_info=True)
+            stats["device_tree"] = _tree_payload(tree)
     except Exception:
         # 老库还没建表/未回填：不影响用户数，交给调用方回退
         logger.warning("LBA 设备台账统计失败，设备数回退候选集口径", exc_info=True)
@@ -843,6 +964,9 @@ def _device_payload(device: dict[str, Any]) -> dict[str, Any]:
         "ua_class": device.get("ua_class") or "",
         "terminal_class": device.get("terminal_class") or terminal_class_of(
             device.get("ua_class") or ""),
+        # 二级平台 / 三级入口：三级不参与台数，只用于解释「这台机器怎么进来的」
+        "platform": device.get("platform") or platform_of(device),
+        "channel": device.get("channel") or channel_of(device.get("browser") or ""),
         "browsers": [str(b) for b in (device.get("browsers") or []) if b],
         "browser": device.get("browser") or "",
         "browser_ver": device.get("browser_ver") or "",
@@ -888,17 +1012,29 @@ def login_overview(db: Session | None = None, range_key: str = "",
         # 设备台数优先读台账（全量、物理终端口径）；台账 0 行说明老库还没回填，
         # 退回候选集口径并显式标记 device_scope，避免 300 被当成真实台数。
         candidate_breakdown: dict[str, int] = {}
+        candidate_tree: dict[str, dict[str, Any]] = {}
         for u in users:
             for d in u["devices"].values():
                 cls = d.get("terminal_class") or terminal_class_of(d.get("ua_class"))
+                plat = d.get("platform") or platform_of(d)
                 candidate_breakdown[cls] = candidate_breakdown.get(cls, 0) + 1
+                node = candidate_tree.setdefault(
+                    cls, {"terminal": cls, "count": 0, "platforms": {}})
+                node["count"] += 1
+                cell = node["platforms"].setdefault(
+                    plat, {"platform": plat, "count": 0, "channels": {}})
+                cell["count"] += 1
+                chan = d.get("channel") or channel_of(d.get("browser") or "")
+                cell["channels"][chan] = cell["channels"].get(chan, 0) + 1
         if global_stats.get("devices_total"):
             devices_total = int(global_stats["devices_total"])
             breakdown = global_stats.get("device_breakdown") or {}
+            device_tree = global_stats.get("device_tree") or []
             device_scope = "registry"
         else:
             devices_total = len(device_keys)
             breakdown = candidate_breakdown
+            device_tree = _tree_payload(candidate_tree)
             device_scope = "candidates"
         # 国家/地区分布（总报表环形图）：按 AI 预判常住地统计用户数——
         # 常驻用户一般单归属地，一眼看出整体用户地域构成；多归属地用户计入
@@ -914,6 +1050,8 @@ def login_overview(db: Session | None = None, range_key: str = "",
             "devices_total": devices_total,
             "device_scope": device_scope,
             "client_breakdown": {k: breakdown[k] for k in CLIENT_ORDER if breakdown.get(k)},
+            # 三层设备构成：终端（台数）→ 平台（台数）→ 入口（并集，可能大于台数）
+            "device_tree": device_tree,
             "country_breakdown": dict(sorted(country_breakdown.items(), key=lambda kv: -kv[1])),
             "pending_anomaly_users": len(pending),
             "high_risk_users": len([u for u in users if u["risk"] == "high"]),
