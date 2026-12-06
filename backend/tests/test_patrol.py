@@ -195,6 +195,33 @@ def test_waf_reject_and_bruteforce_login():
     assert all("waf_reject" not in c.rule_counts for c in candidates)
 
 
+def test_derive_ip_layers():
+    """三层 IP 派生：各存各的、XFF 取链尾、缺字段留空、src_ip 主判定不变。"""
+    # WAF 场景：src_ip + source_ip(L3) + XFF 链并存
+    rec = {"src_ip": "1.2.3.4", "source_ip": "5.6.7.8",
+           "xforwardedfor": "1.2.3.4, 9.9.9.9"}
+    patrol._derive_ip_layers([rec])
+    assert rec["source_ip"] == "5.6.7.8"        # L3 原样保留
+    assert rec["xff_raw"] == "1.2.3.4, 9.9.9.9"
+    assert rec["xff_ip"] == "9.9.9.9"            # 取链尾
+    assert rec["src_ip"] == "1.2.3.4"            # 主判定未被改写
+
+    # IPS 场景：只有 source_ip（L3），派生出 source_ip 字段，src_ip 归一仍能取到
+    rec2 = {"source_ip": "45.33.20.60"}
+    patrol._derive_ip_layers([rec2])
+    assert rec2["source_ip"] == "45.33.20.60"
+    assert "xff_ip" not in rec2                  # 缺失如实留空
+    assert patrol._first(rec2, patrol.FIELD_ALIASES["ip"]) == "45.33.20.60"
+
+    # XFF 单值 + 短横线占位：占位符不写入
+    rec3 = {"src_ip": "1.1.1.1", "xforwardedfor": "2.2.2.2"}
+    patrol._derive_ip_layers([rec3])
+    assert rec3["xff_ip"] == "2.2.2.2"
+    patrol._derive_ip_layers([{"xff": "-"}])
+    # 空记录不抛异常
+    patrol._derive_ip_layers([{}])
+
+
 def test_waf_spoofed_xff():
     now = utcnow()
     items = [_waf("45.33.20.40", action="permit",

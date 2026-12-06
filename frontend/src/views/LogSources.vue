@@ -498,7 +498,8 @@ const SUGGESTED_BY_SOURCE = {
   ztna: ['username', 'display_name', 'ua_class', 'dst_domain', 'l7_app_request_type'],
 }
 const FIELD_LABELS = {
-  ts: '日志时间', src_ip: '来源IP', action: '动作', severity: '级别', url: '请求路径',
+  ts: '日志时间', src_ip: '来源IP', source_ip: '三层头IP', xff_ip: 'XFF客户端IP',
+  xff_raw: 'XFF原始链', action: '动作', severity: '级别', url: '请求路径',
   status_code: '状态码', ua_raw: 'User-Agent', ua_class: '设备类型', username: '账号',
   display_name: '显示名', l7_app_request_type: '请求类型', dst_domain: '目标域名',
 }
@@ -561,9 +562,10 @@ const suggestedRole = computed(() => ROLE_BY_CODE[drawer.row?.source_code] || ''
 const isAdmin = computed(() => store.role === 'admin')
 const summary = computed(() => data.summary || {})
 const fieldOptions = computed(() => {
-  const set = new Set(['ts', 'ingest_ts', 'src_ip', 'dst_ip', 'username', 'url', 'url_query',
-    'method', 'status_code', 'ua_raw', 'ua_class', 'ua_browser', 'ua_browser_ver', 'ua_os',
-    'app_id', 'gateway_node', 'action', 'severity', 'threat_type', 'rule_id'])
+  const set = new Set(['ts', 'ingest_ts', 'src_ip', 'source_ip', 'xff_ip', 'xff_raw', 'dst_ip',
+    'username', 'url', 'url_query', 'method', 'status_code', 'ua_raw', 'ua_class',
+    'ua_browser', 'ua_browser_ver', 'ua_os', 'app_id', 'gateway_node', 'action', 'severity',
+    'threat_type', 'rule_id'])
   ;(drawer.row?.required_fields || []).forEach((f) => set.add(f))
   return Array.from(set)
 })

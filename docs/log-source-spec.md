@@ -89,7 +89,10 @@ Graylog  ── 接入、解析、归一化、路由、留存      ← 厂商差
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `src_ip` | string | ✅ | 攻击源 IP，**单值、不带掩码、不带端口** |
+| `src_ip` | string | ✅ | **平台主判定 IP**：封禁、跨流关联、去重都用它。单值、不带掩码、不带端口。取值来源见 §3.3.1 |
+| `source_ip` | string | 可选 | 三层头 IP（网络层直连源地址，TCP 包头里的 source address）。不经过代理时与 `src_ip` 相同；经过代理 / CDN / WAF 回源时为**直连的代理地址**，不可由应用层伪造 |
+| `xff_ip` | string | 可选 | 七层 X-Forwarded-For 头解析出的客户端 IP，取代理链的**最后一个**地址。可被客户端伪造，仅用于研判，不作为封禁主键。原始链可留在 `xff_raw` |
+| `xff_raw` | string | 可选 | X-Forwarded-For 原始链（如 `1.2.3.4, 5.6.7.8`），供溯源与伪造检测 |
 | `dst_ip` | string | 建议 | 受害 IP；NAT 后为内网地址时保留原值 |
 | `src_port` | int | 可选 | |
 | `dst_port` | int | 可选 | |
@@ -103,6 +106,29 @@ Graylog  ── 接入、解析、归一化、路由、留存      ← 厂商差
 | `http_method` | string | 可选 | 大写 `GET/POST/...` |
 | `http_status` | int | 可选 | 响应码 |
 | `bytes` | long | 可选 | 请求体大小，用于大包攻击识别 |
+
+### 3.3.1 三层 IP 的语义与判定口径
+
+一条请求经过代理 / CDN / WAF 时，会同时出现三个不同层次的"来源 IP"，它们**不是同一个字段的别名**，各自承载不同语义，允许部分缺失：
+
+| 字段 | 层次 | 取值 | 可伪造性 | 用途 |
+|---|---|---|---|---|
+| `source_ip` | L3 网络层 | TCP 包头源地址；经代理时为直连代理 IP | 不可应用层伪造（要伪造需 IP spoofing，无法完成三次握手） | 判定"直连谁"、溯源代理、识别回源 |
+| `xff_ip` | L7 应用层 | XFF 链**最后一个**地址，通常是原始客户端 | **可伪造**（HTTP 头可随意塞） | 研判真实客户端；与 `source_ip` 不一致时需交叉验证 |
+| `src_ip` | 平台归一 | 按下方优先级从上面两者选一个 | 取决于来源 | **封禁 / 关联 / 去重的主键** |
+
+**`src_ip` 归一优先级（保持现状，本次不改）**：沿用既有 `FIELD_ALIASES["ip"]`，
+按 `src_ip → source_ip → client_ip → …` 顺序取第一个非空值。IPS / 黑名单流通常只有
+`source_ip`，靠第 2 位兜底——这条绝对不能删，删了这两条流会取不到 IP、巡检全废。
+零信任流真机实测 `src_ip` 与 `source_ip` 双份同值，第 1 位即命中。
+
+> ⚠️ **新增字段不参与 `src_ip` 派生**：`source_ip` / `xff_ip` / `xff_raw` 是独立补充字段，
+> 仅用于展示、溯源和研判，**不改变封禁 / 关联 / 去重的主键取值**。这是刻意的隔离——
+> XFF 可伪造，让它进主键会引入误封风险。本次只补字段，不改任何判定口径。
+
+**一致性检测**（`waf_spoofed` 规则，沿用现有口径）：`xff_ip` 与 `source_ip` 都非空且不相等 → 标记"疑似伪造 / 经过代理"。这是**研判信号**，不改变 `src_ip` 的取值，也不自动封禁。
+
+**缺失约定**：三个字段允许部分或全部缺失。只有 `src_ip` 是必填（由上面优先级保证至少能取到一个）；`source_ip` / `xff_ip` / `xff_raw` 缺失时如实记录缺失率，不影响主判定。
 
 ### 3.4 访问字段（`ztna`）
 
@@ -286,8 +312,10 @@ end
 
 | 厂商 / 产品 | 设备原字段 | 标准字段 | 备注 |
 |---|---|---|---|
-| 深信服 AF / IPS | `src` / `sip` | `src_ip` | |
+| 深信服 AF / IPS | `src` / `sip` | `src_ip`（或 `source_ip` 兜底） | L3 直连源，见 §3.3.1 |
 | 深信服 AF | `dst` / `dip` | `dst_ip` | |
+| 通用 WAF | `source_ip` + `xforwardedfor` | `source_ip` + `xff_ip` / `xff_raw` | XFF 取链尾，`src_ip` 取 XFF；两者不等 → 疑似代理/伪造 |
+| 通用 L4 代理 | `source_ip`（L3 头） | `source_ip` | 经代理时为直连代理地址，不可应用层伪造 |
 | 深信服 AF | `attack_name` / `threat_name` | `threat_type`（折算） / `rule_name` | 中文威胁名需映射到词表，映射不到归 `other` |
 | 启明星辰 IPS | `SRC_IP` / `DST_IP` | `src_ip` / `dst_ip` | 大写字段，rename 时 lowercase |
 | 启明星辰 IPS | `SEVERITY`（1–10） | `severity` | 按 1–3 low / 4–6 medium / 7–8 high / 9–10 critical |

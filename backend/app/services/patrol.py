@@ -43,10 +43,17 @@ logger = logging.getLogger("aegis")
 # 三流厂商字段名差异极大，这里按"常见候选名"匹配；命中优先级即列表顺序。
 # 需要适配新设备时只改这里，不动规则逻辑。
 FIELD_ALIASES: dict[str, tuple[str, ...]] = {
+    # 主判定 IP：src_ip 优先，source_ip 兜底（IPS/黑名单流只有 source_ip，删了会取不到 IP）。
+    # 注意这里 source_ip 是"src_ip 的候选名"，与下面独立契约字段 source_ip（L3 三层头）语义不同：
+    # 前者是归一取值顺序，后者是原样保留的网络层地址。两者并存，互不覆盖。
     "ip": (
         "src_ip", "source_ip", "client_ip", "remote_addr", "srcaddr", "attacker_ip",
         "source_address", "sip", "src", "ip",
     ),
+    # L3 三层头 IP（TCP 包头源地址）：独立保留，不参与 src_ip 判定。
+    "ip_l3": ("source_ip", "l3_src_ip", "src_addr", "srcaddr", "sip", "src"),
+    # L7 XFF 客户端 IP：取代理链最后一个；可伪造，仅研判。xff_raw 保留整条链。
+    "xff": ("xforwardedfor", "x_forwarded_for", "xff", "client_ip_forwarded", "x-forwarded-for"),
     "action": (
         "action", "act", "disposition", "action_type", "event_action", "verdict", "result",
         "waf_action", "ips_action", "firewall_action",
@@ -61,7 +68,6 @@ FIELD_ALIASES: dict[str, tuple[str, ...]] = {
     "message_id": ("_id", "message_id", "id", "gl2_message_id", "event_id"),
     "timestamp": ("timestamp", "event_time", "time", "@timestamp", "created_at"),
     "url": ("url", "r_url", "request_uri", "uri", "http_url", "cs_uri_stem"),
-    "xff": ("xforwardedfor", "x_forwarded_for", "xff", "client_ip_forwarded"),
     "request_type": ("l7_app_request_type", "request_type", "access_type", "auth_type"),
     "domain": ("dst_domain", "domain", "hostname", "host"),
 }
@@ -784,10 +790,37 @@ def _apply_field_mapping(records: list[dict[str, Any]],
     return records
 
 
+def _derive_ip_layers(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """派生三层 IP 契约字段，供展示 / 溯源 / 研判；**不改 src_ip 主判定**。
+
+    - ``source_ip``（L3 三层头）：从 ``FIELD_ALIASES['ip_l3']`` 取原样地址。
+      IPS / 黑名单流常只有它，这里独立保留一份，避免被 src_ip 归一吞掉。
+    - ``xff_raw``：XFF 整条链原文（如 ``1.2.3.4, 5.6.7.8``）。
+    - ``xff_ip``：XFF 链**最后一个**地址——真实客户端的常见位置，但可伪造，
+      仅用于 waf_spoofed 一致性检测和详情页展示，不作为封禁主键。
+
+    只在字段缺失时写入（不覆盖设备原生给出的同名契约字段）；三个字段都允许缺失，
+    缺失时如实留空，由各环节的健康度统计呈现，不影响主判定。
+    """
+    for record in records:
+        if not record.get("source_ip"):
+            l3 = _first(record, FIELD_ALIASES["ip_l3"])
+            if l3:
+                record["source_ip"] = l3
+        xff_raw = _first(record, FIELD_ALIASES["xff"])
+        if xff_raw:
+            record.setdefault("xff_raw", xff_raw)
+            last_hop = xff_raw.split(",")[-1].strip()
+            if last_hop:
+                record.setdefault("xff_ip", last_hop)
+    return records
+
+
 # 「试取」默认回看 30 分钟：比巡检窗口宽，用来区分「本轮恰好没消息」与「根本取不到」
 PROBE_WINDOW_MINUTES = 30
-PROBE_SAMPLE_FIELDS = ("timestamp", "ts", "source", "src_ip", "dst_ip", "username",
-                       "action", "severity", "url", "status_code", "stream")
+PROBE_SAMPLE_FIELDS = ("timestamp", "ts", "source", "src_ip", "source_ip", "xff_ip",
+                       "xff_raw", "dst_ip", "username", "action", "severity", "url",
+                       "status_code", "stream")
 
 
 def _raw_preview(payload: Any, limit: int = 1500) -> str:
@@ -868,7 +901,7 @@ def probe_stream(stream: dict[str, Any], *, cfg: PatrolConfig | None = None, db=
                 payload = parse_tool_result(client.call_tool(cfg.tool, args or {}))
             except McpError as retry_exc:
                 return [], "", args or {}, str(retry_exc)[:300]
-        return _apply_field_mapping(extract_records(payload), stream), _raw_preview(payload), args or {}, ""
+        return _derive_ip_layers(_apply_field_mapping(extract_records(payload), stream)), _raw_preview(payload), args or {}, ""
 
     records, raw, args, error = _run(str(stream.get("stream_id") or ""))
     out.update({"fetched": len(records), "raw": raw, "error": error, "arguments": args})
@@ -919,6 +952,7 @@ def _fetch_stream(client: McpHttpClient, stream: dict[str, Any], start: datetime
             return [], status
     records = extract_records(parse_tool_result(result))
     _apply_field_mapping(records, stream)
+    _derive_ip_layers(records)
     for record in records:
         record.setdefault("_stream", stream["name"])
     status["fetched"] = len(records)
