@@ -27,7 +27,9 @@
         </el-table-column>
         <el-table-column prop="retry_count" :label="t('tasks.col.retry')" width="70" />
         <el-table-column prop="result_msg" :label="t('tasks.col.result')" min-width="180" show-overflow-tooltip />
-        <el-table-column prop="created_at" :label="t('tasks.col.createdAt')" width="170" />
+        <el-table-column prop="created_at" :label="t('tasks.col.createdAt')" width="170">
+          <template #default="{ row }">{{ fmt(row.created_at) }}</template>
+        </el-table-column>
         <el-table-column :label="t('tasks.col.actions')" width="240" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="detail(row)">{{ t('tasks.act.detail') }}</el-button>
@@ -68,6 +70,7 @@
 
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
+import { fmtDateTime as fmt } from '../utils/time'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'

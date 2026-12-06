@@ -95,6 +95,7 @@
 
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
+import { fmtDateTime, todayLocal } from '../utils/time'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { Download, Plus, Upload } from '@element-plus/icons-vue'
@@ -123,7 +124,7 @@ const riskLabel = (v) => pick('enums.risk', v)
 
 function fmt(value) {
   if (!value) return ''
-  return String(value).replace('T', ' ').slice(0, 19)
+  return fmtDateTime(value)
 }
 function sourceTooltip(row) {
   const parts = [sourceLabel(row.source_type)]
@@ -197,7 +198,7 @@ async function doExport() {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `blacklist-domain-${new Date().toISOString().slice(0, 10)}.csv`
+    a.download = `blacklist-domain-${todayLocal()}.csv`
     a.click()
     URL.revokeObjectURL(url)
   } catch (e) { ElMessage.error(t('blacklist.common.exportFailed')) }

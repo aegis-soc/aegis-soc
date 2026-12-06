@@ -11,7 +11,9 @@
     </div>
     <div class="table-card">
       <el-table :data="rows" size="small" stripe>
-        <el-table-column prop="created_at" :label="t('audit.col.time')" width="170" />
+        <el-table-column prop="created_at" :label="t('audit.col.time')" width="170">
+          <template #default="{ row }">{{ fmt(row.created_at) }}</template>
+        </el-table-column>
         <el-table-column prop="operator" :label="t('audit.col.operator')" width="110" />
         <el-table-column prop="role_code" :label="t('audit.col.role')" width="120">
           <template #default="{ row }">{{ roleLabel(row.role_code) }}</template>
@@ -29,6 +31,7 @@
 
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
+import { fmtDateTime as fmt } from '../utils/time'
 import { useI18n } from 'vue-i18n'
 import { Refresh } from '@element-plus/icons-vue'
 import { api } from '../api'

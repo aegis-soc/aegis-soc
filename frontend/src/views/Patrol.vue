@@ -449,6 +449,7 @@ import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { Connection, InfoFilled, Setting, VideoPlay, Warning } from '@element-plus/icons-vue'
 import { api } from '../api'
+import { fmtDateTime as fmtTime, fmtShort } from '../utils/time'
 
 const { t, te } = useI18n()
 const run = ref(null)
@@ -521,19 +522,7 @@ function ruleType(key) { return RULE_TYPE[key] || 'info' }
 function decisionText(key) { return pick('patrol.decision', key) }
 function decisionType(key) { return DECISION_TYPE[key] || 'info' }
 function statusText(status) { return pick('patrol.status', status) }
-function pad(n) { return String(n).padStart(2, '0') }
-function fmtTime(value) {
-  if (!value) return '—'
-  const d = new Date(value)
-  if (Number.isNaN(d.getTime())) return String(value)
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-}
-function fmtShort(value) {
-  if (!value) return '—'
-  const d = new Date(value)
-  if (Number.isNaN(d.getTime())) return String(value)
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
+// 时间显示统一走 utils/time：后端给的是不带时区标记的 UTC，必须补 Z 再转本地
 
 async function loadLatest() {
   loading.value = true

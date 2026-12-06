@@ -111,7 +111,9 @@
     <div class="table-card">
       <h3 style="margin: 0 0 12px; font-size: 14px">{{ t('dashboard.recent.title') }}</h3>
       <el-table :data="data.recent_alerts || []" size="small" stripe>
-        <el-table-column prop="received_at" :label="t('dashboard.recent.time')" width="170" />
+        <el-table-column prop="received_at" :label="t('dashboard.recent.time')" width="170">
+          <template #default="{ row }">{{ fmt(row.received_at) }}</template>
+        </el-table-column>
         <el-table-column prop="title" :label="t('dashboard.recent.alertTitle')" min-width="180" show-overflow-tooltip />
         <el-table-column prop="source_system" :label="t('dashboard.recent.source')" width="100" />
         <el-table-column prop="risk_level" :label="t('dashboard.recent.risk')" width="90">
@@ -125,6 +127,7 @@
 
 <script setup>
 import { computed, onMounted, reactive } from 'vue'
+import { fmtDateTime as fmt } from '../utils/time'
 import { useI18n } from 'vue-i18n'
 import { Refresh } from '@element-plus/icons-vue'
 import { api } from '../api'

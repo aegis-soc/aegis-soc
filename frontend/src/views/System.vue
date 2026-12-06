@@ -179,7 +179,9 @@
         <el-table-column prop="status" :label="t('system.users.status')" width="100">
           <template #default="{ row }">{{ row.status ? t('system.users.enabled') : t('system.users.disabled') }}</template>
         </el-table-column>
-        <el-table-column prop="last_login_at" :label="t('system.users.lastLogin')" min-width="170" />
+        <el-table-column prop="last_login_at" :label="t('system.users.lastLogin')" min-width="170">
+          <template #default="{ row }">{{ fmt(row.last_login_at) }}</template>
+        </el-table-column>
       </el-table>
     </div>
   </div>
@@ -187,6 +189,7 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
+import { fmtDateTime as fmt } from '../utils/time'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'

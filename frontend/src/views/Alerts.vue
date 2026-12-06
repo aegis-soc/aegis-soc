@@ -13,7 +13,9 @@
     </div>
     <div class="table-card">
       <el-table :data="rows" size="small" stripe v-loading="loading">
-        <el-table-column prop="received_at" :label="t('alerts.col.receivedAt')" width="170" />
+        <el-table-column prop="received_at" :label="t('alerts.col.receivedAt')" width="170">
+          <template #default="{ row }">{{ fmt(row.received_at) }}</template>
+        </el-table-column>
         <el-table-column prop="alert_id" :label="t('alerts.col.alertId')" width="180" show-overflow-tooltip />
         <el-table-column prop="title" :label="t('alerts.col.title')" min-width="180" show-overflow-tooltip />
         <el-table-column prop="source_system" :label="t('alerts.col.source')" width="100" />
@@ -67,6 +69,7 @@
 
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
+import { fmtDateTime as fmt } from '../utils/time'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'

@@ -469,6 +469,7 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
+import { fmtDateTime as fmtTime } from '../utils/time'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { Refresh, List, Connection } from '@element-plus/icons-vue'
@@ -581,12 +582,7 @@ function pct(value) {
   return `${((value || 0) * 100).toFixed(2)}%`
 }
 
-function fmtTime(value) {
-  if (!value) return '-'
-  const d = new Date(value)
-  if (Number.isNaN(d.getTime())) return value
-  return d.toLocaleString(store.locale === 'en-US' ? 'en-US' : 'zh-CN', { hour12: false })
-}
+// 时间显示统一走 utils/time：后端给的是不带时区标记的 UTC，必须补 Z 再转本地
 
 async function load() {
   loading.value = true

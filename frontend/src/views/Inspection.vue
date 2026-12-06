@@ -208,6 +208,7 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
+import { fmtDateTime } from '../utils/time'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { api } from '../api'
@@ -279,7 +280,7 @@ function signed(value) {
 
 function fmt(value) {
   if (!value) return ''
-  return String(value).replace('T', ' ').slice(0, 19)
+  return fmtDateTime(value)
 }
 
 async function loadLatest() {
