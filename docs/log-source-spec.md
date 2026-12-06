@@ -89,10 +89,14 @@ Graylog  ── 接入、解析、归一化、路由、留存      ← 厂商差
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `src_ip` | string | ✅ | **平台主判定 IP**：封禁、跨流关联、去重都用它。单值、不带掩码、不带端口。取值来源见 §3.3.1 |
-| `source_ip` | string | 可选 | 三层头 IP（网络层直连源地址，TCP 包头里的 source address）。不经过代理时与 `src_ip` 相同；经过代理 / CDN / WAF 回源时为**直连的代理地址**，不可由应用层伪造 |
-| `xff_ip` | string | 可选 | 七层 X-Forwarded-For 头解析出的客户端 IP，取代理链的**最后一个**地址。可被客户端伪造，仅用于研判，不作为封禁主键。原始链可留在 `xff_raw` |
-| `xff_raw` | string | 可选 | X-Forwarded-For 原始链（如 `1.2.3.4, 5.6.7.8`），供溯源与伪造检测 |
+| `src_ip` | string | ✅ | **平台主判定 IP（封禁主键）**：封禁、跨流关联、去重都用它。单值、不带掩码、不带端口。取值来源见 §3.3.1。真伪研判**不改**此字段 |
+| `source_ip` | string | 可选 | 三层头 IP（TCP 包头 source address）= **直连本设备的上一跳**。IP 层不可应用层伪造，但这只保证"直连谁"：对边界设备是真实客户端，对 WAF/态感等代理后的设备则是**自家代理 IP**，不是攻击者。见 §3.3.1 |
+| `xff_ip` | string | 可选 | 七层 X-Forwarded-For 解析出的客户端候选，历史口径取链**尾**。XFF 是 HTTP 头、**可伪造**，仅作研判，永不作封禁主键。真实客户端按可信代理链另行推导，见 §3.3.2 |
+| `xff_raw` | string | 可选 | X-Forwarded-For 原始链（如 `1.2.3.4, 5.6.7.8`），链首=原始客户端、链尾=最近代理，供溯源与伪造检测 |
+| `ip_verdict` | string | 派生 | IP 真伪结论：`real_client` / `spoofed_candidate` / `unresolved`。平台自动派生，见 §3.3.2 |
+| `src_ip_confidence` | string | 派生 | 真实源可信度：`high`（L3 直连公网）/ `medium`（可信代理+XFF 公网）/ `low`（XFF 冲突）/ `none`。封禁分流依据 |
+| `src_ip_source` | string | 派生 | 真实客户端取自哪层：`l3` / `xff` / `none` |
+| `spoof_reason` | string | 派生 | 伪造/异常标记，逗号分隔：`xff_private` / `xff_conflict` / `l3_untrusted` / `no_xff` 等 |
 | `dst_ip` | string | 建议 | 受害 IP；NAT 后为内网地址时保留原值 |
 | `src_port` | int | 可选 | |
 | `dst_port` | int | 可选 | |
@@ -113,22 +117,68 @@ Graylog  ── 接入、解析、归一化、路由、留存      ← 厂商差
 
 | 字段 | 层次 | 取值 | 可伪造性 | 用途 |
 |---|---|---|---|---|
-| `source_ip` | L3 网络层 | TCP 包头源地址；经代理时为直连代理 IP | 不可应用层伪造（要伪造需 IP spoofing，无法完成三次握手） | 判定"直连谁"、溯源代理、识别回源 |
-| `xff_ip` | L7 应用层 | XFF 链**最后一个**地址，通常是原始客户端 | **可伪造**（HTTP 头可随意塞） | 研判真实客户端；与 `source_ip` 不一致时需交叉验证 |
-| `src_ip` | 平台归一 | 按下方优先级从上面两者选一个 | 取决于来源 | **封禁 / 关联 / 去重的主键** |
+| `source_ip` | L3 网络层 | TCP 包头源地址 = **直连本设备的上一跳** | 应用层不可伪造；但它未必是真实客户端 | 判定"直连谁"、溯源代理、识别回源 |
+| `xff_ip` | L7 应用层 | XFF 链候选，历史口径取链**尾** | **可伪造**（HTTP 头可随意塞） | 研判真实客户端；与 `source_ip` 不一致时需交叉验证 |
+| `src_ip` | 平台归一 | 按下方优先级取第一个非空值 | 取决于来源 | **封禁 / 关联 / 去重的主键** |
+
+> 🔑 **关键纠正（不可伪造的边界）**：L3 `source_ip` 不可被应用层伪造，这一点**仅对最外层、直连客户端的边界设备**才等于"真实客户端 IP"。对 WAF / 态感（NTA）等部署在代理 / 负载均衡之后的设备，它们 L3 看见的源地址是**上一层设备的 IP（自家 LB/WAF）**，不是攻击者；这些设备只能靠 XFF 识别真实客户端，而 **XFF 可伪造**。因此"source_ip 不可伪造"绝不能等同于"source_ip 就是攻击源"——这正是需要 §3.3.2 可信代理链判定的原因。
 
 **`src_ip` 归一优先级（保持现状，本次不改）**：沿用既有 `FIELD_ALIASES["ip"]`，
 按 `src_ip → source_ip → client_ip → …` 顺序取第一个非空值。IPS / 黑名单流通常只有
 `source_ip`，靠第 2 位兜底——这条绝对不能删，删了这两条流会取不到 IP、巡检全废。
 零信任流真机实测 `src_ip` 与 `source_ip` 双份同值，第 1 位即命中。
 
-> ⚠️ **新增字段不参与 `src_ip` 派生**：`source_ip` / `xff_ip` / `xff_raw` 是独立补充字段，
-> 仅用于展示、溯源和研判，**不改变封禁 / 关联 / 去重的主键取值**。这是刻意的隔离——
-> XFF 可伪造，让它进主键会引入误封风险。本次只补字段，不改任何判定口径。
+> ⚠️ **研判字段不参与 `src_ip` 派生**：`source_ip` / `xff_ip` / `xff_raw` 及派生出的
+> `ip_verdict` 等字段，仅用于展示、溯源和研判，**绝不改变封禁 / 关联 / 去重的主键取值**。
+> XFF 可伪造，让它进主键会引入误封风险；这是刻意隔离。
 
 **一致性检测**（`waf_spoofed` 规则，沿用现有口径）：`xff_ip` 与 `source_ip` 都非空且不相等 → 标记"疑似伪造 / 经过代理"。这是**研判信号**，不改变 `src_ip` 的取值，也不自动封禁。
 
 **缺失约定**：三个字段允许部分或全部缺失。只有 `src_ip` 是必填（由上面优先级保证至少能取到一个）；`source_ip` / `xff_ip` / `xff_raw` 缺失时如实记录缺失率，不影响主判定。
+
+### 3.3.2 通用 IP 真伪判定（可配置）
+
+三流日志里"哪个 IP 才是真实攻击源"取决于设备在网络里的位置，无法用一条硬编码规则覆盖所有公司。平台把这些字段做成**判定与拓扑解耦**的策略模块（`backend/app/services/ip_verdict.py`）：每家公司只填自己的可信代理网段，其余用 RFC 标准段 + 统一决策树判定。
+
+**三层职责**（互不覆盖）：
+
+1. **事实层**：`source_ip` 恒等于 L3 直连源，**永不写入 XFF 值**；`xff_raw` / `xff_ip` 如实保留代理链。
+2. **取信层**：XFF 只在"直连源命中可信代理白名单"时采信。默认取链策略 `skip_trusted` = 从链尾往左跳过可信代理与私网段，取第一个公网 IP；另有 `rightmost`（兼容历史口径）、`leftmost`。直连源不在白名单时忽略 XFF。
+3. **封禁层**：`src_ip` 保持归一现状；本模块只产出 `ip_verdict` / `src_ip_confidence` / `src_ip_source` / `spoof_reason` 供研判与封禁分流，默认 `observe_only` 不改封禁行为。
+
+**决策树**：
+
+```
+L3 直连源（source_ip）
+├─ 公网 IP ────────────────→ real_client / high（不可伪造，直接用 L3）
+│                             若此时 XFF 又声明另一公网 IP → spoofed_candidate / xff_conflict
+├─ 命中可信代理白名单 ──────→ 按取链策略从 XFF 推导客户端
+│                             ├─ 得到公网 IP → real_client / medium（source=xff）
+│                             └─ 无公网 IP   → unresolved / no_public_xff
+└─ 私网且非白名单 / 缺失 ───→ unresolved / l3_untrusted（不还原、不封禁）
+```
+
+**伪造 / 异常标记**（写入 `spoof_reason`，只进研判不封禁）：
+
+| 标记 | 含义 |
+|---|---|
+| `xff_private` | XFF 链中出现私网 / 回环 / CGNAT / 保留地址（RFC 段，见下） |
+| `xff_conflict` | L3 已是公网客户端，XFF 却声明另一个公网 IP → 疑似头注入 |
+| `l3_untrusted` | L3 是私网且不在白名单 → 无法还原真实客户端 |
+| `no_xff` / `no_public_xff` | 命中代理但 XFF 缺失 / 无可用公网地址 |
+| `no_l3` | 直连源缺失 |
+
+**配置项**（环境变量，见 `app.config.Settings`）：
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `IP_VERDICT_ENABLED` | `true` | 总开关 |
+| `IP_VERDICT_TRUSTED_PROXIES` | `[]` | JSON 数组 CIDR，**每家公司填自己的** LB/WAF/前置地址，如 `["10.32.252.0/24"]` |
+| `IP_VERDICT_SPOOFED_RANGES` | 内置 RFC 段 | JSON 数组 CIDR，留空用默认值（RFC 1918/1122/6598/3927/6890/2544 + 组播/保留 + IPv6 ULA/回环/link-local），一般不用改 |
+| `IP_VERDICT_XFF_CHAIN_POLICY` | `skip_trusted` | `skip_trusted` / `rightmost` / `leftmost` |
+| `IP_VERDICT_ON_UNRESOLVED` | `observe_only` | 不可判定时的处置倾向（研判层标注，不改封禁主键） |
+
+**Graylog pipeline 侧**：规则只做"派生字段 + 伪造标记"，不要覆盖 `source_ip` / `src_ip` 这类事实字段。典型两条：可信 LB 回源时用其 XFF 头派生 `xff_client_ip` 并标 `xff_suspicious`；XFF 落在私网段时标伪造。真正的真伪判定与封禁分流由本模块统一负责，避免多条规则顺序执行互相覆盖同一字段。
 
 ### 3.4 访问字段（`ztna`）
 
@@ -314,8 +364,8 @@ end
 |---|---|---|---|
 | 深信服 AF / IPS | `src` / `sip` | `src_ip`（或 `source_ip` 兜底） | L3 直连源，见 §3.3.1 |
 | 深信服 AF | `dst` / `dip` | `dst_ip` | |
-| 通用 WAF | `source_ip` + `xforwardedfor` | `source_ip` + `xff_ip` / `xff_raw` | XFF 取链尾，`src_ip` 取 XFF；两者不等 → 疑似代理/伪造 |
-| 通用 L4 代理 | `source_ip`（L3 头） | `source_ip` | 经代理时为直连代理地址，不可应用层伪造 |
+| 通用 WAF | `source_ip` + `xforwardedfor` | `source_ip` + `xff_ip` / `xff_raw` | 事实字段各存各的；`src_ip` **不取 XFF**。真伪按 §3.3.2 可信代理链判定，两者不等 → 研判信号 |
+| 通用 L4 代理 | `source_ip`（L3 头） | `source_ip` | 经代理时为直连代理地址，不可应用层伪造；该地址是上一跳、未必是客户端，见 §3.3.1 |
 | 深信服 AF | `attack_name` / `threat_name` | `threat_type`（折算） / `rule_name` | 中文威胁名需映射到词表，映射不到归 `other` |
 | 启明星辰 IPS | `SRC_IP` / `DST_IP` | `src_ip` / `dst_ip` | 大写字段，rename 时 lowercase |
 | 启明星辰 IPS | `SEVERITY`（1–10） | `severity` | 按 1–3 low / 4–6 medium / 7–8 high / 9–10 critical |

@@ -55,3 +55,6 @@ Thumbs.db
 # ---------- 原始参考材料（不入库） ----------
 _doc_extract.txt
 *.docx
+
+# 本机 WorkBuddy 会话数据（不入库）
+.workbuddy/

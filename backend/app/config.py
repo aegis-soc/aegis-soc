@@ -89,6 +89,12 @@ class Settings:
     patrol_max_records: int
     patrol_mcp_timeout: float
     patrol_repeat_hours: int          # 同一 IP 在该时间窗内重复命中标记为 repeat
+    # IP 真伪研判（通用可配置）：只填可信代理网段，其余用 RFC 标准段 + 统一算法
+    ip_verdict_enabled: bool
+    ip_verdict_trusted_proxies: str   # JSON 数组 CIDR，如 ["10.32.252.0/24"]
+    ip_verdict_spoofed_ranges: str    # JSON 数组 CIDR，留空用内置 RFC 标准段
+    ip_verdict_xff_chain_policy: str  # skip_trusted / rightmost / leftmost
+    ip_verdict_on_unresolved: str     # observe_only / mark_suspicious
     # 版本与更新检查（只读：只查有没有新版，绝不下载或升级）
     update_check_enabled: bool
     github_repo: str
@@ -145,6 +151,11 @@ class Settings:
             patrol_max_records=_int("PATROL_MAX_RECORDS", 2000),
             patrol_mcp_timeout=float(_get("PATROL_MCP_TIMEOUT", "30")),
             patrol_repeat_hours=_int("PATROL_REPEAT_HOURS", 24),
+            ip_verdict_enabled=_bool("IP_VERDICT_ENABLED", True),
+            ip_verdict_trusted_proxies=_get("IP_VERDICT_TRUSTED_PROXIES", "[]"),
+            ip_verdict_spoofed_ranges=_get("IP_VERDICT_SPOOFED_RANGES", ""),
+            ip_verdict_xff_chain_policy=_get("IP_VERDICT_XFF_CHAIN_POLICY", "skip_trusted"),
+            ip_verdict_on_unresolved=_get("IP_VERDICT_ON_UNRESOLVED", "observe_only"),
             update_check_enabled=_bool("AEGIS_UPDATE_CHECK", True),
             github_repo=_get("AEGIS_GITHUB_REPO", "aegis-soc/aegis-soc"),
             # 国内网络可用镜像前缀覆盖，例如 https://ghfast.top/https://api.github.com

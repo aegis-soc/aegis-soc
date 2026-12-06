@@ -33,7 +33,7 @@ from app.config import settings
 from app.database import utcnow
 from app.engines.validation import check_whitelist, validate_ioc
 from app.models import IocIndicator, PatrolCandidate, PatrolRun
-from app.services import patrol_settings
+from app.services import ip_verdict, patrol_settings
 from app.services.mcp_client import McpError, McpHttpClient, mask_url, parse_tool_result
 from app.services.patrol_settings import PatrolConfig
 
@@ -790,7 +790,7 @@ def _apply_field_mapping(records: list[dict[str, Any]],
     return records
 
 
-def _derive_ip_layers(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _derive_ip_layers(records: list[dict[str, Any]], verdict_cfg=None) -> list[dict[str, Any]]:
     """派生三层 IP 契约字段，供展示 / 溯源 / 研判；**不改 src_ip 主判定**。
 
     - ``source_ip``（L3 三层头）：从 ``FIELD_ALIASES['ip_l3']`` 取原样地址。
@@ -813,6 +813,9 @@ def _derive_ip_layers(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             last_hop = xff_raw.split(",")[-1].strip()
             if last_hop:
                 record.setdefault("xff_ip", last_hop)
+    # IP 真伪研判：只写研判字段，不改上面四个事实/契约字段，也不动 src_ip。
+    # 判定永不抛异常，失败只在 record 上标 judge_error。
+    ip_verdict.apply(records, verdict_cfg)
     return records
 
 
@@ -820,7 +823,8 @@ def _derive_ip_layers(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
 PROBE_WINDOW_MINUTES = 30
 PROBE_SAMPLE_FIELDS = ("timestamp", "ts", "source", "src_ip", "source_ip", "xff_ip",
                        "xff_raw", "dst_ip", "username", "action", "severity", "url",
-                       "status_code", "stream")
+                       "status_code", "stream", "ip_verdict", "src_ip_source",
+                       "src_ip_confidence", "spoof_reason")
 
 
 def _raw_preview(payload: Any, limit: int = 1500) -> str:

@@ -1,0 +1,274 @@
+"""通用、可配置的 IP 真伪判定（研判层，不改 ``src_ip`` 主判定）。
+
+设计目标：
+- 与具体网络解耦：每个公司只需填自己的可信代理网段，其余用 RFC 标准段 +
+  统一算法判定，不把任何厂商 IP 硬编码进逻辑。
+- 只产出研判字段（``ip_verdict`` / ``src_ip_source`` / ``src_ip_confidence`` /
+  ``spoof_reason``），**绝不改** ``src_ip`` / ``source_ip`` / ``xff_ip`` /
+  ``xff_raw`` 四个事实/契约字段——封禁主键保持稳定，XFF 伪造只进研判。
+- 允许缺失：任一输入缺失时给出 ``unresolved``，不抛异常。
+
+判定口径见 ``docs/log-source-spec.md`` §3.3.2。配置来源：环境变量
+``IP_VERDICT_*``（见 ``app.config.Settings``），经 :func:`load_config` 归一。
+
+三层含义（与字段契约一一对应）：
+- 事实层 ``source_ip``：L3 直连源，IP 层不可伪造；它只说明"直连谁"。
+- 取信层 ``xff_ip``/``xff_raw``：L7 XFF，可伪造；只在直连源命中可信代理
+  白名单时采信，取链策略按配置从"跳过可信代理"或"链尾"推导客户端。
+- 封禁层 ``src_ip``：平台主判定，保持现状；本模块只给建议与依据。
+"""
+from __future__ import annotations
+
+import ipaddress
+from dataclasses import dataclass, field
+from typing import Any
+
+from app.config import settings as default_settings
+
+# ---------------------------------------------------------------- RFC 标准段
+# 这些网段不可能作为"公网客户端"出现在 XFF 里；出现即视为伪造/无效。
+# 均为 RFC 标准，与任何公司拓扑无关，故作为默认值；公司可用环境变量整段覆盖，
+# 但通常不需要改——要改的是下面的「可信代理白名单」。
+DEFAULT_SPOOFED_RANGES: tuple[str, ...] = (
+    "0.0.0.0/8",           # RFC 1122 "this network"
+    "10.0.0.0/8",          # RFC 1918 A 类私网
+    "100.64.0.0/10",       # RFC 6598 CGNAT
+    "127.0.0.0/8",         # RFC 1122 回环
+    "169.254.0.0/16",      # RFC 3927 link-local
+    "172.16.0.0/12",       # RFC 1918 B 类私网
+    "192.0.0.0/24",        # RFC 6890 IETF 协议分配
+    "192.168.0.0/16",      # RFC 1918 C 类私网
+    "198.18.0.0/15",       # RFC 2544 基准测试
+    "224.0.0.0/4",         # 组播
+    "240.0.0.0/4",         # 保留
+    "::1/128",             # IPv6 回环
+    "fc00::/7",            # IPv6 唯一本地
+    "fe80::/10",           # IPv6 link-local
+)
+
+# 取链策略：从哪一端取"真实客户端"。
+# skip_trusted = 从右往左跳过可信代理，取第一个公网 IP（默认，最稳）；
+# rightmost    = 取链尾（兼容历史 xff_ip 口径）；
+# leftmost     = 取链首（原始客户端声明，最易被伪造，仅特殊拓扑用）。
+CHAIN_POLICIES = {"skip_trusted", "rightmost", "leftmost"}
+ON_UNRESOLVED = {"observe_only", "mark_suspicious"}
+
+
+@dataclass(frozen=True)
+class IpVerdictConfig:
+    """一次判定的有效配置。不可变，便于缓存与并发复用。"""
+
+    enabled: bool = True
+    trusted_proxy_cidrs: tuple[str, ...] = ()
+    spoofed_ranges: tuple[str, ...] = DEFAULT_SPOOFED_RANGES
+    xff_chain_policy: str = "skip_trusted"
+    on_unresolved: str = "observe_only"
+
+
+def _cidrs(raw: Any, default: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """把 JSON 数组 / 逗号串归一成 CIDR 元组；坏值丢弃，不抛异常。"""
+    import json
+
+    if raw in (None, ""):
+        return default
+    if isinstance(raw, (list, tuple)):
+        items = [str(x).strip() for x in raw]
+    else:
+        text = str(raw).strip()
+        if text.startswith("["):
+            try:
+                items = [str(x).strip() for x in json.loads(text)]
+            except (ValueError, TypeError):
+                items = []
+        else:
+            items = [x.strip() for x in text.split(",")]
+    # 归一 + 丢弃坏值：带主机位的网段（10.32.252.5/24）规范成 10.32.252.0/24
+    out: list[str] = []
+    for x in items:
+        if not x:
+            continue
+        try:
+            out.append(str(ipaddress.ip_network(x, strict=False)))
+        except (ValueError, TypeError):
+            continue
+    return tuple(out)
+
+
+def load_config(base: Any = None) -> IpVerdictConfig:
+    """从 Settings 读配置；每家公司在自己的 .env 里填可信代理网段即可。"""
+    base = base or default_settings
+    policy = str(getattr(base, "ip_verdict_xff_chain_policy", "skip_trusted") or "skip_trusted").strip().lower()
+    unresolved = str(getattr(base, "ip_verdict_on_unresolved", "observe_only") or "observe_only").strip().lower()
+    return IpVerdictConfig(
+        enabled=bool(getattr(base, "ip_verdict_enabled", True)),
+        trusted_proxy_cidrs=_cidrs(getattr(base, "ip_verdict_trusted_proxies", "[]")),
+        spoofed_ranges=_cidrs(getattr(base, "ip_verdict_spoofed_ranges", ""), DEFAULT_SPOOFED_RANGES),
+        xff_chain_policy=policy if policy in CHAIN_POLICIES else "skip_trusted",
+        on_unresolved=unresolved if unresolved in ON_UNRESOLVED else "observe_only",
+    )
+
+
+def _networks(cidrs: tuple[str, ...]) -> tuple[ipaddress._BaseNetwork, ...]:
+    out: list[ipaddress._BaseNetwork] = []
+    for cidr in cidrs:
+        try:
+            # strict=False：用户写 10.0.0.5/24 这类带主机位的网段也能归一
+            out.append(ipaddress.ip_network(cidr, strict=False))
+        except (ValueError, TypeError):
+            continue
+    return tuple(out)
+
+
+def parse_ip(value: Any) -> ipaddress._BaseAddress | None:
+    """解析单值 IP；XFF 链里带端口、带引号、占位符都在这里挡掉。"""
+    text = str(value or "").strip().strip('"\'')
+    if not text or text in {"-", "unknown", "null", "None"}:
+        return None
+    # 去掉 IPv4:port / [IPv6]:port
+    if text.startswith("[") and "]" in text:
+        text = text[1:text.index("]")]
+    elif text.count(":") == 1 and "." in text:
+        text = text.split(":", 1)[0]
+    try:
+        return ipaddress.ip_address(text)
+    except ValueError:
+        return None
+
+
+def _in_ranges(ip: ipaddress._BaseAddress, ranges: tuple[ipaddress._BaseNetwork, ...]) -> bool:
+    return any(ip in net for net in ranges)
+
+
+def is_public_ip(value: Any, cfg: IpVerdictConfig) -> bool:
+    """是否为可判定的公网客户端 IP：合法、且不在伪造/保留段内。"""
+    ip = parse_ip(value)
+    if ip is None:
+        return False
+    return not _in_ranges(ip, _networks(cfg.spoofed_ranges))
+
+
+# XFF 别名在此复述一份（与 patrol.FIELD_ALIASES["xff"] 同步），
+# 避免反向 import patrol 造成模块循环；新增设备头名时两处一起加。
+_XFF_ALIASES = ("xff_raw", "xforwardedfor", "x_forwarded_for", "xff",
+                "client_ip_forwarded", "x-forwarded-for", "XForwardedFor2", "src_ip_xff")
+
+
+def _xff_chain(record: dict[str, Any]) -> tuple[str, ...]:
+    """取 XFF 链，按"链首=原始客户端、链尾=最近代理"的标准顺序返回。"""
+    raw = str(record.get("xff_raw") or "")
+    if not raw:
+        for name in _XFF_ALIASES:
+            if record.get(name):
+                raw = str(record[name])
+                break
+    hops = tuple(h.strip() for h in raw.split(",") if h.strip() and h.strip() != "-")
+    return hops
+
+
+def client_from_xff(chain: tuple[str, ...], cfg: IpVerdictConfig) -> str:
+    """按取链策略从 XFF 推导"真实客户端"。
+
+    - skip_trusted：从右往左跳过可信代理与伪造段，取第一个公网 IP（默认）；
+    - rightmost：取链尾（历史口径）；
+    - leftmost：取链首。
+    """
+    if not chain:
+        return ""
+    trusted = _networks(cfg.trusted_proxy_cidrs)
+    spoofed = _networks(cfg.spoofed_ranges)
+    if cfg.xff_chain_policy == "leftmost":
+        ordered = chain
+    elif cfg.xff_chain_policy == "rightmost":
+        ordered = tuple(reversed(chain))
+    else:  # skip_trusted
+        # 从右往左：可信代理 / 伪网段跳过，遇到第一个公网 IP 即为客户端
+        ordered = tuple(reversed(chain))
+    for hop in ordered:
+        ip = parse_ip(hop)
+        if ip is None:
+            continue
+        if cfg.xff_chain_policy == "skip_trusted":
+            if _in_ranges(ip, trusted) or _in_ranges(ip, spoofed):
+                continue
+        return str(ip)
+    return ""
+
+
+def judge_ip(record: dict[str, Any], cfg: IpVerdictConfig) -> dict[str, Any]:
+    """判定单条记录的 IP 真伪，**只写研判字段，不改事实/契约字段**。
+
+    写入字段：
+    - ``ip_verdict``: real_client / spoofed_candidate / unresolved
+    - ``src_ip_source``: l3 / xff / none
+    - ``src_ip_confidence``: high / medium / low / none
+    - ``spoof_reason``: 逗号分隔的标记，如 xff_private,l3_untrusted,no_xff
+    """
+    if not cfg.enabled:
+        return record
+
+    l3_raw = str(record.get("source_ip") or "")
+    chain = _xff_chain(record)
+    reasons: list[str] = []
+    l3_ip = parse_ip(l3_raw)
+    l3_public = is_public_ip(l3_raw, cfg)
+    trusted = _networks(cfg.trusted_proxy_cidrs)
+    l3_trusted = bool(l3_ip and _in_ranges(l3_ip, trusted))
+
+    # XFF 里出现私网/保留地址 = 伪造迹象；但落在「可信代理白名单」内的跳是
+    # 代理转发时追加自己的正常行为，不算伪造。
+    if any(
+        (not is_public_ip(h, cfg))
+        and not (parse_ip(h) and _in_ranges(parse_ip(h), trusted))
+        for h in chain
+    ):
+        reasons.append("xff_private")
+
+    verdict = "unresolved"
+    source = "none"
+    confidence = "none"
+
+    if l3_public:
+        # 决策树①：L3 直连公网 → 真实客户端，不可伪造
+        verdict, source, confidence = "real_client", "l3", "high"
+        # XFF 与 L3 冲突：L3 已是公网客户端（前面没有代理），XFF 链中却出现
+        # 任何与之不同的公网 IP（常见于链首伪造）→ 头注入。逐跳检查全部公网值。
+        l3_str = str(l3_ip)
+        if any(is_public_ip(h, cfg) and str(parse_ip(h)) != l3_str for h in chain):
+            reasons.append("xff_conflict")
+    elif l3_trusted:
+        # 决策树②：L3 命中可信代理白名单 → 采信 XFF
+        xff_client = client_from_xff(chain, cfg)
+        if xff_client:
+            # 决策树③：XFF 跳过可信代理后有公网 → 判为客户端
+            verdict, source, confidence = "real_client", "xff", "medium"
+        else:
+            reasons.append("no_public_xff" if chain else "no_xff")
+    else:
+        # L3 私网/回环且不在白名单，或缺失 → 无法还原真实客户端
+        reasons.append("l3_untrusted" if l3_ip else "no_l3")
+
+    # 伪造迹象只降级置信度，不改 src_ip；到 low 以下仍标 unresolved 供研判分流
+    if reasons and verdict == "real_client":
+        confidence = "low" if "xff_conflict" in reasons else "medium"
+        if "xff_conflict" in reasons:
+            verdict = "spoofed_candidate"
+
+    record["ip_verdict"] = verdict
+    record["src_ip_source"] = source
+    record["src_ip_confidence"] = confidence
+    record["spoof_reason"] = ",".join(reasons)
+    return record
+
+
+def apply(records: list[dict[str, Any]], cfg: IpVerdictConfig | None = None) -> list[dict[str, Any]]:
+    """批量判定；供巡检与试取共用。判定失败不影响主链路。"""
+    cfg = cfg or load_config()
+    for record in records:
+        try:
+            judge_ip(record, cfg)
+        except Exception:  # 研判层永不拖垮采集
+            record.setdefault("ip_verdict", "unresolved")
+            record.setdefault("src_ip_source", "none")
+            record.setdefault("src_ip_confidence", "none")
+            record.setdefault("spoof_reason", "judge_error")
+    return records
