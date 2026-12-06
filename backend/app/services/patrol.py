@@ -123,6 +123,18 @@ RULES: dict[str, tuple[str, int, str]] = {
     "intel_hit": ("情报命中", 4, "日志字段显示威胁情报 / 网监清单命中"),
 }
 
+# 黑名单来源 → 展示名：说明「已封」是谁封的（第一层规则 / 第二层巡检 / 人工）
+SOURCE_LABELS: dict[str, str] = {
+    "GRAYLOG": "Graylog 规则（第一层）",
+    "PATROL": "AI 巡检（第二层）",
+    "IPS": "IPS 阻断",
+    "WAF": "WAF 阻断",
+    "ZTNA": "零信任",
+    "TI": "威胁情报",
+    "MANUAL": "人工添加",
+    "API": "外部 API",
+}
+
 ZTNA_FAIL_THRESHOLD = 10   # 同一 IP 窗口内 redirect_auth 次数
 HIGH_FREQ_THRESHOLD = 50   # 同一 IP 在本窗口内的日志条数
 WAF_REJECT_THRESHOLD = 5   # 同一 IP 窗口内 WAF REJECT 次数
@@ -652,10 +664,16 @@ def apply_gates(db: Session, candidates: list[Candidate], now: datetime,
                 cfg: PatrolConfig | None = None) -> None:
     """闸门预判：把"如果 auto 会怎样"算清楚，P0 只写报告不执行。
 
-    顺序即优先级：白名单 > 已封 > 重复标记 > 可封。
+    顺序即优先级：白名单 > 已封仍命中 > 已封 > 重复标记 > 可封。
+
+    「已封仍命中」（``ban_ineffective``）是第二层巡检的独有价值：一个 IP 已经在
+    生效黑名单里，本轮窗口内却继续产生日志，说明封禁没有落到产生日志的那台设备
+    （封错设备 / 规则未覆盖 / 设备侧仍为观察模式）。这类不是"要不要封"，而是
+    "封了为什么没挡住"，必须与 ``skipped_existing`` 分开呈现，否则会被静默吞掉。
     """
     cfg = cfg or load_config(db)
     repeat_since = now - timedelta(hours=max(cfg.repeat_hours, 1))
+    ineffective_hits = max(1, int(cfg.ineffective_hits or 1))
     for candidate in candidates:
         in_whitelist, matched = check_whitelist(db, candidate.ip)
         if in_whitelist:
@@ -672,8 +690,18 @@ def apply_gates(db: Session, candidates: list[Candidate], now: datetime,
             .first()
         )
         if existing is not None:
-            candidate.decision = "skipped_existing"
-            candidate.decision_reason = "该 IP 已在生效黑名单中"
+            if candidate.hits >= ineffective_hits:
+                source = (existing.source_type or "UNKNOWN").upper()
+                when = existing.created_at.strftime("%m-%d %H:%M") if existing.created_at else ""
+                candidate.decision = "ban_ineffective"
+                candidate.decision_reason = (
+                    f"已由{SOURCE_LABELS.get(source, source)}封禁"
+                    f"{('（' + when + '）') if when else ''}，"
+                    f"但本轮仍命中 {candidate.hits} 次：封禁未生效"
+                )
+            else:
+                candidate.decision = "skipped_existing"
+                candidate.decision_reason = "该 IP 已在生效黑名单中"
             continue
         repeated = (
             db.query(PatrolCandidate)
@@ -1474,6 +1502,18 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
             for key, count in sorted(rule_hits.items(), key=lambda kv: -kv[1]) if key in RULES
         ],
         "decisions": decisions,
+        # 已封仍命中：不是"要不要封"，而是"封了没挡住"，单列供排查设备/规则
+        "ineffective": [
+            {
+                "ip": c.ip, "hits": c.hits, "severity": c.severity,
+                "streams": sorted(c.streams), "rules": c.rules_payload(),
+                "reason": c.decision_reason,
+            }
+            for c in sorted(
+                (c for c in candidates if c.decision == "ban_ineffective"),
+                key=lambda c: (-c.hits, -c.severity),
+            )[:10]
+        ],
         "top_ips": [
             {
                 "ip": c.ip, "hits": c.hits, "severity": c.severity,

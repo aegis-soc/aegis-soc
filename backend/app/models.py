@@ -468,6 +468,9 @@ class PatrolSetting(Base):
     max_records: Mapped[int] = mapped_column(Integer, nullable=False, default=2000)
     timeout_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=30)
     repeat_hours: Mapped[int] = mapped_column(Integer, nullable=False, default=24)
+    # 已封仍命中：候选 IP 在生效黑名单中，但本轮窗口内仍被记录 ≥N 次，
+    # 说明封禁没有真正生效（封错设备 / 规则未覆盖 / 设备侧仍是观察模式）。
+    ineffective_hits: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
     mode: Mapped[str] = mapped_column(String(16), nullable=False, default="dry-run")
     updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)

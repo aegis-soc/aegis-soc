@@ -1,0 +1,149 @@
+"""封禁分层账本与「已封仍命中」检测。
+
+这两块是第二层（AI 巡检）的价值证明：
+1. 第一层 Graylog 告警封了什么、第二层巡检补了什么，必须能分开算；
+2. 已封 IP 在窗口内仍持续命中 → 不是"要不要封"，是"封了没挡住"，必须单独报。
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+
+from app.database import SessionLocal, utcnow
+from app.models import IocIndicator, PatrolCandidate
+from app.services import ban_layers, patrol
+from app.services.patrol import Candidate
+
+
+def _ioc(value: str, source: str, status: str = "active") -> IocIndicator:
+    return IocIndicator(
+        ioc_type="IP", ioc_value=value, normalized_value=value,
+        status=status, source_type=source,
+    )
+
+
+# ---------------------------------------------------------------- 已封仍命中
+def test_apply_gates_marks_ineffective_when_still_seen(client):
+    with SessionLocal() as db:
+        db.add(_ioc("45.33.20.61", "GRAYLOG"))
+        db.commit()
+        cfg = replace(patrol.load_config(db), ineffective_hits=3)
+
+        still_seen = Candidate(ip="45.33.20.61", hits=8)
+        patrol.apply_gates(db, [still_seen], utcnow(), cfg)
+
+        assert still_seen.decision == "ban_ineffective"
+        assert "封禁未生效" in still_seen.decision_reason
+        assert "Graylog" in still_seen.decision_reason     # 指出是谁封的
+
+
+def test_apply_gates_skips_existing_below_threshold(client):
+    with SessionLocal() as db:
+        db.add(_ioc("45.33.20.62", "WAF"))
+        db.commit()
+        cfg = replace(patrol.load_config(db), ineffective_hits=3)
+
+        rare = Candidate(ip="45.33.20.62", hits=2)          # 零星回包不算失效
+        patrol.apply_gates(db, [rare], utcnow(), cfg)
+
+        assert rare.decision == "skipped_existing"
+
+
+def test_apply_gates_uses_configured_threshold(client):
+    with SessionLocal() as db:
+        db.add(_ioc("45.33.20.63", "PATROL"))
+        db.commit()
+        cfg = replace(patrol.load_config(db), ineffective_hits=1)
+
+        one_hit = Candidate(ip="45.33.20.63", hits=1)
+        patrol.apply_gates(db, [one_hit], utcnow(), cfg)
+
+        assert one_hit.decision == "ban_ineffective"
+
+
+def test_whitelist_wins_over_ineffective(client):
+    """白名单优先：即便已在黑名单且仍在命中，也先按白名单豁免处理。"""
+    from app.models import IpWhitelist
+
+    with SessionLocal() as db:
+        db.add(IpWhitelist(ip_value="45.33.20.64", ip_bin=b"\x00" * 16, prefix_len=32,
+                           cidr_flag=0, status=1, remark="监控探针"))
+        db.add(_ioc("45.33.20.64", "GRAYLOG"))
+        db.commit()
+        cfg = replace(patrol.load_config(db), ineffective_hits=1)
+
+        candidate = Candidate(ip="45.33.20.64", hits=50)
+        patrol.apply_gates(db, [candidate], utcnow(), cfg)
+
+        assert candidate.decision == "skipped_whitelist"
+
+
+# ---------------------------------------------------------------- 分层账本
+def test_ban_layers_splits_first_and_second_layer(client):
+    with SessionLocal() as db:
+        db.add_all([
+            _ioc("45.33.20.71", "WAF"),       # 第一层：Graylog 告警按设备归类
+            _ioc("45.33.20.72", "GRAYLOG"),   # 第一层：拿不到设备信息时的回退来源
+            _ioc("45.33.20.71", "PATROL"),    # 第二层：与第一层重合
+            _ioc("45.33.20.73", "PATROL"),    # 第二层：净增
+            _ioc("45.33.20.74", "MANUAL"),    # 人工，不计入任一层
+        ])
+        db.commit()
+
+        stats = ban_layers.collect(db, 7)
+
+        assert stats["first_layer"]["ips"] == 2
+        assert set(stats["first_layer"]["sources"]) == {"WAF", "GRAYLOG"}
+        assert stats["second_layer"]["ips"] == 2
+        assert stats["overlap_ips"] == 1
+        assert stats["second_layer_unique_ips"] == 1
+        assert stats["union_ips"] == 3
+        assert stats["first_layer_only_ips"] == 1
+        assert stats["second_layer_share"] == round(2 / 3, 3)
+        assert stats["second_layer_increment_share"] == round(1 / 3, 3)
+        assert [o["source"] for o in stats["other_sources"]] == ["MANUAL"]
+
+
+def test_ban_layers_counts_ineffective_and_decisions(client):
+    with SessionLocal() as db:
+        db.add_all([
+            PatrolCandidate(run_id=1, ip_value="45.33.20.61", hits=9,
+                            decision="ban_ineffective", decision_reason="封禁未生效"),
+            PatrolCandidate(run_id=2, ip_value="45.33.20.61", hits=12,
+                            decision="ban_ineffective", decision_reason="封禁未生效"),
+            PatrolCandidate(run_id=2, ip_value="45.33.20.65", hits=1,
+                            decision="skipped_existing"),
+            PatrolCandidate(run_id=2, ip_value="45.33.20.66", hits=30,
+                            decision="would_block"),
+        ])
+        db.commit()
+
+        stats = ban_layers.collect(db, 7)
+
+        assert stats["ineffective_count"] == 2          # 记录数
+        assert len(stats["ineffective_ips"]) == 1       # 同一 IP 只报一次
+        assert stats["ineffective_ips"][0]["hits"] == 12  # 同一 IP 取最新一条
+        assert stats["decisions"]["skipped_existing"] == 1
+        assert stats["decisions"]["would_block"] == 1
+
+
+def test_ban_layers_empty_window_returns_zeros(client):
+    with SessionLocal() as db:
+        stats = ban_layers.collect(db, 7)
+
+        assert stats["first_layer"]["ips"] == 0
+        assert stats["union_ips"] == 0
+        assert stats["second_layer_share"] == 0.0
+        assert stats["ineffective_ips"] == []
+
+
+def test_ban_layers_api(client, auth_headers):
+    with SessionLocal() as db:
+        db.add(_ioc("45.33.20.81", "GRAYLOG"))
+        db.commit()
+
+    response = client.get("/api/v1/ioc/stats/ban-layers?days=7", headers=auth_headers)
+
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["window_days"] == 7
+    assert data["first_layer"]["ips"] == 1

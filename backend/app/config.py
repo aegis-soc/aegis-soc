@@ -89,6 +89,7 @@ class Settings:
     patrol_max_records: int
     patrol_mcp_timeout: float
     patrol_repeat_hours: int          # 同一 IP 在该时间窗内重复命中标记为 repeat
+    patrol_ineffective_hits: int      # 已封 IP 在窗口内仍被记录 ≥N 次 → 判定封禁未生效
     # IP 真伪研判（通用可配置）：只填可信代理网段，其余用 RFC 标准段 + 统一算法
     ip_verdict_enabled: bool
     ip_verdict_trusted_proxies: str   # JSON 数组 CIDR：每家公司填自己实际的 LB/WAF 网段（无固定值）；示例用 RFC 文档段 ["192.0.2.0/24"]，请替换。留空=不采信 XFF
@@ -156,6 +157,7 @@ class Settings:
             patrol_max_records=_int("PATROL_MAX_RECORDS", 2000),
             patrol_mcp_timeout=float(_get("PATROL_MCP_TIMEOUT", "30")),
             patrol_repeat_hours=_int("PATROL_REPEAT_HOURS", 24),
+            patrol_ineffective_hits=_int("PATROL_INEFFECTIVE_HITS", 3),
             ip_verdict_enabled=_bool("IP_VERDICT_ENABLED", True),
             ip_verdict_trusted_proxies=_get("IP_VERDICT_TRUSTED_PROXIES", "[]"),
             ip_verdict_spoofed_ranges=_get("IP_VERDICT_SPOOFED_RANGES", ""),

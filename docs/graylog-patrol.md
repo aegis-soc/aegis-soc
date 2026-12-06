@@ -66,8 +66,40 @@ patrol_run + patrol_candidate 落库 → 页面与接口
 |---|---|
 | `would_block` | 通过全部闸门；P0 只标记，不执行 |
 | `skipped_whitelist` | 命中 IP 白名单（附匹配条目） |
-| `skipped_existing` | 该 IP 已在生效黑名单中 |
+| `skipped_existing` | 该 IP 已在生效黑名单中，且本轮命中次数低于失效阈值 |
+| `ban_ineffective` | **已在生效黑名单，但本轮仍命中 ≥ `PATROL_INEFFECTIVE_HITS` 次**：封禁没落到真正产生日志的设备（封错设备 / 规则未覆盖 / 设备侧仍是观察模式） |
 | `skipped_repeat` | 24h 内已被本巡检标记过（`PATROL_REPEAT_HOURS`） |
+
+闸门顺序：白名单 > 已封仍命中 > 已封 > 24h 重复 > 可封。
+
+`ban_ineffective` 回答的不是"要不要封"，而是"封了为什么没挡住"，因此不与
+`skipped_existing` 合并：前者要在报告里单列（`summary.ineffective`），后者属于正常去重。
+判据的命中次数在页面的「封禁失效阈值」里可调，默认 3 次。
+
+## 5.1 分层账本：两层封禁各封了多少
+
+产品的封禁链路是两层，账必须分开算：
+
+- **第一层（实时）**：IPS / WAF / 态势感知识别到特征明显的黑名单 IP，经 Graylog alert
+  推送到本系统，立即入库下发。IOC 的来源分类会是具体设备类型（`IPS` / `WAF` / `ZTNA` /
+  `NTA` ...），只有拿不到设备信息时才落到 `GRAYLOG`，所以第一层按**来源集合**归集；
+- **第二层（窗口批量）**：AI 巡检过滤掉第一层已封的，再按规则组合与 IP 真伪研判补封，
+  来源记为 `PATROL`。
+
+`GET /api/v1/ioc/stats/ban-layers?days=7`（`ioc:read`）返回：
+
+| 字段 | 含义 |
+|---|---|
+| `first_layer.ips` / `second_layer.ips` | 两层各自的去重封禁 IP 数 |
+| `overlap_ips` | 第一层已封、巡检也命中的 IP 数 |
+| `second_layer_unique_ips` | **巡检净增**：第一层没封、由巡检补上的 IP 数 |
+| `second_layer_increment_share` | 净增占两层去重并集的比例，用来量化第二层贡献 |
+| `decisions` / `ineffective_count` | 窗口内巡检决策分布与封禁未生效记录数 |
+| `ineffective_ips` | 已封仍命中的 IP 明细（按 IP 去重，取最近一条） |
+
+巡检页顶部「封禁来源分层」卡片直接读这个接口，可切近 7 / 30 天。
+第一层漏封率可用 `second_layer_unique_ips / union_ips` 近似——这是把检测率从
+70% 往上抬的那部分，也是判断「巡检该不该继续加规则」的依据。
 
 P1 打开 `assist` / `auto` 后，`would_block` 会走已有 policy 链路（白名单优先、内网拒绝、
 单次 ≤5 / 日 ≤20 配额、熔断开关、审计留痕），本模块不另写封禁路径。
@@ -89,6 +121,7 @@ PATROL_STREAMS=[{"name":"IPS","label":"IPS","stream_id":"<graylog-stream-id>","q
 PATROL_MAX_RECORDS=2000
 PATROL_MCP_TIMEOUT=30
 PATROL_REPEAT_HOURS=24
+PATROL_INEFFECTIVE_HITS=3              # 已封 IP 窗口内仍命中 ≥N 次 → 判定封禁未生效
 ```
 
 - **参数自动映射**：`PATROL_MCP_ARGS` 留空时，客户端先 `tools/list` 读目标工具的 `inputSchema`，

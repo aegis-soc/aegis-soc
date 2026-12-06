@@ -449,6 +449,7 @@ CREATE TABLE IF NOT EXISTS `patrol_setting` (
   `max_records`      INT          NOT NULL DEFAULT 2000,
   `timeout_seconds`  INT          NOT NULL DEFAULT 30,
   `repeat_hours`     INT          NOT NULL DEFAULT 24,
+  `ineffective_hits` INT          NOT NULL DEFAULT 3 COMMENT '已封 IP 窗口内仍命中 ≥N 次判定封禁未生效',
   `mode`             VARCHAR(16)  NOT NULL DEFAULT 'dry-run',
   `updated_by`       VARCHAR(64)  NULL,
   `updated_at`       DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),

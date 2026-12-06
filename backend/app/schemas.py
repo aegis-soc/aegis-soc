@@ -527,6 +527,7 @@ class PatrolConfigIn(BaseModel):
     max_records: int | None = Field(default=None, ge=1, le=10000)
     timeout_seconds: int | None = Field(default=None, ge=5, le=120)
     repeat_hours: int | None = Field(default=None, ge=1, le=720)
+    ineffective_hits: int | None = Field(default=None, ge=1, le=1000)
     mode: str | None = Field(default=None, max_length=16)
 
 

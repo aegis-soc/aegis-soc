@@ -59,6 +59,47 @@
       </div>
 
       <div class="table-card" style="margin-bottom: 16px">
+        <div class="card-title" style="display: flex; align-items: center; gap: 8px">
+          <span>{{ t('patrol.layers.title') }}</span>
+          <el-select v-model="layerDays" size="small" style="width: 104px" @change="loadLayers">
+            <el-option :label="t('patrol.layers.days7')" :value="7" />
+            <el-option :label="t('patrol.layers.days30')" :value="30" />
+          </el-select>
+          <el-tooltip :content="t('patrol.layers.note')" placement="top">
+            <el-icon style="cursor: help; color: var(--el-text-color-secondary)"><InfoFilled /></el-icon>
+          </el-tooltip>
+        </div>
+        <div v-if="layers" class="stat-grid" style="margin-bottom: 0">
+          <div class="stat-card">
+            <div class="stat-label">{{ t('patrol.layers.first') }}</div>
+            <div class="stat-value">{{ layers.first_layer.ips }}</div>
+            <div class="stat-hint">{{ t('patrol.layers.firstHint', { n: layers.first_layer.records }) }}</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">{{ t('patrol.layers.second') }}</div>
+            <div class="stat-value">{{ layers.second_layer.ips }}</div>
+            <div class="stat-hint">{{ t('patrol.layers.secondHint', { n: layers.second_layer.records }) }}</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">{{ t('patrol.layers.overlap') }}</div>
+            <div class="stat-value">{{ layers.overlap_ips }}</div>
+            <div class="stat-hint">{{ t('patrol.layers.overlapHint') }}</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">{{ t('patrol.layers.unique') }}</div>
+            <div class="stat-value" :style="{ color: layers.second_layer_unique_ips ? 'var(--el-color-success)' : undefined }">{{ layers.second_layer_unique_ips }}</div>
+            <div class="stat-hint">{{ t('patrol.layers.uniqueHint', { p: Math.round((layers.second_layer_increment_share || 0) * 100) }) }}</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">{{ t('patrol.layers.ineffective') }}</div>
+            <div class="stat-value" :style="{ color: layers.ineffective_count ? 'var(--el-color-danger)' : undefined }">{{ layers.ineffective_count }}</div>
+            <div class="stat-hint">{{ t('patrol.layers.ineffectiveHint') }}</div>
+          </div>
+        </div>
+        <div v-else class="text-muted" style="font-size: 12px">{{ t('patrol.layers.empty') }}</div>
+      </div>
+
+      <div class="table-card" style="margin-bottom: 16px">
         <div class="card-title">{{ t('patrol.streams.title') }}</div>
         <div class="stream-row">
           <div v-for="s in summary.streams || []" :key="s.name" class="stream-chip" :class="{ 'stream-bad': s.error }">
@@ -111,6 +152,26 @@
           </el-table-column>
           <el-table-column :label="t('patrol.col.lastSeen')" width="160">
             <template #default="{ row }"><span class="mono text-muted">{{ fmtTime(row.last_seen) }}</span></template>
+          </el-table-column>
+        </el-table>
+      </div>
+
+      <div v-if="(summary.ineffective || []).length" class="table-card" style="margin-top: 16px">
+        <div class="card-title">{{ t('patrol.ineffective.title') }}</div>
+        <el-alert type="warning" :closable="false" show-icon
+                  :title="t('patrol.ineffective.tip')" style="margin-bottom: 12px" />
+        <el-table :data="summary.ineffective" size="small">
+          <el-table-column label="IP" width="160">
+            <template #default="{ row }"><span class="mono">{{ row.ip }}</span></template>
+          </el-table-column>
+          <el-table-column prop="hits" :label="t('patrol.col.hits')" width="90" align="right" />
+          <el-table-column :label="t('patrol.col.streams')" width="150">
+            <template #default="{ row }">
+              <el-tag v-for="s in (row.streams || [])" :key="s" size="small" style="margin-right: 4px">{{ s }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('patrol.col.decision')" min-width="320">
+            <template #default="{ row }"><span class="text-muted">{{ row.reason }}</span></template>
           </el-table-column>
         </el-table>
       </div>
@@ -283,6 +344,12 @@
             </el-form-item>
           </el-col>
           <el-col :span="12">
+            <el-form-item :label="t('patrol.cfg.ineffectiveHits')">
+              <el-input-number v-model="form.ineffective_hits" :min="1" :max="1000" controls-position="right" />
+              <span class="unit">{{ t('patrol.cfg.times') }}</span>
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
             <el-form-item :label="t('patrol.cfg.maxRecords')">
               <el-input-number v-model="form.max_records" :min="100" :max="10000" :step="100" controls-position="right" />
               <span class="unit">{{ t('patrol.cfg.record') }}</span>
@@ -373,7 +440,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
-import { Connection, Setting, VideoPlay, Warning } from '@element-plus/icons-vue'
+import { Connection, InfoFilled, Setting, VideoPlay, Warning } from '@element-plus/icons-vue'
 import { api } from '../api'
 
 const { t, te } = useI18n()
@@ -386,6 +453,9 @@ const running = ref(false)
 const mcpLoading = ref(false)
 const mcpVisible = ref(false)
 const mcpInfo = ref(null)
+// 封禁分层账本（近 N 天）：第一层 Graylog 告警封禁 vs 第二层 AI 巡检补封
+const layerDays = ref(7)
+const layers = ref(null)
 
 // ---- Graylog MCP 配置 ----
 const cfgVisible = ref(false)
@@ -412,6 +482,7 @@ const form = reactive({
   interval_seconds: 300,
   overlap_seconds: 60,
   repeat_hours: 24,
+  ineffective_hits: 3,
   max_records: 2000,
   timeout_seconds: 30,
 })
@@ -431,6 +502,7 @@ const RULE_TYPE = {
 const DECISION_TYPE = {
   would_block: 'danger', skipped_whitelist: 'info',
   skipped_existing: 'success', skipped_repeat: 'warning',
+  ban_ineffective: 'danger',
 }
 
 function pick(namespace, value) {
@@ -461,6 +533,12 @@ async function loadLatest() {
   try {
     run.value = await api.patrolLatest()
   } finally { loading.value = false }
+}
+
+async function loadLayers() {
+  try {
+    layers.value = await api.banLayerStats({ days: layerDays.value })
+  } catch (e) { layers.value = null }
 }
 
 async function loadRuns() {
@@ -515,6 +593,7 @@ async function openConfig() {
       interval_seconds: cfg.interval_seconds || 300,
       overlap_seconds: cfg.overlap_seconds ?? 60,
       repeat_hours: cfg.repeat_hours || 24,
+      ineffective_hits: cfg.ineffective_hits ?? 3,
       max_records: cfg.max_records || 2000,
       timeout_seconds: Math.round(cfg.timeout_seconds || 30),
     })
@@ -538,6 +617,7 @@ function draftPayload() {
     interval_seconds: form.interval_seconds,
     overlap_seconds: form.overlap_seconds,
     repeat_hours: form.repeat_hours,
+    ineffective_hits: form.ineffective_hits,
     max_records: form.max_records,
     timeout_seconds: form.timeout_seconds,
   }
@@ -622,7 +702,7 @@ async function openDetail(row) {
 }
 
 onMounted(async () => {
-  await Promise.all([loadLatest(), loadRuns()])
+  await Promise.all([loadLatest(), loadRuns(), loadLayers()])
 })
 </script>
 

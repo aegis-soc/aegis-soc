@@ -26,7 +26,7 @@ from app.engines.policy import (
 )
 from app.engines.validation import check_whitelist, match_devices, validate_ioc
 from app.models import IocDomainDetail, IocIndicator, IocIpDetail, IpWhitelist, SystemUser
-from app.services import geoip
+from app.services import ban_layers, geoip
 from app.schemas import (
     IocCreateIn,
     IocOut,
@@ -467,6 +467,20 @@ def _import_ioc(
         "created": created, "skipped": skipped, "whitelisted": whitelisted,
         "task_count": len(task_ids), "errors": errors,
     })
+
+
+@router.get("/ioc/stats/ban-layers")
+def ban_layer_stats(
+    days: int = Query(7, ge=1, le=90, description="统计窗口（天）"),
+    db: Session = Depends(get_db),
+    _=Depends(require_perms("ioc:read")),
+):
+    """封禁分层账本：第一层 Graylog 告警封禁 vs 第二层 AI 巡检补封。
+
+    返回两层各自的封禁 IP 数、重合数、巡检净增量，以及「已封仍命中」计数。
+    只读聚合，不改任何封禁状态。
+    """
+    return ok(ban_layers.collect(db, days))
 
 
 @router.get("/ioc/ips")

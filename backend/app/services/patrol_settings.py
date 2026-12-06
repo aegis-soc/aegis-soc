@@ -195,6 +195,8 @@ class PatrolConfig:
     max_records: int = 2000
     timeout: float = 30.0
     repeat_hours: int = 24
+    # 已封仍命中：窗口内命中达到这个次数才判定「封禁未生效」，避免零星误报
+    ineffective_hits: int = 3
     mode: str = "dry-run"
     source: str = "env"             # env / db
     updated_by: str | None = None
@@ -341,6 +343,7 @@ def env_defaults(base: Any = None) -> PatrolConfig:
         max_records=int(getattr(base, "patrol_max_records", 2000) or 2000),
         timeout=float(getattr(base, "patrol_mcp_timeout", 30) or 30),
         repeat_hours=int(getattr(base, "patrol_repeat_hours", 24) or 24),
+        ineffective_hits=int(getattr(base, "patrol_ineffective_hits", 3) or 3),
         mode=(getattr(base, "patrol_mode", "dry-run") or "dry-run").strip().lower(),
         source="env",
     )
@@ -374,6 +377,7 @@ def load(db: Session | None = None, base: Any = None) -> PatrolConfig:
             max_records=int(row.max_records or fallback.max_records),
             timeout=float(row.timeout_seconds or fallback.timeout),
             repeat_hours=int(row.repeat_hours or fallback.repeat_hours),
+            ineffective_hits=int(row.ineffective_hits or fallback.ineffective_hits),
             mode=(row.mode or fallback.mode).strip().lower(),
             source="db",
             updated_by=row.updated_by,
@@ -399,6 +403,7 @@ def public(cfg: PatrolConfig) -> dict[str, Any]:
         "max_records": cfg.max_records,
         "timeout_seconds": cfg.timeout,
         "repeat_hours": cfg.repeat_hours,
+        "ineffective_hits": cfg.ineffective_hits,
         "mode": cfg.mode,
         "source": cfg.source,
         "token_set": bool(cfg.token),
@@ -479,6 +484,8 @@ def save(db: Session, data: dict[str, Any], operator: str = "system",
                                  "超时时间", 30)
     row.repeat_hours = _clamp(data.get("repeat_hours", current.repeat_hours), 1, 720,
                               "重复标记窗口", 24)
+    row.ineffective_hits = _clamp(data.get("ineffective_hits", current.ineffective_hits),
+                                  1, 1000, "封禁失效判定阈值", 3)
     row.mode = mode
     row.updated_by = operator
     row.updated_at = utcnow()

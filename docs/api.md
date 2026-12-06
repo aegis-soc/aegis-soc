@@ -84,6 +84,7 @@ RBAC 角色：
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/ioc/ips` | IP 黑名单列表 |
+| GET | `/ioc/stats/ban-layers` | 封禁分层账本：第一层 Graylog 告警封禁 vs 第二层 AI 巡检补封（`days` 默认 7） |
 | POST | `/ioc/ips` | 新增 IP 黑名单（白名单命中返回 403；`dispatch` 控制是否立即下发） |
 | GET | `/ioc/ips/{id}` | 详情 |
 | PUT | `/ioc/ips/{id}` | 更新置信度/风险/过期/标签/备注/状态 |
