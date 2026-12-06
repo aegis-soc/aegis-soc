@@ -201,6 +201,6 @@ def test_risk_reason_lists_all_high_signals():
          "risk_public_devices": 6, "risk_country_count": 3, "risk_fails": 14}
     level, reasons = lba._risk_assessment(u)
     assert level == "high" and len(reasons) == 3
-    assert any("公网设备 6 台" in r for r in reasons)
+    assert any("公网客户端指纹 6 个" in r for r in reasons)
     assert any("跨 3 个国家" in r for r in reasons)
     assert any("401/403 失败 14 次" in r for r in reasons)

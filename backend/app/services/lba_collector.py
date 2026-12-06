@@ -21,7 +21,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.database import utcnow
-from app.models import LbaCollectState, LbaUserHourly
+from app.models import LbaCollectState, LbaDeviceRegistry, LbaUserHourly
 from app.services import lba, patrol
 
 logger = logging.getLogger("aegis")
@@ -162,13 +162,20 @@ def _merge_group(db: Session, username: str, bucket: datetime,
             ua_c = rec.get("ua_class") or ""
             if ua_c and ua_c not in entry["clients"]:
                 entry["clients"].append(ua_c)
-        dkey = lba.device_key_of(username, rec["ua_class"], rec["browser"], rec["browser_ver"])
+        dkey = lba.device_key_of(username, lba.terminal_class_of(rec["ua_class"]))
         device = devices.setdefault(dkey, {
-            "ua_class": rec["ua_class"], "browser": rec["browser"],
-            "browser_ver": rec["browser_ver"], "ua_raw": rec["ua_raw"],
-            "managed": "unknown", "ips": {},
-            "last_active": _ts_str(rec["seen_at"])})
+            "ua_class": rec["ua_class"],
+            "terminal_class": lba.terminal_class_of(rec["ua_class"]),
+            "browser": rec["browser"], "browser_ver": rec["browser_ver"],
+            "ua_raw": rec["ua_raw"], "managed": "unknown", "ips": {},
+            "browsers": [], "last_active": _ts_str(rec["seen_at"])})
         device["last_active"] = max(device["last_active"], _ts_str(rec["seen_at"]))
+        # 物理终端口径：一台机器用过的浏览器都记在这台设备上（2026-12-06）
+        label = f'{rec["browser"] or ""} {rec["browser_ver"] or ""}'.strip()
+        if label:
+            browsers = device.setdefault("browsers", [])
+            if label not in browsers:
+                browsers.append(label)
         # 设备级 IP 明细：与实时聚合 device["ips"] 同键名（first_seen/last_seen），
         # 用户详情页设备卡片直接复用 _device_payload 渲染
         if rec["src_ip"]:
@@ -207,6 +214,78 @@ def _merge_group(db: Session, username: str, bucket: datetime,
                 break
 
 
+def _sync_devices(db: Session, records: list[dict[str, Any]]) -> int:
+    """把本轮记录里的设备同步进台账（``lba_device_registry``），返回设备台数。
+
+    为什么在写入时维护（2026-12-06）：概览的设备台数原先从 hourly 的 devices
+    JSON 现算，只能覆盖候选集 300 人。设备是低基数慢变化数据，写入时按
+    (用户, 物理终端) upsert，读取时一条 COUNT —— 统计不该解析明细。
+
+    ``device_key = sha1(username|terminal_class)``：同一台机器换浏览器、
+    升级版本都不产生新设备；``browsers`` 记这台机器用过的浏览器集合。
+    """
+    pending: dict[tuple[str, str], dict[str, Any]] = {}
+    for rec in records:
+        name = rec.get("username")
+        if not name:
+            continue
+        terminal = lba.terminal_class_of(rec.get("ua_class"))
+        key = (name, lba.device_key_of(name, terminal))
+        item = pending.setdefault(key, {
+            "terminal": terminal, "first": rec["seen_at"], "last": rec["seen_at"],
+            "ua_class": rec.get("ua_class"), "browser": rec.get("browser"),
+            "browser_ver": rec.get("browser_ver"), "ua_raw": rec.get("ua_raw"),
+            "browsers": [],
+        })
+        item["first"] = min(item["first"], rec["seen_at"])
+        if rec["seen_at"] >= item["last"]:
+            item["last"] = rec["seen_at"]
+            for field in ("ua_class", "browser", "browser_ver", "ua_raw"):
+                if rec.get(field):
+                    item[field] = rec[field]
+        label = f'{rec.get("browser") or ""} {rec.get("browser_ver") or ""}'.strip()
+        if label and label not in item["browsers"]:
+            item["browsers"].append(label)
+    if not pending:
+        return 0
+
+    usernames = {name for name, _ in pending}
+    existing: dict[tuple[str, str], LbaDeviceRegistry] = {}
+    names = list(usernames)
+    for i in range(0, len(names), 500):      # 分批 IN，避免单条 SQL 参数过多
+        chunk = names[i:i + 500]
+        for row in db.query(LbaDeviceRegistry).filter(
+                LbaDeviceRegistry.username.in_(chunk)).all():
+            existing[(row.username, row.device_key)] = row
+
+    for (name, dkey), item in pending.items():
+        browsers = sorted(item["browsers"], key=lambda s: s, reverse=True)[:16]
+        row = existing.get((name, dkey))
+        if row is None:
+            db.add(LbaDeviceRegistry(
+                username=name, device_key=dkey, terminal_class=item["terminal"],
+                ua_class=item["ua_class"], browser=item["browser"],
+                browser_ver=item["browser_ver"], ua_raw=item["ua_raw"],
+                browsers=_fit_json(browsers), managed="unknown",
+                first_seen=item["first"], last_seen=item["last"]))
+            continue
+        row.terminal_class = item["terminal"]
+        row.first_seen = min(row.first_seen, item["first"])
+        if item["last"] >= row.last_seen:
+            row.last_seen = item["last"]
+            row.ua_class = item["ua_class"] or row.ua_class
+            row.ua_raw = item["ua_raw"] or row.ua_raw
+            row.browser = item["browser"] or row.browser
+            row.browser_ver = item["browser_ver"] or row.browser_ver
+        merged = list(_load_json(row.browsers, []))
+        for label in browsers:
+            if label not in merged:
+                merged.append(label)
+        row.browsers = _fit_json(merged[:16])
+    db.flush()
+    return len(pending)
+
+
 def merge_records(db: Session, records: list[dict[str, Any]]) -> int:
     """归一记录 → 按 (用户, 小时桶) 分组合并；匿名记录跳过。返回合并的用户数。"""
     groups: dict[tuple[str, datetime], list[dict[str, Any]]] = {}
@@ -217,6 +296,8 @@ def merge_records(db: Session, records: list[dict[str, Any]]) -> int:
         groups.setdefault((name, _bucket_of(rec["seen_at"])), []).append(rec)
     for (username, bucket), group in groups.items():
         _merge_group(db, username, bucket, group)
+    # 同一批记录顺带维护设备台账（低基数、幂等），页面设备数读台账不再扫 JSON
+    _sync_devices(db, records)
     db.flush()
     return len({username for username, _ in groups})
 

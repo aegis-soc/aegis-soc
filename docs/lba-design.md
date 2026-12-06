@@ -345,8 +345,14 @@ lba_collect_state
 Graylog 网关日志自带 UA 分类字段（`ua_pc` / `ua_mobile` / `ua_feishu` 等，实际字段名以 `list_fields` 实测为准，collector 做显式映射）。设备口径由此派生：
 
 - **设备类型**：`ua_class` = feishu / mobile / pc / unknown（多字段同时命中时优先级 feishu > mobile > pc）
-- **设备标识**：`device_key = sha1(username + ua_class + 浏览器主版本)`——同一人「移动端-Chrome」和「PC-Chrome」是两台设备，同人同端升级小版本仍是同一台
-- **浏览器**：从原始 UA 解析（Chrome / Edge / Firefox / 飞书 / 企业微信 / WeChat 内置 / 其他），展示如「移动端-Chrome」「PC-Chrome 7.0」
+- **设备标识（2026-12-06 修订为物理终端口径）**：`device_key = sha1(username + terminal_class)`，`terminal_class` 只取 `pc / mobile / other / unknown`（飞书全系并入对应终端类型）。**报表里的「识别终端数量」指物理终端**——同一台笔记本上 Chrome、Edge、飞书客户端、浏览器升级版本都不产生新终端，「一人一台笔记本一部手机」= 2 台
+  - 旧口径含 `browser + browser_ver`，浏览器升一个小版本就算新设备，台数虚高；历史行里的旧指纹由读路径 `canonical_device` 重算归并，历史数据自愈
+  - 客户端细分类型仍保留在设备卡里（`ua_class` + `browsers` 集合），只是不参与台数统计
+- **设备台账（2026-12-06 新增）**：`lba_device_registry` 一台物理终端一行，采集每轮 upsert，`last_seen` 建索引。概览的设备数与终端类型分布直接 `COUNT` / `GROUP BY` 台账——这是**统计口径**该有的形态；此前从 `lba_user_hourly.devices` 的 JSON 现算，只能覆盖 `CANDIDATE_USER_LIMIT=300` 个候选用户，真机出现「6000 用户 / 300 设备」的口径打架
+  - 台账未回填时概览回退候选集口径并在 `device_scope=candidates` 标明，页面 KPI 显示「候选集，待回填」，绝不把 300 当真实值
+  - 老库升级后跑一次 `docker compose exec api python -m app.cli.backfill_lba_devices` 补齐（幂等，`--rebuild` 可清空重建）
+- **两套口径并存（2026-12-06）**：报表台数按物理终端，**风险信号仍按客户端指纹**（终端类型 × 浏览器）。原因：`terminal_class` 只有 pc/mobile 两类，若风险也按终端计，正常员工「笔记本 + 手机」就顶到 3 台阈值，一号多端信号彻底失效；而盗号者换浏览器、换机器都会改变指纹。因此 `risk_public_devices` 统计的是有公网足迹的指纹数，`device_count` 是终端台数，两者刻意不同
+- **浏览器**：从原始 UA 解析（Chrome / Edge / Firefox / 飞书 / 企业微信 / WeChat 内置 / 其他），设备卡展示这台终端用过的浏览器集合
 - **客户端判定树（2026-11-29 修订，ua_raw 优先）**：`feishu_mobile / feishu_pc / mobile / pc` 四类——UA 含 lark/feishu → 飞书系，再按 Mobile/iPhone/Android/OpenHarmony 细分移动/桌面；无飞书按移动词分 mobile/pc。不信管道配置值（真机 `ua_is_pc=true` 会把飞书客户端埋没）。仅 `ua_raw` 缺失时回退旧词表值
 - **判定树换版自愈（2026-11-29）**：设备指纹含 `ua_class`，worker 滚动更新前后同一 UA 会以不同 class 落进不同小时桶（如旧桶 `feishu`、新桶 `feishu_mobile`），导致同一设备分裂两张卡。store 设备 JSON 存有 `ua_raw`，读路径 `canonical_device` 按判定树重算 class 并重算指纹归并，历史数据自愈，无需清表；跨小时桶设备 IP 明细同步 union
 - **取数策略 store-only（2026-12-01）**：24h/7d 强制只读本地预聚合表，永不回落 Graylog——实时拉 24h/7d 必超前端 axios 15s 超时；表空时返回空集 + `window_desc.source=store_empty`（前端提示"数据生成中"），采集出错为 `store_error`。仅 1h 在预聚合不可用时回落实时（数据量小可秒回）

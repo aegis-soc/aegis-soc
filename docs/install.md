@@ -344,6 +344,21 @@ done
 只跑本版本新增的也可以——例如「告警来源 IP 白名单」只需 `sql/migrate_20261111_system_setting.sql`。
 迁移不会改老数据：本次只新增 `system_setting` 表。
 
+**新表 `lba_device_registry`（LBA 设备台账，2026-12-06）**：全新部署由 `sql/init.sql` 建好；
+已有部署两种方式任选其一——执行 `sql/init.sql` 里该表的 `CREATE TABLE IF NOT EXISTS`
+（幂等），或直接跳过：后端启动自举 `Base.metadata.create_all` 会自动补建缺失表。
+
+建表后**跑一次设备回填**，否则登录行为页的「识别终端数量」会显示「候选集，待回填」：
+
+```bash
+docker compose exec api python -m app.cli.backfill_lba_devices            # 增量补齐
+docker compose exec api python -m app.cli.backfill_lba_devices --dry-run  # 先看规模
+docker compose exec api python -m app.cli.backfill_lba_devices --rebuild  # 清空重建
+```
+
+回填只读 `lba_user_hourly`，按 `(用户, 物理终端)` 归并后写入台账；幂等，重复执行结果一致。
+规模参考：1 万用户 / 10 万小时行，通常 10–60 秒完成。之后由采集轮增量维护，不用再跑。
+
 ### 10.4 重建镜像并重启
 
 ```bash

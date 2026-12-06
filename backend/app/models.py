@@ -622,6 +622,42 @@ class LbaUserHourly(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
 
 
+class LbaDeviceRegistry(Base):
+    """LBA 设备台账：一台**物理终端**一行（用户 × 终端类型）。
+
+    为什么单独建表（2026-12-06）：概览的「识别设备数量」原先从
+    ``lba_user_hourly.devices`` 的 JSON 明细里现算，只能覆盖前 300 个候选用户
+    （``CANDIDATE_USER_LIMIT``），既拿不到真实台数，又和全量的活跃用户数口径
+    打架（用户 6000 / 设备 300）。设备是**低基数慢变化**数据，正确做法是写入时
+    维护台账、读取时一条 ``COUNT``——统计不该去解析明细 JSON。
+
+    口径：``device_key = sha1(username|terminal_class)``，不含浏览器与版本，
+    同一台笔记本换浏览器/升级版本不产生新设备；``terminal_class`` 只分
+    pc / mobile / other / unknown（飞书客户端并入对应终端类型）。
+    """
+    __tablename__ = "lba_device_registry"
+    __table_args__ = (
+        UniqueConstraint("username", "device_key", name="uk_lba_device"),
+        Index("idx_lba_device_last_seen", "last_seen"),
+        Index("idx_lba_device_terminal", "terminal_class"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(64), nullable=False)
+    device_key: Mapped[str] = mapped_column(String(64), nullable=False)      # sha1(username|terminal)
+    terminal_class: Mapped[str] = mapped_column(String(16), nullable=False, default="unknown")
+    ua_class: Mapped[str | None] = mapped_column(String(24), nullable=True)  # 细分类型（展示用）
+    browser: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    browser_ver: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    ua_raw: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    browsers: Mapped[str | None] = mapped_column(Text, nullable=True)        # JSON 去重浏览器集合
+    managed: Mapped[str] = mapped_column(String(16), nullable=False, default="unknown")
+    first_seen: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    last_seen: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
 class EdgeEventHourly(Base):
     """边界安全产品（IPS/WAF/NTA）：源 × 小时预聚合行（edge-collector 落库）。
 

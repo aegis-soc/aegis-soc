@@ -75,10 +75,10 @@ const IPS = {
 const USERS = [
   { username: 'zhangsan', risk: 'low', fails: 0, risk_reasons: [], device_count: 1, device_types: ['pc'], ip_count_7d: 3, country_count_7d: 1, country: '中国', pending_events: 0, last_active: ago(5 * 60000) },
   { username: 'lisi', risk: 'high', fails: 14, risk_reasons: ['401/403 失败 14 次（阈值 10）', '跨 2 个国家/地区（阈值 2）'], device_count: 2, device_types: ['feishu', 'pc'], ip_count_7d: 4, country_count_7d: 2, country: '中国', pending_events: 3, last_active: ago(11 * 60000) },
-  { username: 'wangwu', risk: 'medium', fails: 1, risk_reasons: ['公网设备 3 台（阈值 3）'], device_count: 3, device_types: ['pc', 'mobile', 'feishu'], ip_count_7d: 2, country_count_7d: 1, country: '中国', pending_events: 1, last_active: ago(38 * 60000) },
+  { username: 'wangwu', risk: 'medium', fails: 1, risk_reasons: ['公网客户端指纹 3 个（终端×浏览器，阈值 3）'], device_count: 3, device_types: ['pc', 'mobile', 'feishu'], ip_count_7d: 2, country_count_7d: 1, country: '中国', pending_events: 1, last_active: ago(38 * 60000) },
   { username: 'zhaoliu', risk: 'low', fails: 0, risk_reasons: [], device_count: 1, device_types: ['mobile'], ip_count_7d: 2, country_count_7d: 1, country: '中国', pending_events: 0, last_active: ago(2 * 3600000) },
   { username: 'chenyi', risk: 'high', fails: 12, risk_reasons: ['401/403 失败 12 次（阈值 10）', '跨 2 个国家/地区（阈值 2）'], device_count: 2, device_types: ['pc', 'mobile'], ip_count_7d: 5, country_count_7d: 2, country: '俄罗斯', pending_events: 2, last_active: ago(52 * 60000) },
-  { username: 'sunqi', risk: 'medium', fails: 2, risk_reasons: ['公网设备 3 台（阈值 3）'], device_count: 3, device_types: ['mobile', 'feishu'], ip_count_7d: 3, country_count_7d: 1, country: '德国', pending_events: 1, last_active: ago(75 * 60000) },
+  { username: 'sunqi', risk: 'medium', fails: 2, risk_reasons: ['公网客户端指纹 3 个（终端×浏览器，阈值 3）'], device_count: 3, device_types: ['mobile', 'feishu'], ip_count_7d: 3, country_count_7d: 1, country: '德国', pending_events: 1, last_active: ago(75 * 60000) },
 ]
 
 function mockTimeline(username) {
@@ -168,10 +168,20 @@ export const lbaApi = {
           range,
           active_users: 2386,
           devices_total: 4820,
+          device_scope: 'registry',
           pending_anomaly_users: 16,
           high_risk_users: 3,
           client_breakdown: USERS.reduce((acc, u) => {
-            for (const t of (u.device_types || [])) acc[t] = (acc[t] || 0) + 1
+            // 物理终端口径：飞书客户端并入 pc / mobile，mock 与后端保持一致
+            const TERMINAL = {
+              pc: 'pc', feishu: 'pc', feishu_pc: 'pc',
+              mobile: 'mobile', feishu_mobile: 'mobile', tablet: 'mobile',
+              other: 'other',
+            }
+            for (const t of (u.device_types || [])) {
+              const k = TERMINAL[t] || 'unknown'
+              acc[k] = (acc[k] || 0) + 1
+            }
             return acc
           }, {}),
           country_breakdown: USERS.reduce((acc, u) => {

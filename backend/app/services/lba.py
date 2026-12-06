@@ -6,8 +6,10 @@ LBA 只消费 ``source_code=ztna`` 的流，按用户/设备/IP 维度聚合，�
 v1 口径（契约里依赖事件引擎的字段先给安全默认值，lba-collector 落地后替换）：
 - ``pending_events`` 恒 0（风险事件引擎未实现）；
 - ``risk_history`` 恒空列表；
-- ``devices_total`` 用 7d 去重口径代替「累计」（无累计表）；
-- 风险等级是**启发式**：跨 IP / 跨国家 / 多设备 → medium/high，只做提示不下结论；
+- ``devices_total`` = 窗口内活跃的**物理终端**台数，读 ``lba_device_registry``
+  台账（2026-12-06 起；此前从 hourly 的 devices JSON 现算，被候选集 300 截断）；
+- 风险等级是**启发式**：跨 IP / 跨国家 / 多客户端指纹 → medium/high，只做提示不下结论
+  （报表台数按物理终端，风险信号仍按「终端类型 × 浏览器」指纹，两套口径刻意并存）；
 - 真机约束：网关对认证失败也回 200，status_code 不能区分认证成败，风险判定
   不依赖它；``employee_*`` 仅部分消息携带，匿名消息不进用户维度聚合。
 """
@@ -28,7 +30,7 @@ from app.cache import cache
 from app.common import BizError
 from app.database import utcnow
 from app.config import settings as default_settings
-from app.models import LbaCollectState, LbaUserHourly
+from app.models import LbaCollectState, LbaDeviceRegistry, LbaUserHourly
 from app.services import geoip, lba_whitelist, patrol
 
 import ipaddress
@@ -44,8 +46,9 @@ UA_CLASSES = {"feishu_mobile", "feishu_pc", "mobile", "pc", "feishu", "tablet", 
 COOP_CLIENTS = {"feishu", "feishu_mobile", "feishu_pc"}   # 飞书全系 = 协同客户端
 _FEISHU_UA_WORDS = ("lark", "feishu")                     # 不区分大小写
 _MOBILE_UA_WORDS = ("mobile", "iphone", "ipad", "android", "openharmony")
-# 客户端分布展示顺序（overview.client_breakdown 按此排序，零值不返回）
-CLIENT_ORDER = ("feishu_mobile", "feishu_pc", "mobile", "pc", "feishu", "tablet", "unknown")
+# 客户端分布展示顺序：2026-12-06 起按**物理终端**统计（pc/mobile/other），
+# 细分客户端类型仍存在设备卡里（browsers / ua_class），但不参与台数统计。
+CLIENT_ORDER = ("pc", "mobile", "other", "unknown")
 
 # 窗口与限额：页面按需选 1 小时 / 24 小时 / 7 天 / 30 天，全部读本地预聚合；
 # 单次聚合最多拉 5000 条，配合缓存控制 MCP 压力
@@ -148,19 +151,48 @@ def ua_class_of(record: dict[str, Any]) -> str:
     return "unknown"
 
 
-def device_key_of(username: str, ua_class: str, browser: str, browser_ver: str) -> str:
-    """设备指纹：sha1(username + ua_class + browser + 主版本)，口径同 spec §3.4。"""
-    raw = f"{username}|{ua_class}|{browser}|{browser_ver}"
+def terminal_class_of(ua_class: str) -> str:
+    """细分客户端类型 → **物理终端类型**（2026-12-06 用户定义）。
+
+    产品口径：报表里的「设备台数」指的是物理终端，一台笔记本上装 Chrome、
+    Edge、飞书客户端，升级多少次版本，都还是同一台。所以统计粒度只保留
+    pc / mobile / other / unknown 四类，飞书全系按 pc/mobile 归并。
+    """
+    value = str(ua_class or "").strip().lower()
+    if value in ("pc", "feishu", "feishu_pc"):
+        return "pc"
+    if value in ("mobile", "feishu_mobile", "tablet"):
+        return "mobile"
+    if value == "other":
+        return "other"
+    return "unknown"
+
+
+def device_key_of(username: str, terminal_class: str) -> str:
+    """物理终端指纹：sha1(username + 终端类型)。
+
+    2026-12-06 前含 ``browser + browser_ver``，浏览器升一个小版本就算新设备，
+    台数虚高且与服务端「物理终端」口径不符；现在只按用户 × 终端类型。
+    """
+    raw = f"{username}|{terminal_class}"
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
 
-def canonical_device(username: str, dkey: str, meta_d: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """store 设备条目读时归一化（2026-11-29 同一设备分裂两张卡修复）。
+def _browser_label(meta_d: dict[str, Any]) -> str:
+    """浏览器标签：``chrome 120``；缺版本时只留家族名。"""
+    browser = str(meta_d.get("browser") or "").strip()
+    ver = str(meta_d.get("browser_ver") or "").strip()
+    return f"{browser} {ver}".strip() if browser else ""
 
-    背景：设备指纹含 ua_class，worker 容器滚动更新后判定树换版，同一 UA
-    在旧小时桶以 ``feishu``、新桶以 ``feishu_mobile`` 入库 → 指纹不同 →
-    用户详情出现两张同 UA 设备卡。设备 JSON 里存有 ua_raw，读路径按判定树
-    重算 class 并重算指纹，历史数据自愈，无需清表。
+
+def canonical_device(username: str, dkey: str, meta_d: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """store 设备条目读时归一化：统一到**物理终端**指纹（2026-12-06）。
+
+    两件事一起做：
+    1. 按 ``ua_raw`` 重算细分类型（判定树换版后同 UA 曾被拆成两张卡）；
+    2. 指纹从「用户+类型+浏览器+版本」迁到「用户+终端类型」，历史行里的旧
+       指纹在读取时重算，同终端跨浏览器桶合并到一张卡，历史数据自愈无需
+       改表。合并出的 ``browsers`` 供设备卡展示「这台机器用过哪些浏览器」。
     """
     ua_raw = str(meta_d.get("ua_raw") or "").strip()
     old_cls = str(meta_d.get("ua_class") or "").strip().lower()
@@ -168,11 +200,14 @@ def canonical_device(username: str, dkey: str, meta_d: dict[str, Any]) -> tuple[
         cls = classify_ua_raw(ua_raw)
     else:                                # 无 ua_raw 的更老数据：保持原值兜底
         cls = old_cls if old_cls in UA_CLASSES and old_cls != "unknown" else "unknown"
-    if cls == old_cls:
-        return dkey, meta_d
-    new_key = device_key_of(username, cls, str(meta_d.get("browser") or ""),
-                            str(meta_d.get("browser_ver") or ""))
-    return new_key, {**meta_d, "ua_class": cls}
+    terminal = terminal_class_of(cls)
+    new_key = device_key_of(username, terminal)
+    browsers = [str(b) for b in (meta_d.get("browsers") or []) if b]
+    label = _browser_label(meta_d)
+    if label and label not in browsers:
+        browsers.append(label)
+    cmeta = {**meta_d, "ua_class": cls, "terminal_class": terminal, "browsers": browsers}
+    return new_key, cmeta
 
 
 def home_region_of(user: dict[str, Any]) -> tuple[str, bool]:
@@ -363,15 +398,33 @@ def _coop_only(user: dict[str, Any]) -> bool:
 
 
 def _public_device_count(user: dict[str, Any]) -> int:
-    """有公网足迹的设备数：任一 IP 为公网即计入，纯内网设备排除（2026-11-30
-    用户口径「一号多端」风险信号也排除内网）。IP 明细缺失（更老的 store 行
-    ips 为空）时按有公网处理，保守不放过。"""
-    count = 0
+    """有公网足迹的**客户端指纹**数（终端类型 × 浏览器）。
+
+    两套口径刻意不同（2026-12-06）：
+    - **报表台数**按物理终端（``terminal_class``），一台笔记本换浏览器不算新终端；
+    - **风险信号**必须按客户端指纹——终端类型只有 pc/mobile 两类，若按终端计，
+      正常员工「笔记本 + 手机」就顶到阈值，一号多端信号直接失效。盗号者换浏览器、
+      换机器都会改变指纹，这个信号才有区分度。
+
+    公网足迹判定不变：任一 IP 为公网即计入，纯内网终端排除（2026-11-30 口径，
+    内网多端是正常办公形态）；IP 明细缺失（更老的 store 行 ips 为空）时按有公网
+    处理，保守不放过。
+    """
+    prints: set[tuple[str, str]] = set()
     for device in user["devices"].values():
         ips = device.get("ips") or {}
-        if not ips or any(not (m or {}).get("internal", True) for m in ips.values()):
-            count += 1
-    return count
+        if ips and not any(not (m or {}).get("internal", True) for m in ips.values()):
+            continue
+        terminal = (device.get("terminal_class")
+                    or terminal_class_of(str(device.get("ua_class") or "")))
+        browsers = [str(b) for b in (device.get("browsers") or []) if b]
+        if browsers:
+            for label in browsers:
+                prints.add((terminal, label))
+        else:      # 老数据没有 browsers 集合：退回单条浏览器明细
+            prints.add((terminal, f"{device.get('browser') or ''} "
+                                  f"{device.get('browser_ver') or ''}".strip()))
+    return len(prints)
 
 
 def _risk_assessment(stats: dict[str, Any]) -> tuple[str, list[str]]:
@@ -398,7 +451,7 @@ def _risk_assessment(stats: dict[str, Any]) -> tuple[str, list[str]]:
     country_count = stats.get("risk_country_count", stats.get("country_count_7d", 0))
     reasons: list[str] = []
     if public_devices >= HIGH_DEVICE_COUNT:
-        reasons.append(f"公网设备 {public_devices} 台（阈值 {HIGH_DEVICE_COUNT}）")
+        reasons.append(f"公网客户端指纹 {public_devices} 个（终端×浏览器，阈值 {HIGH_DEVICE_COUNT}）")
     if country_count >= HIGH_COUNTRY_COUNT:
         reasons.append(f"跨 {country_count} 个国家/地区（阈值 {HIGH_COUNTRY_COUNT}）")
     if fails >= 10:
@@ -406,7 +459,8 @@ def _risk_assessment(stats: dict[str, Any]) -> tuple[str, list[str]]:
     if reasons:
         return "high", reasons
     if public_devices >= MEDIUM_DEVICE_COUNT:
-        return "medium", [f"公网设备 {public_devices} 台（阈值 {MEDIUM_DEVICE_COUNT}）"]
+        return "medium", [f"公网客户端指纹 {public_devices} 个"
+                          f"（终端×浏览器，阈值 {MEDIUM_DEVICE_COUNT}）"]
     return "low", []
 
 
@@ -474,12 +528,17 @@ def _aggregate(db: Session | None, cfg: PatrolConfig, now: datetime,
             ip_entry["first_seen"] = min(ip_entry["first_seen"], rec["seen_at"])
             ip_entry["last_seen"] = max(ip_entry["last_seen"], rec["seen_at"])
             ip_entry["clients"].add(rec["ua_class"])
-        dkey = device_key_of(name, rec["ua_class"], rec["browser"], rec["browser_ver"])
+        dkey = device_key_of(name, terminal_class_of(rec["ua_class"]))
         device = user["devices"].setdefault(dkey, {
-            "device_key": dkey, "ua_class": rec["ua_class"], "browser": rec["browser"],
-            "browser_ver": rec["browser_ver"], "managed": "unknown",
+            "device_key": dkey, "ua_class": rec["ua_class"],
+            "terminal_class": terminal_class_of(rec["ua_class"]),
+            "browser": rec["browser"], "browser_ver": rec["browser_ver"],
+            "managed": "unknown", "browsers": [],
             "ua_raw": rec["ua_raw"], "last_active": rec["seen_at"], "ips": {}})
         device["last_active"] = max(device["last_active"], rec["seen_at"])
+        label = _browser_label({"browser": rec["browser"], "browser_ver": rec["browser_ver"]})
+        if label and label not in device["browsers"]:
+            device["browsers"].append(label)
         if rec["src_ip"]:
             device["ips"][rec["src_ip"]] = user["ip_7d"][rec["src_ip"]]
 
@@ -619,10 +678,19 @@ def _users_from_store(db: Session, now: datetime, window: timedelta,
                 # 老版本 store 行的设备 JSON 没有 ips/managed——补默认值，
                 # 设备卡片 payload 才能安全渲染（KeyError 'ips' 修复）
                 user["devices"][ckey] = {
-                    "device_key": ckey, "managed": "unknown", "ips": {}, **cmeta}
+                    "device_key": ckey, "managed": "unknown", "ips": {}, **cmeta,
+                    "browsers": list(cmeta.get("browsers") or [])}
                 continue
+            # 浏览器集合取并集：一台物理终端用过的浏览器都留在卡里
+            for label in (cmeta.get("browsers") or []):
+                if label not in old.setdefault("browsers", []):
+                    old["browsers"].append(label)
             if str(cmeta.get("last_active") or "") > str(old.get("last_active") or ""):
                 old["last_active"] = cmeta.get("last_active")
+                # 展示用明细跟随最近一次活跃：终端类型不变，浏览器可能换了
+                for field in ("ua_class", "ua_raw", "browser", "browser_ver"):
+                    if cmeta.get(field):
+                        old[field] = cmeta[field]
             for ip, dip in (cmeta.get("ips") or {}).items():
                 o = old.setdefault("ips", {}).setdefault(ip, dict(dip))
                 if o is dip:
@@ -673,8 +741,13 @@ def _store_global_stats(db: Session, now: datetime, window: timedelta) -> dict[s
     活跃用户数、请求总量这类"全量才准"的数字用 COUNT(DISTINCT)/SUM 直接让
     MySQL 扫列，不解析 JSON；画像分布和风险清单才用候选集近似。失败时回退
     到候选集计算，绝不让统计接口 500。
+
+    设备台数（2026-12-06）改读 ``lba_device_registry`` 台账：一台物理终端一行，
+    ``last_seen >= 窗口起点`` 即窗口内活跃。台账未回填（0 行）时返回空 dict，
+    调用方回退候选集口径并在 ``device_scope`` 里标明，避免把 0 当成真实值。
     """
     start = now - window
+    stats: dict[str, int] = {}
     try:
         row = db.query(
             func.count(func.distinct(LbaUserHourly.username)).label("users"),
@@ -684,12 +757,26 @@ def _store_global_stats(db: Session, now: datetime, window: timedelta) -> dict[s
             LbaUserHourly.bucket >= start - timedelta(hours=1),
             LbaUserHourly.bucket <= now,
         ).one()
-        return {"active_users": int(row.users or 0),
-                "requests_total": int(row.requests or 0),
-                "rows": int(row.rows or 0)}
+        stats.update({"active_users": int(row.users or 0),
+                      "requests_total": int(row.requests or 0),
+                      "rows": int(row.rows or 0)})
     except Exception:
         logger.warning("LBA 全局统计失败，回退候选集口径", exc_info=True)
         return {}
+    try:
+        device_rows = (db.query(LbaDeviceRegistry.terminal_class,
+                                func.count(LbaDeviceRegistry.id))
+                       .filter(LbaDeviceRegistry.last_seen >= start)
+                       .group_by(LbaDeviceRegistry.terminal_class).all())
+        total = sum(int(n or 0) for _cls, n in device_rows)
+        if total > 0:
+            stats["devices_total"] = total
+            stats["device_breakdown"] = {str(cls or "unknown"): int(n or 0)
+                                         for cls, n in device_rows}
+    except Exception:
+        # 老库还没建表/未回填：不影响用户数，交给调用方回退
+        logger.warning("LBA 设备台账统计失败，设备数回退候选集口径", exc_info=True)
+    return stats
 
 
 def _collect_users(db: Session | None, cfg: PatrolConfig, now: datetime,
@@ -754,6 +841,9 @@ def _device_payload(device: dict[str, Any]) -> dict[str, Any]:
     return {
         "device_key": device.get("device_key") or "",
         "ua_class": device.get("ua_class") or "",
+        "terminal_class": device.get("terminal_class") or terminal_class_of(
+            device.get("ua_class") or ""),
+        "browsers": [str(b) for b in (device.get("browsers") or []) if b],
         "browser": device.get("browser") or "",
         "browser_ver": device.get("browser_ver") or "",
         "managed": device.get("managed") or "unknown",
@@ -795,11 +885,21 @@ def login_overview(db: Session | None = None, range_key: str = "",
         global_stats = _store_global_stats(db, now, window) if db is not None else {}
         device_keys = {d["device_key"] for u in users for d in u["devices"].values()}
         pending = [u for u in users if u["risk"] in ("medium", "high")]
-        # 客户端分布：窗口内设备数按判定树类型统计（飞书移动/飞书PC/移动/PC…）
-        breakdown: dict[str, int] = {}
+        # 设备台数优先读台账（全量、物理终端口径）；台账 0 行说明老库还没回填，
+        # 退回候选集口径并显式标记 device_scope，避免 300 被当成真实台数。
+        candidate_breakdown: dict[str, int] = {}
         for u in users:
             for d in u["devices"].values():
-                breakdown[d["ua_class"]] = breakdown.get(d["ua_class"], 0) + 1
+                cls = d.get("terminal_class") or terminal_class_of(d.get("ua_class"))
+                candidate_breakdown[cls] = candidate_breakdown.get(cls, 0) + 1
+        if global_stats.get("devices_total"):
+            devices_total = int(global_stats["devices_total"])
+            breakdown = global_stats.get("device_breakdown") or {}
+            device_scope = "registry"
+        else:
+            devices_total = len(device_keys)
+            breakdown = candidate_breakdown
+            device_scope = "candidates"
         # 国家/地区分布（总报表环形图）：按 AI 预判常住地统计用户数——
         # 常驻用户一般单归属地，一眼看出整体用户地域构成；多归属地用户计入
         # 其最高频归属，与异常列表"AI预判常住地"列口径一致。
@@ -811,7 +911,8 @@ def login_overview(db: Session | None = None, range_key: str = "",
             "range": range_key,
             "active_users": (global_stats.get("active_users")
                              or len({u["username"] for u in users})),
-            "devices_total": len(device_keys),
+            "devices_total": devices_total,
+            "device_scope": device_scope,
             "client_breakdown": {k: breakdown[k] for k in CLIENT_ORDER if breakdown.get(k)},
             "country_breakdown": dict(sorted(country_breakdown.items(), key=lambda kv: -kv[1])),
             "pending_anomaly_users": len(pending),

@@ -275,10 +275,11 @@ const sourceLabel = computed(() => {
   return t('lba.source.live')
 })
 
-// 客户端分布（判定树：飞书移动/飞书PC/移动/PC…），窗口内设备数
+// 终端类型分布（物理终端口径：PC / 移动 / 其他，2026-12-06 起不再按客户端细分）
+// 客户端细分仍保留在用户详情设备卡里（browsers 集合），但不参与台数统计
 const clientBreakdown = computed(() => {
   const cb = overview.value.client_breakdown || {}
-  const order = ['feishu_mobile', 'feishu_pc', 'mobile', 'pc', 'feishu', 'tablet', 'unknown']
+  const order = ['pc', 'mobile', 'other', 'unknown']
   return order.filter((k) => cb[k]).map((k) => ({
     type: k, count: cb[k], label: pick('lba.detail.deviceClassValue', k),
   }))
@@ -303,9 +304,14 @@ const homeRegionTag = (row) => {
 
 const kpiCards = computed(() => {
   const suffix = range.value ? `（${t('lba.range.' + range.value)}）` : ''
+  // 台账未回填时后端回退候选集口径（device_scope=candidates），必须在卡上标出来，
+  // 否则又是一个「6000 用户 / 300 设备」的误读
+  const devicesLabel = overview.value.device_scope === 'candidates'
+    ? `${t('lba.kpi.devices')}（${t('lba.kpi.devicesFallback')}）`
+    : t('lba.kpi.devices')
   return [
     { key: 'active', value: overview.value.active_users ?? '-', label: t('lba.kpi.activeUsers') + suffix, tone: '' },
-    { key: 'devices', value: overview.value.devices_total ?? '-', label: t('lba.kpi.devices') + suffix, tone: '' },
+    { key: 'devices', value: overview.value.devices_total ?? '-', label: devicesLabel + suffix, tone: '' },
     { key: 'pending', value: overview.value.pending_anomaly_users ?? '-', label: t('lba.kpi.pendingUsers') + suffix, tone: 'warn' },
     { key: 'high', value: overview.value.high_risk_users ?? '-', label: t('lba.kpi.highRiskUsers') + suffix, tone: 'danger' },
   ]

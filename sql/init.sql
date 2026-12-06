@@ -516,6 +516,30 @@ CREATE TABLE IF NOT EXISTS `lba_user_hourly` (
   KEY `idx_lba_user_hour_last_active` (`last_active`)
 ) ENGINE=InnoDB COMMENT='LBA 用户小时聚合';
 
+-- LBA 设备台账：一台物理终端一行（user × terminal_class）
+-- 台账让「识别设备数量」成为一条 COUNT，不再解析 lba_user_hourly.devices JSON；
+-- device_key = sha1(username|terminal_class)，不含浏览器与版本（2026-12-06）。
+CREATE TABLE IF NOT EXISTS `lba_device_registry` (
+  `id`             BIGINT       NOT NULL AUTO_INCREMENT,
+  `username`       VARCHAR(64)  NOT NULL COMMENT '账号',
+  `device_key`     VARCHAR(64)  NOT NULL COMMENT 'sha1(username|terminal_class)',
+  `terminal_class` VARCHAR(16)  NOT NULL DEFAULT 'unknown' COMMENT 'pc/mobile/other/unknown',
+  `ua_class`       VARCHAR(24)  NULL COMMENT '细分客户端类型（展示用）',
+  `browser`        VARCHAR(32)  NULL,
+  `browser_ver`    VARCHAR(16)  NULL,
+  `ua_raw`         VARCHAR(512) NULL,
+  `browsers`       TEXT         NULL COMMENT 'JSON 该终端用过的浏览器集合',
+  `managed`        VARCHAR(16)  NOT NULL DEFAULT 'unknown',
+  `first_seen`     DATETIME     NOT NULL COMMENT '首次活跃（UTC）',
+  `last_seen`      DATETIME     NOT NULL COMMENT '最后活跃（UTC），窗口统计走此列',
+  `created_at`     DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updated_at`     DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_lba_device` (`username`, `device_key`),
+  KEY `idx_lba_device_last_seen` (`last_seen`),
+  KEY `idx_lba_device_terminal` (`terminal_class`)
+) ENGINE=InnoDB COMMENT='LBA 设备台账（物理终端）';
+
 -- LBA 加白规则（读时匹配，命中不参与风险统计；缓存键带规则指纹，改规则立即生效）
 CREATE TABLE IF NOT EXISTS `lba_whitelist_rule` (
   `id`          BIGINT      NOT NULL AUTO_INCREMENT,

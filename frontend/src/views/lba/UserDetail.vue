@@ -69,8 +69,17 @@
       <el-empty v-if="!detail.devices || !detail.devices.length" />
       <div v-for="dev in detail.devices" :key="dev.device_key" class="device-card">
         <div class="device-head">
-          <el-tag :type="dev.ua_class.startsWith('feishu') ? 'success' : 'info'">{{ pick('lba.detail.deviceClassValue', dev.ua_class) }}</el-tag>
-          <span class="device-browser">{{ pick('lba.detail.browserValue', dev.browser) }} {{ dev.browser_ver }}</span>
+          <!-- 2026-12-06 起设备卡按物理终端展示：一台机器一张卡，卡内列出用过的浏览器 -->
+          <el-tag :type="(dev.terminal_class || 'unknown') === 'mobile' ? 'success' : 'info'">
+            {{ pick('lba.detail.deviceClassValue', dev.terminal_class || 'unknown') }}
+          </el-tag>
+          <span class="device-browser">
+            <el-tag v-for="b in (dev.browsers || [])" :key="b" size="small" effect="plain"
+              style="margin-right: 4px">{{ b }}</el-tag>
+            <span v-if="!(dev.browsers || []).length">
+              {{ pick('lba.detail.browserValue', dev.browser) }} {{ dev.browser_ver }}
+            </span>
+          </span>
           <el-tag size="small" :type="dev.managed === 'managed' ? 'success' : 'info'">{{ pick('lba.detail.managedValue', dev.managed) }}</el-tag>
           <span class="dim" style="margin-left: auto">{{ t('lba.detail.lastActive') }}: {{ dev.last_active }}</span>
         </div>
@@ -248,7 +257,7 @@ onMounted(() => {
 .device-card { border: 1px solid #ebeef5; border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; }
 .device-card:last-child { margin-bottom: 0; }
 .device-head { display: flex; align-items: center; gap: 8px; }
-.device-browser { font-weight: 500; }
+.device-browser { font-weight: 500; display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .mono { font-family: Consolas, Monaco, monospace; font-size: 12px; }
 .domain { color: #67c23a; margin-left: 6px; }
 .url { color: #409eff; margin-left: 6px; }

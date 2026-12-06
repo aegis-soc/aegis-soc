@@ -4,6 +4,7 @@ MCP 取数层 mock 掉（``patrol._fetch_stream``），只测合并与读数逻�
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timedelta
 
@@ -306,8 +307,9 @@ def test_store_device_merge_across_classification_versions(db, monkeypatch):
     la_new = (bucket_new + timedelta(minutes=10)).isoformat(sep=" ")
     ua = ("Mozilla/5.0 (Linux; Android 16; PLA110) AppleWebKit/537.36 "
           "Chrome/144.0.7559.59 Mobile Safari/537.36 Lark/8.7.8")
-    legacy_key = lba.device_key_of("zhang", "feishu", "chrome", "144")
-    new_key = lba.device_key_of("zhang", "feishu_mobile", "chrome", "144")
+    # 历史存储里的旧指纹（2026-12-06 前含浏览器与版本）：同一台手机的两个桶
+    legacy_key = hashlib.sha1(b"zhang|feishu|chrome|144").hexdigest()
+    new_key = hashlib.sha1(b"zhang|feishu_mobile|chrome|144").hexdigest()
     assert legacy_key != new_key
 
     r_old = LbaUserHourly(username="zhang", bucket=bucket_old, requests=1,

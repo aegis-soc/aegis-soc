@@ -49,10 +49,30 @@ def test_ua_class_of_follows_decision_tree():
 
 
 def test_device_key_stable_and_identity_sensitive():
-    a = lba.device_key_of("lisi", "pc", "chrome", "120")
-    b = lba.device_key_of("lisi", "pc", "chrome", "120")
-    c = lba.device_key_of("lisi", "mobile", "chrome", "120")
-    assert a == b and a != c and len(a) == 40
+    """物理终端指纹：同用户同类终端稳定；跨用户/跨终端类型必须不同。"""
+    a = lba.device_key_of("lisi", "pc")
+    b = lba.device_key_of("lisi", "pc")
+    c = lba.device_key_of("lisi", "mobile")
+    d = lba.device_key_of("wang", "pc")
+    assert a == b and len(a) == 40
+    assert a != c and a != d
+
+
+def test_terminal_class_merges_feishu_into_physical_endpoint():
+    """报表台数按物理终端：飞书客户端并入对应 pc / mobile，不再单算一类。"""
+    assert lba.terminal_class_of("pc") == "pc"
+    assert lba.terminal_class_of("feishu") == "pc"
+    assert lba.terminal_class_of("feishu_pc") == "pc"
+    assert lba.terminal_class_of("mobile") == "mobile"
+    assert lba.terminal_class_of("feishu_mobile") == "mobile"
+    assert lba.terminal_class_of("tablet") == "mobile"
+    assert lba.terminal_class_of("other") == "other"
+    assert lba.terminal_class_of("") == "unknown"
+    # 同一台笔记本上 Chrome 与飞书客户端 → 同一个指纹（一台终端）
+    assert lba.device_key_of("lisi", lba.terminal_class_of("pc")) == \
+        lba.device_key_of("lisi", lba.terminal_class_of("feishu_pc"))
+    # 版本号不参与指纹：浏览器升级不产生新终端
+    assert lba.device_key_of("lisi", "pc") == lba.device_key_of("lisi", "pc")
 
 
 def test_record_username_anonymous_excluded():
@@ -89,9 +109,19 @@ def test_norm_records_domain_extraction(monkeypatch):
 
 
 def test_classify_risk_thresholds():
-    """2026-11-30 设备口径：跨 IP 信号等价于有公网足迹的设备数。"""
-    def device(*ips, internal=False):
-        return {"ips": {ip: {"internal": internal} for ip in ips} if ips else {}}
+    """风险信号口径：有公网足迹的**客户端指纹**数（终端类型 × 浏览器）。
+
+    2026-12-06 起报表台数改按物理终端，但风险仍按客户端指纹——终端类型只有
+    pc/mobile，按终端计正常员工 2 台就顶阈值，信号会失效。
+    """
+    def device(*ips, internal=False, browser="chrome 131", terminal="pc"):
+        return {"terminal_class": terminal, "browsers": [browser],
+                "ips": {ip: {"internal": internal} for ip in ips} if ips else {}}
+
+    def devices(n, *, internal=False, terminal="pc"):
+        """n 台同终端不同浏览器的指纹（模拟号内多客户端）。"""
+        return [device("8.8.8.1", internal=internal, terminal=terminal,
+                       browser=f"chrome {100 + i}") for i in range(n)]
 
     def stats(ip=1, country=1, devices=(), fail=0):
         return {"ip_count_7d": ip, "country_count_7d": country,
@@ -100,23 +130,29 @@ def test_classify_risk_thresholds():
     assert lba._classify_risk(stats()) == "low"
     assert lba._classify_risk(stats(country=2)) == "high"
     assert lba._classify_risk(stats(fail=10)) == "high"
-    # 设备口径：≥3 台有公网足迹设备 → medium，≥5 → high
-    assert lba._classify_risk(stats(devices=[device("8.8.8.1")] * 3)) == "medium"
-    assert lba._classify_risk(stats(devices=[device("8.8.8.1")] * 5)) == "high"
-    assert lba._classify_risk(stats(devices=[device("8.8.8.1")] * 2)) == "low"
+    # 指纹口径：≥3 个 → medium，≥5 → high，2 个 → low（笔记本+手机是正常形态）
+    assert lba._classify_risk(stats(devices=devices(3))) == "medium"
+    assert lba._classify_risk(stats(devices=devices(5))) == "high"
+    assert lba._classify_risk(stats(devices=devices(2))) == "low"
+    # 一台物理终端用 3 个浏览器 = 3 个指纹（同终端多客户端仍是风险信号）
+    multi = [{"terminal_class": "pc", "browsers": ["chrome 131", "edge 131", "firefox 120"],
+              "ips": {"8.8.8.1": {"internal": False}}}]
+    assert lba._classify_risk(stats(devices=multi)) == "medium"
     # 漫游豁免（2026-11-30）：同一台设备 N 个公网 IP，不计跨 IP 风险
     assert lba._classify_risk(stats(ip=5, devices=[device(
         "58.1.1.1", "58.1.2.2", "119.3.4.5", "223.5.5.1", "1.2.4.8")])) == "low"
-    # 混合：1 台漫游设备 + 2 台固定设备 → 设备数 3 → medium
+    # 混合：1 台漫游设备 + 2 台固定设备 → 指纹 3 个 → medium
     assert lba._classify_risk(stats(ip=5, devices=[
-        device("58.1.1.1", "58.1.2.2", "119.3.4.5"),
-        device("58.2.1.1"), device("58.3.1.1")])) == "medium"
+        device("58.1.1.1", "58.1.2.2", "119.3.4.5", browser="chrome 131"),
+        device("58.2.1.1", browser="edge 131"),
+        device("58.3.1.1", browser="firefox 120")])) == "medium"
     # 纯内网设备不计入（内网多端是正常办公形态）
-    assert lba._classify_risk(stats(devices=[device("10.0.0.1", internal=True)] * 3)) == "low"
+    assert lba._classify_risk(stats(devices=devices(3, internal=True))) == "low"
     # 全内网访问（0 公网 IP）：无公网足迹，跨 IP/跨国/多端均不计风险
-    assert lba._classify_risk(stats(ip=0, devices=[device("10.0.0.1", internal=True)] * 3)) == "low"
+    assert lba._classify_risk(stats(ip=0, devices=devices(3, internal=True))) == "low"
     # ips 缺失（更老的 store 行）按有公网保守处理，不放过
-    assert lba._classify_risk(stats(devices=[device()] * 3)) == "medium"
+    assert lba._classify_risk(stats(
+        devices=[device(browser=f"chrome {100 + i}") for i in range(3)])) == "medium"
 
 
 def test_is_public_ip():
@@ -210,7 +246,8 @@ def test_overview_contract(client, auth_headers, lba_users):
     assert data["range"] == "24h"                 # 默认 24h 窗口
     assert data["active_users"] == 2
     assert data["devices_total"] == 2
-    assert data["client_breakdown"] == {"pc": 1, "feishu": 1}   # 客户端分布（fixture 设备类型）
+    # 终端类型分布：物理终端口径，feishu 客户端并入 PC（fixture 两人各一台）
+    assert data["client_breakdown"] == {"pc": 2}
     assert data["pending_anomaly_users"] == 1
     assert data["high_risk_users"] == 1
     assert data["requests_total"] == 15           # 10 + 5
@@ -287,15 +324,21 @@ def test_coop_client_feishu_multi_ip_not_high_risk(monkeypatch):
     assert u["ip_count_7d"] == 5 and u["coop_only"] is True
     assert u["risk"] == "low"                    # 5 个公网 IP 也不判风险
 
-    # 混合客户端（飞书 + 浏览器）：不再豁免，但只有 2 台设备 → 仍 low（设备口径）
+    # 混合客户端（飞书 + 浏览器）：不再豁免，但两者是同一台物理终端 → 仍 low
     recs.append(_rec("zhang", ip="58.1.2.99", ts=now - timedelta(hours=6)))
     users, _ = lba._aggregate(None, None, now)
     assert users[0]["coop_only"] is False and users[0]["risk"] == "low"
+    assert users[0]["device_count"] == 1        # 换浏览器不产生新终端（2026-12-06 口径）
 
-    # 再加第三台设备（另一浏览器指纹）→ 设备数达 medium 阈值
+    # 再加两台不同终端（手机 + 另一浏览器）→ 公网客户端指纹 3 个，达 medium 阈值
     recs.append(_rec("zhang", ip="58.1.2.100", ts=now - timedelta(hours=7),
+                     ua="Mozilla/5.0 (iPhone; CPU iPhone OS 17_0) Mobile Safari/604.1"))
+    recs.append(_rec("zhang", ip="58.1.2.101", ts=now - timedelta(hours=8),
                      ua="Mozilla/5.0 (Windows NT 10.0) Edg/119.0.0.0"))
     users, _ = lba._aggregate(None, None, now)
+    # 报表台数仍按物理终端：PC 一台 + 手机一台 = 2 台
+    assert users[0]["device_count"] == 2
+    # 风险信号按客户端指纹（pc-feishu / pc-chrome / pc-edge / mobile-safari）
     assert users[0]["risk"] == "medium"
 
 
@@ -353,18 +396,22 @@ def test_fmt_converts_utc_to_beijing():
     assert lba._ts_ms(datetime(1970, 1, 1, 0, 0, 0)) == 0              # epoch 口径不变
 
 
-def test_canonical_device_reclassifies_legacy_feishu():
-    """判定树换版自愈：store 设备条目按 ua_raw 重算 class 与指纹。"""
+def test_canonical_device_normalizes_to_physical_endpoint():
+    """读时归一：旧指纹（含浏览器/版本）与细分 class 一并收敛到物理终端。"""
     ua = "Mozilla/5.0 (Linux; Android 16; PLA110) Chrome/144 Mobile Safari/537.36 Lark/8.7.8"
-    legacy_key = lba.device_key_of("zhang", "feishu", "chrome", "144")
+    legacy_key = lba.device_key_of("zhang", "mobile")
     key, meta = lba.canonical_device("zhang", legacy_key, {
         "ua_class": "feishu", "browser": "chrome", "browser_ver": "144", "ua_raw": ua})
-    assert meta["ua_class"] == "feishu_mobile"
-    assert key == lba.device_key_of("zhang", "feishu_mobile", "chrome", "144")
-    # class 已是新版口径 / 无 ua_raw 的更老数据 → 原样返回不重算
+    assert meta["ua_class"] == "feishu_mobile"      # 细分类型按 UA 重算
+    assert meta["terminal_class"] == "mobile"       # 终端类型归一
+    assert key == lba.device_key_of("zhang", "mobile")
+    assert meta["browsers"] == ["chrome 144"]       # 浏览器集合供设备卡展示
+
+    # 无 ua_raw 的更老数据：保留原细分，终端类型仍按 class 推导
     k2, m2 = lba.canonical_device("zhang", legacy_key, {
         "ua_class": "feishu", "browser": "chrome", "browser_ver": "144"})
-    assert k2 == legacy_key and m2["ua_class"] == "feishu"
+    assert m2["ua_class"] == "feishu" and m2["terminal_class"] == "pc"
+    assert k2 == lba.device_key_of("zhang", "pc")
 
 
 def test_home_region_of_frequency_and_mixed():

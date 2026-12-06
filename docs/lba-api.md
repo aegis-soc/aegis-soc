@@ -15,10 +15,11 @@
   "range": "24h",
   "active_users": 87,
   "devices_total": 89,
+  "device_scope": "registry",
   "pending_anomaly_users": 0,
   "high_risk_users": 0,
   "requests_total": 12653,
-  "client_breakdown": {"feishu_mobile": 62, "pc": 27},
+  "client_breakdown": {"pc": 62, "mobile": 27},
   "country_breakdown": {"中国": 70, "内网": 15, "美国": 2},
   "window_desc": {
     "window": "24h",
@@ -33,7 +34,7 @@
 }
 ```
 
-口径：`active_users` = 窗口内 distinct username；`devices_total` = 窗口内去重设备指纹数（无累计表，v1 降级口径）；`pending_anomaly_users` = 窗口内中/高风险用户数；`requests_total` = 窗口内总请求量；`client_breakdown` = 设备类型分布（判定树四类）；`country_breakdown` = 国家/地区分布（按 AI 预判常住地统计用户数，总报表环形图用）。`window_desc` 是取数诊断：`fetched/records` 为实际从 Graylog 取回并参与聚合的条数，`data_first_seen/data_last_seen` 为数据自身时间跨度——三个窗口结果接近时先看它：跨度 < 窗口说明日志本身就只有这么久（流刚接入），跨度异常则查时间字段映射。
+口径：`active_users` = 窗口内 distinct username；`devices_total` = 窗口内**物理终端**台数（读 `lba_device_registry` 台账，`last_seen >= 窗口起点`，全量准确）；`device_scope` = `registry` / `candidates`（台账未回填时回退候选集口径，页面 KPI 会标注，绝不当真值）；`pending_anomaly_users` = 窗口内中/高风险用户数；`requests_total` = 窗口内总请求量；`client_breakdown` = **终端类型**分布（`pc / mobile / other / unknown`，飞书客户端并入对应终端）；`country_breakdown` = 国家/地区分布（按 AI 预判常住地统计用户数，总报表环形图用）。`window_desc` 是取数诊断：`fetched/records` 为实际从 Graylog 取回并参与聚合的条数，`data_first_seen/data_last_seen` 为数据自身时间跨度——三个窗口结果接近时先看它：跨度 < 窗口说明日志本身就只有这么久（流刚接入），跨度异常则查时间字段映射。
 
 ### GET /lba/login/anomaly-users?risk_level=&page=&page_size=
 
@@ -151,12 +152,12 @@ Redis 缓存：overview/列表 120s、详情 60s）。lba-collector 落地前的
 |---|---|
 | `pending_events` | 恒 `0`（风险事件引擎未实现，契约字段保留） |
 | `risk_history` | 恒 `[]`（同上） |
-| `devices_total` | 7d 设备指纹去重数（无累计表，暂代替「累计」口径） |
+| `devices_total` | 窗口内**物理终端**台数（读 `lba_device_registry` 台账，全量准确） |
 | `home_region` | AI 预判常住地：按用户历史 IP 归属频次取最高频（内网/中国/具体国家/未知）。`home_region_mixed=true` 表示存在多个归属地（异地登录/出差信号），前端标黄提示辅助研判 |
-| `risk` | 启发式（2026-11-30 设备口径）：有公网足迹的设备 ≥5 或跨国家 ≥2 或 24h 401/403 ≥10 → `high`；设备 ≥3 → `medium`；否则 `low`。**同一台设备的多个公网 IP 视为漫游不计风险**（WiFi↔4G 切换）；内网 IP 全程不计。网关对认证失败也回 200，status_code 不可靠，风险判定不依赖它 |
+| `risk` | 启发式（2026-12-06 口径）：有公网足迹的**客户端指纹**（终端类型 × 浏览器）≥5 或跨国家 ≥2 或 24h 401/403 ≥10 → `high`；指纹 ≥3 → `medium`；否则 `low`。**同一台设备的多个公网 IP 视为漫游不计风险**（WiFi↔4G 切换）；内网 IP 全程不计。网关对认证失败也回 200，status_code 不可靠，风险判定不依赖它 |
 | 匿名消息 | `username` 缺失/`-`/`anonymous` 的记录不进用户维度聚合 |
 | UA 派生 | `ua_class` 缺失时从 `ua_raw` 弱派生（feishu/mobile 关键字，否则 pc）；browser/主版本/OS 同 pipeline ztna.rules 口径 |
-| 设备指纹 | `sha1(username|ua_class|browser|browser_ver)`，spec §3.4 口径 |
+| 设备指纹 | 报表台数用 `sha1(username|terminal_class)`（物理终端，只有 pc/mobile/other/unknown）；风险信号用「终端类型 × 浏览器」指纹数——两套口径并存的原因见 lba-design §11.1 |
 
 ## 6. 加白规则接口（2026-12-02）
 
@@ -201,8 +202,10 @@ Redis 缓存：overview/列表 120s、详情 60s）。lba-collector 落地前的
 `GET /lba/login/overview`：
 
 - `active_users`、`requests_total` 仍为全量准确值（SQL `COUNT DISTINCT` / `SUM`）；
-- `devices_total`、`client_breakdown`、`country_breakdown`、`high_risk_users`、`pending_anomaly_users` 基于候选集（默认最多 300 用户：失败倾向 150 + 最近活跃 150）；
-- `window_desc.candidates` 新增：本轮候选用户数，便于诊断。
+- `devices_total`、`client_breakdown` 自 2026-12-06 起读设备台账，**全量准确**，不再受候选集影响；
+- `country_breakdown`、`high_risk_users`、`pending_anomaly_users` 仍基于候选集（默认最多 300 用户：失败倾向 150 + 最近活跃 150）；
+- `window_desc.candidates` 新增：本轮候选用户数，便于诊断；
+- `device_scope`：`registry`（台账口径，正常）/ `candidates`（台账为空，回退候选集，需跑一次回填）。
 
 `GET /lba/login/anomaly-users`：
 
