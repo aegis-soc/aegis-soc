@@ -94,7 +94,7 @@ def upgrade_sqlite_schema(engine: Engine) -> None:
     # 边界分析：未配可信代理白名单时，私网代理源单列存储，不混进攻击 Top 榜。
     # 老库只需补一列，不改历史 src_ips 数据。
     if "edge_event_hourly" in tables:
-        _ensure_columns(engine, "edge_event_hourly", {"proxy_ips": "TEXT"})
+        ensure_columns(engine, "edge_event_hourly", {"proxy_ips": "TEXT"})
 
     if "ioc_indicator" not in tables:
         return
@@ -103,12 +103,12 @@ def upgrade_sqlite_schema(engine: Engine) -> None:
     if "source_type" not in columns or _has_unique_ioc_key(engine, "ioc_indicator"):
         _rebuild_as_history_table(engine, columns)
 
-    _ensure_columns(engine, "ioc_indicator", GEO_COLUMNS)
+    ensure_columns(engine, "ioc_indicator", GEO_COLUMNS)
     _ensure_geo_index(engine)
 
     # 巡检报告后加的 metrics KPI 字段：老库补列即可，不需重建
     if "inspection_report" in inspector.get_table_names():
-        _ensure_columns(engine, "inspection_report", {"metrics": "JSON"})
+        ensure_columns(engine, "inspection_report", {"metrics": "JSON"})
 
 
 def _rebuild_as_history_table(engine: Engine, columns: list[str]) -> None:
@@ -133,8 +133,12 @@ def _rebuild_as_history_table(engine: Engine, columns: list[str]) -> None:
     logger.warning("ioc_indicator 重建完成：同值不再合并，历史记录来源标记为 GRAYLOG/MANUAL")
 
 
-def _ensure_columns(engine: Engine, table: str, columns: dict[str, str]) -> None:
-    """按需 ALTER TABLE ADD COLUMN（SQLite 加列不改数据，成本极低、可重入）。"""
+def ensure_columns(engine: Engine, table: str, columns: dict[str, str]) -> None:
+    """按需 ALTER TABLE ADD COLUMN（SQLite/MySQL 均支持，可重入）。
+
+    生产 MySQL 不走 ``upgrade_sqlite_schema``，由 ``bootstrap._create_missing_tables``
+    显式调用本函数补列——create_all 只建缺失表，不会给已有表加列。
+    """
     existing = set(_columns(engine, table))
     missing = {name: ddl for name, ddl in columns.items() if name not in existing}
     if not missing:

@@ -93,14 +93,18 @@ def _wait_for_tables(max_retries: int = 30, interval: float = 2.0) -> None:
 
 
 def _create_missing_tables() -> None:
-    """为老库补建新版本新增的表（幂等；不修改已存在表）。
+    """为老库补建新版本新增的表/列（幂等；不修改已有数据）。
 
-    注意：这解决「新增表」的升级场景。「已有表加列」仍需手工迁移或重建——
-    create_all 不会给旧表补列。
+    create_all 只建缺失表，不会给已有表加列；新增列统一走
+    ``migrations.ensure_columns`` 按列名判定后 ALTER TABLE ADD COLUMN，
+    MySQL/SQLite 均支持且可重入。
     """
     from app import models  # noqa: F401  确保全部模型注册到 Base.metadata
+    from app.migrations import ensure_columns
 
     Base.metadata.create_all(bind=engine)
+    # 边界分析 C 方案：老库补 proxy_ips 列；新库 init.sql 已含此列，此处幂等跳过
+    ensure_columns(engine, "edge_event_hourly", {"proxy_ips": "TEXT"})
 
 
 def _get_or_create(db: Session, model: type, *, lookup: dict[str, Any], defaults: dict[str, Any]) -> Any:
