@@ -34,7 +34,7 @@ from app.config import settings
 from app.database import utcnow
 from app.engines.validation import check_whitelist, validate_ioc
 from app.models import IocIndicator, PatrolCandidate, PatrolIpRound, PatrolRun
-from app.services import ip_verdict, patrol_settings
+from app.services import ip_verdict, patrol_settings, url_probe
 from app.services.mcp_client import McpError, McpHttpClient, mask_url, parse_tool_result
 from app.services.patrol_settings import PatrolConfig
 
@@ -127,6 +127,12 @@ RULES: dict[str, tuple[str, int, str]] = {
     "high_freq": ("高频访问", 2, "窗口内同源日志条数超过阈值"),
     "multi_stream": ("跨流命中", 2, "同一 IP 同时出现在两条以上日志流"),
     "intel_hit": ("情报命中", 4, "日志字段显示威胁情报 / 网监清单命中"),
+    # URL 扫描特征（IPS/WAF/态感都有 url 字段）。三条规则判的都是「形状」，
+    # 不是单条路径——正常管理员会访问 /admin，运维会看 /phpinfo.php，单条命中
+    # 就判会误封自己人。分类与强特征库见 app/services/url_probe.py。
+    "scan_sensitive_file": ("敏感文件探测", 4, "请求 .env / .git / 整站备份包等正常业务不会访问的路径"),
+    "scan_multi_vector": ("多向量扫描", 4, "同一源 IP 探测多个类别（后台/脚本/备份/配置/CMS），典型扫描器行为"),
+    "scan_dir_bruteforce": ("目录爆破", 4, "同一源 IP 对同一类别探测大量不同路径"),
     # 跨窗规则：单窗永远不达标，靠 patrol_ip_round 的 1h/24h 累计才看得见。
     # 这三条是「慢速攻击」的唯一出口——把攻击速率压到每窗 4 条即可躲过全部单窗阈值。
     "slow_scan": ("慢速扫描（跨窗）", 5, "24 小时内在多个窗口持续低频命中，累计条数超阈值"),
@@ -163,6 +169,12 @@ HIGH_FREQ_THRESHOLD = 50   # 同一 IP 在本窗口内的日志条数
 WAF_REJECT_THRESHOLD = 5   # 同一 IP 窗口内 WAF REJECT 次数
 BRUTE_LOGIN_THRESHOLD = 10 # 同一 IP 窗口内登录页 REJECT 次数
 MAX_CANDIDATES = 200       # 单轮最多落库的候选 IP，防止异常日志把表撑爆
+
+# ---- URL 扫描特征阈值：判「形状」而不是判单条路径 ----
+# 误报边界：管理员点 /admin/login、运维看 /phpinfo.php 都是正常操作。所以要
+# ①跨类别且含敏感类，或 ②同类大量不同路径，或 ③命中正常业务永不访问的文件。
+SCAN_CATEGORIES_MIN = 3    # 窗口内命中的探测器类别数（后台/脚本/备份/配置/CMS）
+SCAN_PATHS_MIN = 6         # 同一类别内的不同路径数（目录爆破特征）
 
 # ---- 跨窗留痕与多尺度阈值：解决「每 5 分钟只判这 5 分钟」的漏检 ----
 # 攻击者把速率压到每窗 4 条，就同时躲过 HIGH_FREQ(50) / WAF_REJECT(5) / BRUTE(10)，
@@ -531,6 +543,10 @@ class Candidate:
     waf_rejects: int = 0     # WAF REJECT 计数
     brute_logins: int = 0    # 登录页 REJECT 计数
     spoofed: bool = False    # XFF 与来源 IP 不一致
+    # ---- URL 扫描特征（只对告警类流累计；访问类 URL 是正常业务，不参与）----
+    scan_categories: set[str] = field(default_factory=set)          # 命中的探测器类别
+    scan_paths: dict[str, set[str]] = field(default_factory=dict)   # 类别 → 不同路径
+    scan_strong: set[str] = field(default_factory=set)              # 强特征路径
     severity: int = 0
     first_seen: datetime | None = None
     last_seen: datetime | None = None
@@ -743,6 +759,8 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                                   (vmap or {}).get("action"))
         rule_name = _first(record, FIELD_ALIASES["rule"])
         seen_at = _parse_time(_first(record, FIELD_ALIASES["timestamp"]), window_end)
+        # url 一次取出：扫描特征与登录页爆破判定共用（三流都有 url / r_url / request_uri）
+        url_value = str(_first(record, FIELD_ALIASES["url"]) or "").strip()
 
         if _nature_of_stream(stream, natures) == "access":
             # 访问类（全量访问日志）：不按 IP 计数、不进 IP 候选，只记
@@ -785,7 +803,6 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                 candidate.add_rule("waf_observed")
             elif action == "reject":
                 candidate.waf_rejects += 1
-                url_value = str(_first(record, FIELD_ALIASES["url"]) or "")
                 if "login" in url_value.lower():
                     candidate.brute_logins += 1
             xff = _first(record, ip_verdict.xff_aliases())
@@ -803,6 +820,15 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                     candidate.spoofed = True   # XFF 链最后一个 ≠ 直连 L3 → 疑似伪造
         if has_intel_signal(record):
             candidate.add_rule("intel_hit")
+        # URL 扫描特征：这里只收集证据，判定放到循环后统一做（要看整体形状，
+        # 单条 /admin 不能判）。访问类流在上面的分支已 continue，不会走到这里。
+        if url_value:
+            path = url_probe.normalize_path(url_value)
+            for category in url_probe.classify(path):
+                candidate.scan_categories.add(category)
+                candidate.scan_paths.setdefault(category, set()).add(path)
+            if url_probe.is_strong(path):
+                candidate.scan_strong.add(path)
 
     # 访问类唯一的 IP 侧信号：一个源 IP 对多个账号发起访问（撞库/账号喷洒）。
     # 风险在 IP，可交给封禁链路；同一 IP 若有告警类命中则合并，不另开一条。
@@ -838,6 +864,29 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
             candidate.rule_counts["bruteforce_login"] = candidate.brute_logins
         if candidate.spoofed:
             candidate.add_rule("waf_spoofed")
+        # URL 扫描特征：判「形状」，不判单条路径。三个条件各自独立：
+        # ① 命中正常业务永不访问的文件（.env / .git/config / www.zip）；
+        # ② 跨 ≥3 个类别且含敏感类。运维会点 /admin 和 /phpinfo.php，但不会去
+        #    拉 .env —— 敏感类正是把扫描器与人工排查分开的那条线；
+        # ③ 同一类别 ≥6 个不同路径：目录爆破，人手不会点 6 个不同后台路径。
+        if candidate.scan_strong:
+            candidate.rule_counts["scan_sensitive_file"] = len(candidate.scan_strong)
+        if (len(candidate.scan_categories) >= SCAN_CATEGORIES_MIN
+                and candidate.scan_categories & url_probe.SENSITIVE_CATEGORIES):
+            candidate.rule_counts["scan_multi_vector"] = len(candidate.scan_categories)
+        for paths in candidate.scan_paths.values():
+            if len(paths) >= SCAN_PATHS_MIN:
+                candidate.rule_counts["scan_dir_bruteforce"] = max(
+                    candidate.rule_counts.get("scan_dir_bruteforce", 0), len(paths))
+        # 证据样本：命中的路径写进 samples，运营能直接看到扫了哪些文件
+        if (candidate.scan_categories or candidate.scan_strong) and len(candidate.samples) < 3:
+            evidence = sorted(candidate.scan_strong) or sorted(
+                p for paths in candidate.scan_paths.values() for p in paths)
+            for path in evidence:
+                if len(candidate.samples) >= 3:
+                    break
+                if path not in candidate.samples:
+                    candidate.samples.append(path[:80])
         # 留痕发生在规则过滤之前：没命中任何规则的慢速 IP 也要留下本轮计数，
         # 否则 24h 累计无从谈起。访问类候选不是告警事件，不进告警桶。
         if ledger is not None and not candidate.from_access \

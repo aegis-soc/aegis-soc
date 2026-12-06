@@ -603,6 +603,8 @@ const RULE_TYPE = {
   intel_hit: 'danger', ips_observed: 'warning', waf_observed: 'warning',
   ip_multi_account: 'danger', high_freq: 'info', multi_stream: 'info',
   slow_scan: 'warning', slow_bruteforce: 'warning', persistent_source: 'warning',
+  scan_sensitive_file: 'danger', scan_multi_vector: 'danger',
+  scan_dir_bruteforce: 'warning',
 }
 const DECISION_TYPE = {
   would_block: 'danger', skipped_whitelist: 'info',

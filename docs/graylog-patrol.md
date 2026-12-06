@@ -91,10 +91,47 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 | `multi_stream` | 跨流命中 | 同一 IP 出现在 ≥ 2 条**告警类**流 | 2 |
 | `ip_multi_account` | 同源多账号 | 一个源 IP 对 ≥ 5 个账号发起访问（撞库/账号喷洒） | 4 |
 | `intel_hit` | 情报命中 | `tags` 含 intel/netpolice/malicious 或 `ti_score ≥ 60` | 4 |
+| `scan_sensitive_file` | 敏感文件探测 | 请求 `.env` / `.git/config` / 整站备份包等正常业务不会访问的路径 | 4 |
+| `scan_multi_vector` | 多向量扫描 | 同 IP 命中 ≥ 3 个探测器类别，且含配置或备份类 | 4 |
+| `scan_dir_bruteforce` | 目录爆破 | 同 IP 同一类别内 ≥ 6 个不同路径 | 4 |
 
 字段名通过 `FIELD_ALIASES`（`backend/app/services/patrol.py`）匹配，例如源 IP 依次尝试
 `src_ip / source_ip / client_ip / remote_addr / srcaddr / attacker_ip / sip / ip`。
 新设备字段不一致时**只改这张表**，不动规则逻辑。
+
+## 4.2 URL 扫描特征（IPS / WAF / 态感共用）
+
+三条规则判的是**形状**，不是单条路径。管理员会访问 `/admin/login`，运维会看
+`/phpinfo.php`，单条命中就判会误封自己人；而闸门只看白名单 / 已封 / 重复，
+**没有分数阈值**，一旦命中就直接列成「可封」。所以精度必须由规则自己守住。
+
+| 类别 | 覆盖 | 例 |
+|---|---|---|
+| `admin` 后台探测 | 管理入口 | `/admin` `/manage` `/wp-admin` `/phpmyadmin` `/actuator` `/swagger` |
+| `script` 脚本探测 | 一句话与信息页 | `/phpinfo.php` `/test.php` `/shell.php` `/cmd.php` |
+| `backup` 备份探测 | 备份包与 SQL | `.bak` `.sql` `.zip` `.tar.gz` `.swp`、`/backup/`、`/www.zip` |
+| `config` 配置探测 | 配置文件与版本库 | `/.env` `/.git` `/.svn` `/web.config` `/config.php` |
+| `cms` CMS 探测 | 建站系统固定路径 | `/wp-content/` `/xmlrpc.php` `/uc_server/` `/kindeditor/` |
+
+成立条件（三者独立，满足任一即产出规则）：
+
+1. 命中**强特征**——`.env`、`.git/config`、`.svn/entries`、`.DS_Store`、`web.config`、
+   `www.zip`、`backup.sql` 等，正常业务几乎不可能请求，单条即判；
+2. 命中 **≥ 3 个类别且含 `config` / `backup`**——运维会点 `/admin` 和 `/phpinfo.php`，
+   但不会去拉 `.env`，敏感类正是扫描器与人工排查的分界线；
+3. 同一类别内 **≥ 6 个不同路径**——目录爆破，人手不会点 6 个不同后台路径。
+
+路径先归一化（去 query / fragment / 主机名、折叠重复斜杠、转小写、去尾斜杠），
+避免扫描器混用大小写或带 query 时把同一路径算成多个、虚构出路径多样性。
+分类与强特征库在 `backend/app/services/url_probe.py`，加特征只改这一个文件。
+
+**只对告警类生效**：`log_nature=access` 的流（零信任等全量访问）在
+`build_candidates` 里提前 `continue`，URL 完全不参与——那里的 URL 是真实业务
+请求，判扫描必然误报。
+
+**已知边界**：跨窗不累计扫描类别。极慢的扫描器（每 5 分钟只探 1 条 URL、持续
+数小时）单窗凑不满 3 类 / 6 路径，只能靠 `slow_scan` 的条数累计兜底；若要精确，
+需要把 `scan_categories` 一并写进 `patrol_ip_round`。
 
 ## 4.1 账号规则表（仅访问类）
 
