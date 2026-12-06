@@ -109,6 +109,8 @@ def _create_missing_tables() -> None:
     # 封禁失效检测：老库补巡检阈值列，缺列时 apply_gates 会读不到配置
     ensure_columns(engine, "patrol_setting",
                    {"ineffective_hits": "INT NOT NULL DEFAULT 3"})
+    # 跨窗判定：老库补候选的跨窗统计快照列与留痕表（表由 create_all 建，列需显式补）
+    ensure_columns(engine, "patrol_candidate", {"history": "JSON NULL"})
 
 
 def ensure_schema() -> None:

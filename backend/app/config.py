@@ -101,6 +101,7 @@ class Settings:
     frontend_origin: str              # CORS 允许来源，逗号分隔；空或 * = 全部放行
     edge_retention_days: int          # 边界小时桶保留天数，0 = 永久保留
     lba_retention_days: int           # 行为分析小时桶保留天数，0 = 永久保留
+    patrol_round_retention_days: int  # 巡检跨窗留痕保留天数（默认 2，覆盖 24h 判定）
     # 版本与更新检查（只读：只查有没有新版，绝不下载或升级）
     update_check_enabled: bool
     github_repo: str
@@ -167,6 +168,7 @@ class Settings:
             frontend_origin=_get("FRONTEND_ORIGIN", ""),
             edge_retention_days=_int("EDGE_RETENTION_DAYS", 45),
             lba_retention_days=_int("LBA_RETENTION_DAYS", 45),
+            patrol_round_retention_days=_int("PATROL_ROUND_RETENTION_DAYS", 2),
             update_check_enabled=_bool("AEGIS_UPDATE_CHECK", True),
             github_repo=_get("AEGIS_GITHUB_REPO", "aegis-soc/aegis-soc"),
             # 国内网络可用镜像前缀覆盖，例如 https://ghfast.top/https://api.github.com

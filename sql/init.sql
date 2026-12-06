@@ -427,11 +427,34 @@ CREATE TABLE IF NOT EXISTS `patrol_candidate` (
   `decision_reason` VARCHAR(255) NULL,
   `first_seen`      DATETIME(3) NULL,
   `last_seen`       DATETIME(3) NULL,
+  `history`         JSON         NULL COMMENT '跨窗统计快照 {hits_1h,hits_24h,rounds_24h,persist_ratio}',
   `created_at`      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`),
   KEY `idx_patrol_run` (`run_id`),
   KEY `idx_patrol_ip` (`ip_value`)
 ) ENGINE=InnoDB COMMENT='日志巡检候选 IP';
+
+-- 巡检留痕：每轮每个 IP 一行计数快照。规则阈值之前就写，慢速攻击才有原料可累计；
+-- agg_start/agg_end 是「新增区间」，相邻两轮不重叠，跨窗 SUM 不虚增。只留 48 小时。
+CREATE TABLE IF NOT EXISTS `patrol_ip_round` (
+  `id`            BIGINT      NOT NULL AUTO_INCREMENT,
+  `run_id`        BIGINT      NOT NULL,
+  `ip_value`      VARCHAR(64) NOT NULL,
+  `agg_start`     DATETIME(3) NOT NULL COMMENT '新增区间起点（上一轮终点）',
+  `agg_end`       DATETIME(3) NOT NULL COMMENT '本轮终点，跨窗查询按它裁剪',
+  `hits`          INT         NOT NULL DEFAULT 0 COMMENT '告警类日志条数',
+  `waf_rejects`   INT         NOT NULL DEFAULT 0 COMMENT 'WAF REJECT 计数',
+  `brute_logins`  INT         NOT NULL DEFAULT 0 COMMENT '登录页 REJECT 计数',
+  `streams`       VARCHAR(64) NULL COMMENT '命中流，逗号分隔',
+  `severity`      TINYINT     NOT NULL DEFAULT 0 COMMENT '1-5',
+  `first_seen`    DATETIME(3) NULL,
+  `last_seen`     DATETIME(3) NULL,
+  `created_at`    DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_patrol_ip_round` (`ip_value`, `run_id`),
+  KEY `idx_patrol_ip_round_ip` (`ip_value`, `agg_end`),
+  KEY `idx_patrol_ip_round_end` (`agg_end`)
+) ENGINE=InnoDB COMMENT='日志巡检 IP 跨窗留痕（每轮快照）';
 
 -- 日志巡检配置（单行 id=1）：页面可改，环境变量只做首次默认值
 CREATE TABLE IF NOT EXISTS `patrol_setting` (

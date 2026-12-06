@@ -527,6 +527,47 @@ class PatrolCandidate(Base):
     decision_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
     first_seen: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_seen: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # 跨窗统计快照（hits_1h / hits_24h / rounds_24h / persist_ratio）：
+    # 单窗判定看不见慢速攻击，页面要能直接看到「为什么这条现在才出现」。
+    history: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class PatrolIpRound(Base):
+    """巡检留痕：一条 = 某轮巡检中「某 IP」在新增区间内的计数快照。
+
+    为什么必须存在：``patrol_candidate`` 只收「命中规则」的 IP，而慢速攻击的
+    特征恰恰是**单窗内谁都不达标**（每 5 分钟 4 条，比任何阈值都低）。判定在
+    规则阈值前就把它们丢掉了，跨窗累计连原料都没有。所以这里在规则之前留痕：
+    只要本轮新增区间内命中数 ≥ ``LEDGER_MIN_HITS`` 就写一行，与是否进候选无关。
+
+    ``agg_start``/``agg_end`` 是**新增区间**（不含上一轮的 overlap 取数段）：
+    窗口取数会回看 60s 兜边界重复，但统计只认 ``seen_at >= agg_start``，
+    因此相邻两轮的快照不重叠，跨窗 ``SUM`` 不会虚增。
+
+    表只留 48 小时（见 :mod:`app.services.retention`）：跨窗判定的最大尺度是
+    24 小时，多留一倍用于排查，再长没有读者。
+    """
+
+    __tablename__ = "patrol_ip_round"
+    __table_args__ = (
+        UniqueConstraint("ip_value", "run_id", name="uk_patrol_ip_round"),
+        Index("idx_patrol_ip_round_ip", "ip_value", "agg_end"),
+        Index("idx_patrol_ip_round_end", "agg_end"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    run_id: Mapped[int] = mapped_column(BigIntPK, nullable=False)
+    ip_value: Mapped[str] = mapped_column(String(64), nullable=False)
+    agg_start: Mapped[datetime] = mapped_column(DateTime, nullable=False)   # 新增区间起点（上一轮终点）
+    agg_end: Mapped[datetime] = mapped_column(DateTime, nullable=False)     # 本轮终点，跨窗查询按它裁剪
+    hits: Mapped[int] = mapped_column(Integer, nullable=False, default=0)   # 告警类日志条数
+    waf_rejects: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    brute_logins: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    streams: Mapped[str | None] = mapped_column(String(64), nullable=True)  # 命中流，逗号分隔
+    severity: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
+    first_seen: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_seen: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 

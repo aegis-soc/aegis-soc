@@ -12,7 +12,7 @@ import pytest
 
 from app.common import BizError
 from app.config import settings
-from app.database import SessionLocal
+from app.database import SessionLocal, utcnow
 from app.models import SystemRole, SystemUser
 from app.security import hash_password
 from app.services import patrol, patrol_settings
@@ -209,8 +209,12 @@ def test_run_patrol_uses_saved_config(client, auth_headers, monkeypatch):
             return {"properties": {"stream_id": {"type": "string"}, "query": {"type": "string"}}}
 
         def call_tool(self, name, arguments=None):
+            # 时间戳必须落在本轮窗口内：巡检按新增区间裁剪掉取数重叠段，
+            # 陈旧时间戳（设备时钟漂移）会被裁掉——这是有意行为，见
+            # test_patrol_history.test_clip_drops_overlap_but_keeps_unparsable。
+            ts = utcnow().strftime("%Y-%m-%dT%H:%M:%S.000Z")
             return {"messages": [{"message": {
-                "_id": "m1", "timestamp": "2026-11-08T09:00:00.000Z",
+                "_id": "m1", "timestamp": ts,
                 "fields": {"src_ip": "45.33.20.10", "action": "alert", "severity": 5,
                            "rule_name": "sql-injection"},
             }}]}

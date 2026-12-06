@@ -457,6 +457,8 @@ class PatrolCandidateOut(_Out):
     decision_reason: str | None = None
     first_seen: datetime | None = None
     last_seen: datetime | None = None
+    # 跨窗统计快照；为空表示该 IP 没有 1h/24h 数据（首轮或刚上线）
+    history: Any = None
 
 
 class PatrolRunOut(_Out):

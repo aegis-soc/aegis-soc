@@ -65,13 +65,17 @@ Celery Beat（默认 300s）
       │
       ▼
 PATROL_MCP_URL + tools/call → 三流日志（IPS / WAF / ZTNA）
+      │  取数窗口 = [上一轮终点 - overlap, now]；统计只认 [上一轮终点, now]
       │
-      ├─ 告警类（IPS/WAF/态感）→ 按 IP 聚合 → L1 规则 → 候选 IP → 安全闸门 → decision
+      ├─ 告警类（IPS/WAF/态感）→ 按 IP 聚合 → 规则前留痕 → L1 规则 → 候选 IP
+      │                                              │
+      │                                              └→ 跨窗聚合（1h / 24h）→ 慢速规则补建候选
       │
       └─ 访问类（零信任等全量访问）→ 按账号聚合 → 账号规则 → 账号异常清单（只提示）
       │
       ▼
-patrol_run + patrol_candidate 落库（IP 候选）／summary.accounts（账号异常）→ 页面与接口
+patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮留痕）
+  → 安全闸门 → decision → 页面与接口
 ```
 
 ## 4. L1 规则表（仅告警类）
@@ -111,6 +115,64 @@ patrol_run + patrol_candidate 落库（IP 候选）／summary.accounts（账号�
 
 阈值都在 `patrol.py` 顶部常量（`ACCT_*` / `IP_MULTI_ACCOUNT_THRESHOLD`），
 调完下一轮生效。
+
+## 4.2 跨窗判定：解决「每 5 分钟只判这 5 分钟」
+
+**问题**：所有阈值都在单窗口内计算。攻击者把速率压到每 5 分钟 4 条，就同时
+躲过 `high_freq`(50)、`waf_reject`(5)、`bruteforce_login`(10)；8 小时累计 384
+条也不会触发任何一条。窗口切片把「累计强度」除成了 N 份，任何固定阈值都存在
+一个可被稀释的速率。
+
+**更隐蔽的一层**：低量 IP 由于没命中任何规则，在
+`build_candidates` 末尾就被丢掉，`patrol_candidate` 里连记录都没有——跨窗累计
+连原料都不存在。所以留痕必须发生在**规则阈值之前**。
+
+### 三层结构
+
+| 层 | 表/函数 | 作用 |
+|---|---|---|
+| 留痕 | `patrol_ip_round`（每轮每 IP 一行） | 本轮新增区间内 `hits ≥ 3` 就写，与是否进候选无关；访问类的「同源多账号」不写入（不是告警事件） |
+| 聚合 | `patrol.load_history()` | 一次条件聚合算出每个 IP 的 `hits_1h / hits_24h / rounds_1h / rounds_24h / waf_1h` |
+| 判定 | `patrol.apply_history()` | 给已有候选补统计；把「单窗未达标、跨窗达标」的 IP **补建成候选**，同样要过白名单/已封闸门 |
+
+### 跨窗规则表
+
+| key | 名称 | 判据 | 权重 |
+|---|---|---|---|
+| `slow_scan` | 慢速扫描（跨窗） | 24h 累计 ≥ 200 条 **且** 出现轮次 ≥ 24（≈ 持续 2 小时） | 5 |
+| `slow_bruteforce` | 慢速爆破（跨窗） | 1h 内 WAF REJECT 累计 ≥ 15（单窗阈值只有 5） | 4 |
+| `persistent_source` | 长驻攻击源（跨窗） | 24h 出现轮次 ≥ 48（≈ 4 小时）**且** 累计 ≥ 100 条 | 4 |
+
+`rounds_24h`（出现过几轮）是比总条数更有判别力的形状特征：每轮 4 条但连续 96
+轮都在（`persist_ratio = 0.33`），与一次性 200 条爆发是两种完全不同的攻击。
+满值 288（24h ÷ 5min），页面展示为「N 轮 · P%」。
+
+### 不重复计数
+
+取数窗口回看 `overlap` 秒（默认 60）兜边界与迟到日志，但统计只认
+`seen_at >= agg_start`（`agg_start` = 上一轮成功巡检的终点）。相邻两轮的新增
+区间首尾相接、互不重叠，24h `SUM` 不会虚增 20%（否则阈值 50 实际在 42 就触发）。
+时间戳解析失败的记录按窗口终点处理即保留——宁可多算一条，也不让脏时间戳吃掉
+真实攻击。若整轮日志全被裁掉，会打一条 `WARNING`（通常是设备时钟漂移）。
+
+### 覆盖度（coverage）
+
+`summary.coverage` 显式报告「本轮哪些时段没巡检到」，不再静默跳过：
+
+| 字段 | 含义 |
+|---|---|
+| `status` | `full` / `partial` |
+| `gap_seconds` / `gap_from` / `gap_to` | 被 6 小时回看上限截掉的区间（worker 停机、MCP 长时间不可用） |
+| `missed_streams[]` | 本轮读取失败的单条流及其区间；`degraded` 轮次该流区间不会自动回补 |
+
+`window.raw_fetched` 与 `window.clipped` 给出取数条数与被重叠裁剪的条数，
+`fetched` 是实际参与判定的条数。
+
+### 保留期
+
+`patrol_ip_round` 只服务 24h 判定，默认保留 2 天（`PATROL_ROUND_RETENTION_DAYS`，
+0 = 永久），由 Beat 每天 03:17 的 `cleanup_hourly` 清理。容量按每轮 20~200 个
+留痕 IP 估算，约 0.6w~5.8w 行/天。
 
 
 
@@ -298,6 +360,8 @@ Beat 固定每分钟唤醒一次，真正的间隔由任务内部按「距上轮
 | 处置 | dry-run | P1 接 policy：置信度分级 + 配额 + 熔断 + 飞书通知 |
 | 账号处置 | 只出异常清单 | 需要对接零信任/IAM 的锁账号接口；当前平台只有 IP 封禁能力，故刻意只提示 |
 | 账号阈值 | 代码常量（`ACCT_*`） | 按需迁到页面配置（与巡检阈值同表），量级稳定后再调 |
-| 跨日累计 | 只看单窗口 | P2 引入 24h/7d 累计视角（对应 Graylog 设计文档 R5） |
+| 跨窗累计（IP） | 已实现：`patrol_ip_round` + 1h/24h 多尺度（见 4.2） | — |
+| 跨窗累计（账号） | 仍是单窗口口径 | 慢速撞库（每窗换 1 个 IP）仍会漏，需 `patrol_account_round` 同构补齐 |
+| 单流失败回补 | 只标记 `coverage.missed_streams` | 改成按流独立水位后，失败流下一轮能自动回补区间 |
 | 规则反哺 | 未做 | P2 输出「漏封模式 → 建议的 Graylog 条件」周报 |
 | 情报验证 | 只读日志里的情报标记 | P2 接微步 / netpolice 二次确认（带缓存，避免拖慢 5 分钟一次的节奏） |

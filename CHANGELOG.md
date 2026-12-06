@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+### 新增：巡检跨窗判定 + 覆盖度显式化（2026-12-06）
+- 问题：阈值只在 5 分钟单窗内计算，攻击者把速率压到每窗 4 条就同时躲过高频(50)/REJECT(5)/爆破(10)，8 小时累计 384 条也不触发；更隐蔽的是低量 IP 没命中规则就被 `build_candidates` 丢掉，`patrol_candidate` 里连行都没有，跨窗累计连原料都不存在
+- 留痕表 `patrol_ip_round`：在规则阈值**之前**按 `hits ≥ 3` 每轮写快照；`agg_start` = 上一轮终点、`agg_end` = 本轮终点，取数回看的 overlap 段不计入统计（否则 24h 虚增 20%，阈值被悄悄拉低）
+- 跨窗规则：`slow_scan`（24h ≥200 条且 ≥24 轮 ≈ 持续 2h）、`slow_bruteforce`（1h REJECT ≥15）、`persistent_source`（≥48 轮且 ≥100 条，心跳/回连形状）；单窗未达标的 IP 由 `apply_history` **补建成候选**，同样过白名单/已封/重复闸门
+- `summary.history`（ledger_ips / candidates_added / 跨窗规则命中）与每条候选的 `history` 快照（hits_1h/24h、rounds_24h、persist_ratio），页面候选表增「24h 累计 · N 轮 · P%」列与「跨窗」标记
+- 覆盖度：`summary.coverage` 显式报告 6 小时回看上限截断的 `gap_seconds/gap_from/gap_to` 与单流失败的 `missed_streams`，前端黄色提示条；此前这些区间是静默跳过的，页面看起来连续实际有洞
+- 保留期 `PATROL_ROUND_RETENTION_DAYS=2`（0=永久），由每天 03:17 的 cleanup 清理；老库由 bootstrap `create_all` + `ensure_columns` 自动补表补列
+- 446 测试通过（新增 `test_patrol_history.py` 14 项：留痕阈值前/重叠裁剪/三条跨窗规则/补建/覆盖缺口/保留期）
+
+
 ### 新增：lba-collector 预聚合采集器（页面秒开 + 历史留存，2026-11-28）
 - Beat 每 5 分钟跑 `aegis.run_lba_collect`：零信任流按水位增量拉取（重叠 2 分钟 + 事件键去重），按「用户×小时」合并进 `lba_user_hourly`（请求数/失败数/IP·设备·域名明细/时间线快照，事件封顶 200、去重键封顶 1000）；水位与采集状态落 `lba_collect_state`
 - 三个查询接口统一「采集库优先」：采集器健康（15 分钟内跑过）读本地表秒开、不受单次 5000 条截断；未运行/刚部署自动回落实时聚合，`window_desc.source` 标明 store/live

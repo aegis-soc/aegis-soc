@@ -27,12 +27,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import utcnow
 from app.engines.validation import check_whitelist, validate_ioc
-from app.models import IocIndicator, PatrolCandidate, PatrolRun
+from app.models import IocIndicator, PatrolCandidate, PatrolIpRound, PatrolRun
 from app.services import ip_verdict, patrol_settings
 from app.services.mcp_client import McpError, McpHttpClient, mask_url, parse_tool_result
 from app.services.patrol_settings import PatrolConfig
@@ -126,6 +127,11 @@ RULES: dict[str, tuple[str, int, str]] = {
     "high_freq": ("高频访问", 2, "窗口内同源日志条数超过阈值"),
     "multi_stream": ("跨流命中", 2, "同一 IP 同时出现在两条以上日志流"),
     "intel_hit": ("情报命中", 4, "日志字段显示威胁情报 / 网监清单命中"),
+    # 跨窗规则：单窗永远不达标，靠 patrol_ip_round 的 1h/24h 累计才看得见。
+    # 这三条是「慢速攻击」的唯一出口——把攻击速率压到每窗 4 条即可躲过全部单窗阈值。
+    "slow_scan": ("慢速扫描（跨窗）", 5, "24 小时内在多个窗口持续低频命中，累计条数超阈值"),
+    "slow_bruteforce": ("慢速爆破（跨窗）", 4, "1 小时内 WAF REJECT 累计超阈值，单窗始终不达标"),
+    "persistent_source": ("长驻攻击源（跨窗）", 4, "24 小时内过半窗口都有命中，疑似心跳/回连"),
     # 访问类（全量日志）唯一保留的 IP 侧信号：一个源 IP 对多个账号发起认证，
     # 这是撞库/喷洒的特征——风险在 IP，可封。其余访问类规则全部移到账号维度。
     "ip_multi_account": ("同源多账号", 4, "一个源 IP 窗口内对多个账号发起访问，疑似撞库/账号喷洒"),
@@ -157,6 +163,19 @@ HIGH_FREQ_THRESHOLD = 50   # 同一 IP 在本窗口内的日志条数
 WAF_REJECT_THRESHOLD = 5   # 同一 IP 窗口内 WAF REJECT 次数
 BRUTE_LOGIN_THRESHOLD = 10 # 同一 IP 窗口内登录页 REJECT 次数
 MAX_CANDIDATES = 200       # 单轮最多落库的候选 IP，防止异常日志把表撑爆
+
+# ---- 跨窗留痕与多尺度阈值：解决「每 5 分钟只判这 5 分钟」的漏检 ----
+# 攻击者把速率压到每窗 4 条，就同时躲过 HIGH_FREQ(50) / WAF_REJECT(5) / BRUTE(10)，
+# 8 小时累计 384 条也不会触发任何一条。留痕表把「规则阈值之前的计数」存下来，
+# 判定再加 1h / 24h 两个尺度，慢速攻击才暴露。
+LEDGER_MIN_HITS = 3        # 本轮新增区间命中达到这个数才留痕（低于任何规则阈值）
+HISTORY_24H = 24           # 跨窗聚合最长尺度（小时）；留痕表保留 2 倍用于排查
+SLOW_SCAN_HITS = 200       # 24h 累计条数门槛
+SLOW_SCAN_ROUNDS = 24      # 24h 内出现轮次门槛（24 轮 × 5 分钟 ≈ 持续 2 小时）
+SLOW_BF_REJECTS_1H = 15    # 1h 内 WAF REJECT 累计（单窗阈值只有 5）
+PERSIST_ROUNDS = 48        # 24h 内出现轮次（≈ 持续 4 小时）
+PERSIST_HITS = 100         # 长驻门槛：条数不必很高，但必须一直有
+ACTIVE_ROUNDS_24H = 288    # 5 分钟一轮的满值（24h ÷ 5min），用于算持续性比例
 
 # ---- 访问类（全量日志）阈值：主体是账号，量级与告警类完全不同 ----
 ACCT_MULTI_IP_THRESHOLD = 3      # 同账号窗口内不同源 IP 数（多地登录/账号共享）
@@ -518,6 +537,34 @@ class Candidate:
     samples: list[str] = field(default_factory=list)
     decision: str = "would_block"
     decision_reason: str = ""
+    # ---- 跨窗统计（来自 patrol_ip_round 的 1h/24h 聚合，单窗判定看不见）----
+    hist_hits_1h: int = 0
+    hist_hits_24h: int = 0
+    hist_rounds_1h: int = 0
+    hist_rounds_24h: int = 0
+    hist_waf_1h: int = 0
+    hist_first: datetime | None = None
+    hist_last: datetime | None = None
+    from_history: bool = False     # 本轮单窗未进候选、由跨窗累计补建
+    from_access: bool = False      # 唯一证据是访问类的「同源多账号」，不留痕到告警桶
+
+    @property
+    def persist_ratio(self) -> float:
+        """24h 内出现轮次占比：0.33 = 大约三分之一的 5 分钟窗口都有它。"""
+        return round(self.hist_rounds_24h / ACTIVE_ROUNDS_24H, 3)
+
+    def history_payload(self) -> dict[str, Any]:
+        """跨窗明细；没有历史数据时返回空 dict，前端据此不渲染该块。"""
+        if not self.hist_rounds_24h and not self.hist_hits_24h:
+            return {}
+        return {
+            "hits_1h": self.hist_hits_1h, "hits_24h": self.hist_hits_24h,
+            "rounds_1h": self.hist_rounds_1h, "rounds_24h": self.hist_rounds_24h,
+            "persist_ratio": self.persist_ratio, "waf_rejects_1h": self.hist_waf_1h,
+            "first_seen": (self.hist_first.isoformat() + "Z") if self.hist_first else None,
+            "last_seen": (self.hist_last.isoformat() + "Z") if self.hist_last else None,
+            "from_history": self.from_history,
+        }
 
     @property
     def weight(self) -> int:
@@ -634,6 +681,7 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                      verdict_cfg: ip_verdict.IpVerdictConfig | None = None,
                      proxy_stats: dict[str, Any] | None = None,
                      stream_nature: dict[str, str] | None = None,
+                     ledger: dict[str, dict[str, Any]] | None = None,
                      ) -> tuple[list[Candidate], int]:
     """把「告警类」日志压成「IP -> 原因」；返回 (候选列表, 被忽略的非公网条数)。
 
@@ -651,6 +699,12 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
     IP 口径走 ``ip_verdict.display_ip``（C 方案）：配可信代理网段时用判定
     推导的真实客户端做候选；没配时私网代理源不进候选，写入 ``proxy_stats``
     单列统计。返回签名不变，兼容既有调用与测试。
+
+    ``ledger``：跨窗留痕的输出字典（IP → 本轮计数）。**在规则过滤之前写入**——
+    慢速攻击每窗的条数低于任何规则阈值，若等到「进候选」才留痕，跨窗累计连
+    原料都没有，这正是单窗模型看不见慢速的根因。访问类候选（唯一证据是
+    ``ip_multi_account``）不写入：那是访问条数不是告警事件，混进来会让 24h
+    累计失去语义。
     """
     natures = _natures(stream_nature)
     bucket: dict[str, Candidate] = {}
@@ -759,7 +813,8 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         candidate = bucket.get(ip)
         if candidate is None:
             candidate = Candidate(ip=ip, hits=stat["hits"],
-                                  first_seen=stat["first"], last_seen=stat["last"])
+                                  first_seen=stat["first"], last_seen=stat["last"],
+                                  from_access=True)
             bucket[ip] = candidate
         else:
             candidate.first_seen = min(candidate.first_seen or stat["first"], stat["first"])
@@ -783,6 +838,19 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
             candidate.rule_counts["bruteforce_login"] = candidate.brute_logins
         if candidate.spoofed:
             candidate.add_rule("waf_spoofed")
+        # 留痕发生在规则过滤之前：没命中任何规则的慢速 IP 也要留下本轮计数，
+        # 否则 24h 累计无从谈起。访问类候选不是告警事件，不进告警桶。
+        if ledger is not None and not candidate.from_access \
+                and candidate.hits >= LEDGER_MIN_HITS:
+            ledger[candidate.ip] = {
+                "hits": candidate.hits,
+                "waf_rejects": candidate.waf_rejects,
+                "brute_logins": candidate.brute_logins,
+                "streams": sorted(candidate.streams),
+                "severity": candidate.severity,
+                "first_seen": candidate.first_seen,
+                "last_seen": candidate.last_seen,
+            }
         # 一条规则都没命中（如 IPS 已阻断、单次低危访问）就不进候选，避免噪音
         if not candidate.rule_counts:
             continue
@@ -873,6 +941,145 @@ def build_account_findings(items: list[dict[str, Any]], window_end: datetime,
     return findings[:ACCOUNT_MAX_FINDINGS], stats
 
 
+# ---------------------------------------------------------------- 跨窗聚合
+@dataclass
+class HistoryStat:
+    """一个 IP 在 1h / 24h 两个尺度上的累计结果（来自 ``patrol_ip_round``）。"""
+
+    ip: str
+    hits_1h: int = 0
+    hits_24h: int = 0
+    rounds_1h: int = 0
+    rounds_24h: int = 0
+    waf_1h: int = 0
+    severity: int = 0
+    first: datetime | None = None
+    last: datetime | None = None
+
+    @property
+    def persist_ratio(self) -> float:
+        return round(self.rounds_24h / ACTIVE_ROUNDS_24H, 3)
+
+
+def load_history(db: Session, now: datetime, hours: int = HISTORY_24H
+                 ) -> dict[str, HistoryStat]:
+    """一次查询取出近 24h 每个 IP 的累计与 1h 切片。
+
+    为什么用条件聚合而不是查两次：24h 的行数（留痕 IP × 288 轮）是这里的主要
+    成本，扫两遍等于翻倍；``CASE WHEN`` 让 1h 口径在同一次扫描里算出来。
+
+    ``rounds_24h`` 是「出现过几轮」，不是「有多少条」——这是慢速攻击最有效的
+    形状特征：每轮 4 条但连续 96 轮都在，与一次性 200 条爆发完全不同性质。
+    """
+    since1 = now - timedelta(hours=1)
+    since24 = now - timedelta(hours=max(1, hours))
+    in_1h = PatrolIpRound.agg_end >= since1
+    rows = (
+        db.query(
+            PatrolIpRound.ip_value.label("ip"),
+            func.sum(PatrolIpRound.hits).label("hits_24h"),
+            func.count(PatrolIpRound.id).label("rounds_24h"),
+            func.sum(case((in_1h, PatrolIpRound.hits), else_=0)).label("hits_1h"),
+            func.sum(case((in_1h, PatrolIpRound.waf_rejects), else_=0)).label("waf_1h"),
+            func.sum(case((in_1h, 1), else_=0)).label("rounds_1h"),
+            func.max(PatrolIpRound.severity).label("severity"),
+            func.min(PatrolIpRound.first_seen).label("first_seen"),
+            func.max(PatrolIpRound.last_seen).label("last_seen"),
+        )
+        .filter(PatrolIpRound.agg_end >= since24, PatrolIpRound.agg_end <= now)
+        .group_by(PatrolIpRound.ip_value)
+        .all()
+    )
+    out: dict[str, HistoryStat] = {}
+    for row in rows:
+        out[str(row.ip)] = HistoryStat(
+            ip=str(row.ip),
+            hits_1h=int(row.hits_1h or 0),
+            hits_24h=int(row.hits_24h or 0),
+            rounds_1h=int(row.rounds_1h or 0),
+            rounds_24h=int(row.rounds_24h or 0),
+            waf_1h=int(row.waf_1h or 0),
+            severity=int(row.severity or 0),
+            first=row.first_seen,
+            last=row.last_seen,
+        )
+    return out
+
+
+def history_qualifies(stat: HistoryStat) -> bool:
+    """跨窗三条规则的阈值判定；供「补建候选」与「已在本轮候选」共用。"""
+    return (
+        (stat.hits_24h >= SLOW_SCAN_HITS and stat.rounds_24h >= SLOW_SCAN_ROUNDS)
+        or stat.waf_1h >= SLOW_BF_REJECTS_1H
+        or (stat.rounds_24h >= PERSIST_ROUNDS and stat.hits_24h >= PERSIST_HITS)
+    )
+
+
+def _apply_history_rules(candidate: Candidate, stat: HistoryStat) -> None:
+    """把跨窗命中写进 ``rule_counts``；count 用轮次/次数，前端直接展示形状。"""
+    if stat.hits_24h >= SLOW_SCAN_HITS and stat.rounds_24h >= SLOW_SCAN_ROUNDS:
+        candidate.rule_counts["slow_scan"] = stat.rounds_24h
+    if stat.waf_1h >= SLOW_BF_REJECTS_1H:
+        candidate.rule_counts["slow_bruteforce"] = stat.waf_1h
+    if stat.rounds_24h >= PERSIST_ROUNDS and stat.hits_24h >= PERSIST_HITS:
+        candidate.rule_counts["persistent_source"] = stat.rounds_24h
+
+
+def apply_history(db: Session, candidates: list[Candidate], now: datetime,
+                  hours: int = HISTORY_24H) -> tuple[list[Candidate], int]:
+    """把跨窗累计合并进候选，并**补建**本轮单窗看不见的慢速 IP。
+
+    补建是这套方案的关键：慢速 IP 本轮可能只命中 2~4 条，一条规则都不达标，
+    根本不在 ``candidates`` 里。若只给已有候选「附加统计」，它们永远进不来。
+    返回 ``(合并后的候选, 补建条数)``。
+    """
+    stats = load_history(db, now, hours)
+    by_ip = {c.ip: c for c in candidates}
+    extra: list[Candidate] = []
+    for ip, stat in stats.items():
+        target = by_ip.get(ip)
+        if target is None:
+            if not history_qualifies(stat):
+                continue
+            target = Candidate(
+                ip=ip, hits=stat.hits_1h, severity=stat.severity,
+                first_seen=stat.first, last_seen=stat.last, from_history=True,
+            )
+            extra.append(target)
+            by_ip[ip] = target
+        target.hist_hits_1h = stat.hits_1h
+        target.hist_hits_24h = stat.hits_24h
+        target.hist_rounds_1h = stat.rounds_1h
+        target.hist_rounds_24h = stat.rounds_24h
+        target.hist_waf_1h = stat.waf_1h
+        target.hist_first = stat.first
+        target.hist_last = stat.last
+        _apply_history_rules(target, stat)
+    merged = candidates + extra
+    merged.sort(key=lambda c: (c.severity, c.weight, c.hits), reverse=True)
+    return merged[:MAX_CANDIDATES], len(extra)
+
+
+def _clip_to_new(items: list[dict[str, Any]], agg_start: datetime, fallback: datetime
+                 ) -> tuple[list[dict[str, Any]], int]:
+    """只保留 ``seen_at >= agg_start`` 的记录，去掉取数重叠段。
+
+    重叠是为了「不漏读边界日志」，不是「重复计数」：上一轮已经统计过的 60 秒
+    若在本轮再算一次，24h 累计会虚增 20%，把阈值 50 变成实际 42 就触发——
+    误封比漏封更难收拾。时间戳解析失败的记录按 ``fallback``（= 窗口终点）
+    处理，即保留：宁可多算一条，也不让脏时间戳把真实攻击丢掉。
+    """
+    kept: list[dict[str, Any]] = []
+    dropped = 0
+    for record in items:
+        seen_at = _parse_time(_first(record, FIELD_ALIASES["timestamp"]), fallback)
+        if seen_at < agg_start:
+            dropped += 1
+            continue
+        kept.append(record)
+    return kept, dropped
+
+
 def apply_gates(db: Session, candidates: list[Candidate], now: datetime,
                 cfg: PatrolConfig | None = None) -> None:
     """闸门预判：把"如果 auto 会怎样"算清楚，P0 只写报告不执行。
@@ -934,8 +1141,24 @@ def apply_gates(db: Session, candidates: list[Candidate], now: datetime,
 
 
 # ---------------------------------------------------------------- 主入口
-def _window(db: Session, now: datetime, cfg: PatrolConfig) -> tuple[datetime, datetime]:
-    """窗口起点 = 上一轮成功巡检的终点 - 重叠秒数；首轮按间隔回看。"""
+def _window(db: Session, now: datetime, cfg: PatrolConfig
+            ) -> tuple[datetime, datetime, datetime, int]:
+    """返回 ``(取数起点, 终点, 统计起点)``。
+
+    - **取数起点** = 上一轮成功巡检的终点 - 重叠秒数：重叠是为了兜住 Graylog
+      迟到写入与窗口边界切割，宁可多读 60 秒；
+    - **统计起点** = 上一轮成功巡检的终点（不带重叠）：相邻两轮的新增区间首尾
+      相接、互不重叠，跨窗 ``SUM`` 不会因为重叠段虚增。
+
+    两者必须成对使用：只取数不裁剪会让每轮重复计 60 秒，只裁剪不回看会让
+    边界记录永久丢失。上一轮失败时，``last`` 仍是更早的成功轮，取数会自然
+    回补失败区间，而统计起点同样回到那里，回补的数据也会被计入。
+
+    兜底：断流或历史窗口异常时最多回看 6 小时，避免一次拉爆日志平台；被
+    截断的区间由返回的 ``gap_seconds`` 显式报告，不再静默跳过。
+
+    返回 ``(取数起点, 终点, 统计起点, 缺口秒数)``。
+    """
     interval = max(cfg.interval, 30)
     overlap = max(cfg.overlap, 0)
     last = (
@@ -944,15 +1167,26 @@ def _window(db: Session, now: datetime, cfg: PatrolConfig) -> tuple[datetime, da
         .order_by(PatrolRun.created_at.desc(), PatrolRun.id.desc())
         .first()
     )
+    gap = 0
     if last is not None and last.window_end is not None:
+        wanted = last.window_end - timedelta(seconds=overlap)
         start = last.window_end - timedelta(seconds=overlap)
+        agg_start = last.window_end
     else:
-        start = now - timedelta(seconds=interval + overlap)
-    # 兜底：断流或历史窗口异常时最多回看 6 小时，避免一次拉爆日志平台
-    start = max(start, now - timedelta(hours=6))
+        wanted = now - timedelta(seconds=interval + overlap)
+        start = wanted
+        agg_start = start        # 首轮没有重叠段可裁
+    floor = now - timedelta(hours=6)
+    start = max(start, floor)
+    # 被 6h 下限截断时，统计起点不能早于取数起点（读不到的数据不能算进累计）
+    agg_start = max(agg_start, start)
+    # 缺口 = 本该覆盖却因 6h 上限放弃的区间（首轮不算缺口：那是系统尚未上线）
+    if last is not None and last.window_end is not None:
+        gap = max(0, int((start - wanted).total_seconds()))
     if start >= now:
         start = now - timedelta(seconds=interval)
-    return start, now
+        agg_start = start
+    return start, now, agg_start, gap
 
 
 def build_search_arguments(client: McpHttpClient, stream: dict[str, Any], start: datetime,
@@ -1625,7 +1859,7 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
     # 一轮只加载一次判定配置：取数时判定的字段和后面聚合用的口径必须一致
     verdict_cfg = ip_verdict.load_config(db=db)
     mode = cfg.mode
-    start, end = _window(db, now, cfg)
+    start, end, agg_start, gap_seconds = _window(db, now, cfg)
 
     run = PatrolRun(
         trigger=trigger, mode=mode, status="ok",
@@ -1662,6 +1896,17 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
                                       verdict_cfg=verdict_cfg)
         records.extend(items)
         stream_status.append(status)
+    raw_fetched = len(records)
+    # 取数回看了 60 秒重叠段，统计只认新增区间：否则每轮重复计入，
+    # 24h 累计虚增 20%，阈值实际被拉低，容易误封。
+    records, clipped = _clip_to_new(records, agg_start, end)
+    if raw_fetched and not records:
+        # 取到了日志却全被裁掉：要么本轮确实没有新事件（重叠段有旧日志），
+        # 要么设备时钟漂移导致时间戳整体偏早。后者会让巡检静默失效，必须留痕。
+        logger.warning(
+            "本轮 %s 条日志全部落在取数重叠段之前（agg_start=%s），未参与判定；"
+            "若持续出现请检查设备时钟与 Graylog 时间字段", raw_fetched, agg_start,
+        )
 
     errors = [s for s in stream_status if s.get("error")]
     # 值映射与白名单按流配置下发：厂商数字枚举在这里翻译成标准词表，
@@ -1673,15 +1918,34 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
     proxy_stats: dict[str, Any] = {"count": 0, "ips": {}}
     natures = {str(s["name"]).upper(): str(s.get("log_nature") or "alert")
                for s in cfg.streams}
+    ledger: dict[str, dict[str, Any]] = {}
     candidates, ignored_non_public = build_candidates(
         records, end, action_maps=action_maps, ip_whitelist=ip_whitelist,
-        verdict_cfg=verdict_cfg, proxy_stats=proxy_stats, stream_nature=natures)
-    apply_gates(db, candidates, now, cfg)
+        verdict_cfg=verdict_cfg, proxy_stats=proxy_stats, stream_nature=natures,
+        ledger=ledger)
     # 访问类日志按账号研判（只提示，不产生 IP 封禁）
     account_findings, account_stats = build_account_findings(records, end, natures)
     access_streams = sorted(name for name, nature in natures.items() if nature == "access")
     alert_streams = sorted(name for name, nature in natures.items() if nature != "access")
 
+    # 先把 run 落下来拿 id，再写本轮留痕快照——跨窗聚合要把本轮算进去，
+    # 所以顺序必须是「落快照 → 聚合 → 补建候选 → 过闸门」。
+    db.add(run)
+    db.flush()
+    for ip, info in ledger.items():
+        db.add(PatrolIpRound(
+            run_id=run.id, ip_value=ip, agg_start=agg_start, agg_end=end,
+            hits=info["hits"], waf_rejects=info["waf_rejects"],
+            brute_logins=info["brute_logins"],
+            streams=",".join(info["streams"]) or None,
+            severity=info["severity"],
+            first_seen=info["first_seen"], last_seen=info["last_seen"],
+        ))
+    db.flush()
+    # 跨窗判定：给本轮候选补 1h/24h 统计，并把「单窗看不见、但跨窗达标」的
+    # 慢速 IP 补建成候选。补建发生在闸门之前，所以它们同样要过白名单/已封。
+    candidates, added_by_history = apply_history(db, candidates, now)
+    apply_gates(db, candidates, now, cfg)
     decisions: dict[str, int] = {}
     rule_hits: dict[str, int] = {}
     for candidate in candidates:
@@ -1707,6 +1971,23 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
         run.status = "degraded"
         run.error = "；".join(f"{e['name']}: {e['error']}" for e in errors)[:1000]
 
+    # 覆盖度：单流失败与 6h 截断都会造成「没巡检到」的区间，必须让页面看得见。
+    # 之前这些区间是静默跳过的——页面上两轮之间看起来连续，实际有洞。
+    missed_streams = [
+        {"name": e["name"], "from": start.isoformat() + "Z",
+         "to": end.isoformat() + "Z", "error": e["error"]}
+        for e in errors
+    ]
+    coverage = {
+        "status": "partial" if (gap_seconds > 0 or missed_streams) else "full",
+        "gap_seconds": gap_seconds,
+        "gap_from": (end - timedelta(seconds=gap_seconds)).isoformat() + "Z" if gap_seconds else None,
+        "gap_to": end.isoformat() + "Z" if gap_seconds else None,
+        "missed_streams": missed_streams,
+        "note": ("有区间未被巡检：缺口来自 6 小时回看上限或单流失败，"
+                 "这些时段的日志不会被判定，也不会进入跨窗累计"),
+    }
+
     run.summary = {
         "note": ("P0 只读巡检：不创建 IOC、不下发封禁。告警类日志（IPS/WAF/态感）"
                  "按 IP 计频次判封禁；访问类日志（零信任等全量访问）按账号研判，"
@@ -1715,7 +1996,24 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
         "window": {
             "start": start.isoformat() + "Z",
             "end": end.isoformat() + "Z",
+            "agg_start": agg_start.isoformat() + "Z",
             "overlap_seconds": cfg.overlap,
+            "raw_fetched": raw_fetched,
+            "clipped": clipped,
+        },
+        "coverage": coverage,
+        # 跨窗：本轮留痕量 + 由 24h 累计补建的慢速候选数
+        "history": {
+            "window_hours": HISTORY_24H,
+            "ledger_ips": len(ledger),
+            "candidates_added": added_by_history,
+            "rules": [
+                {"key": key, "name": RULES[key][0], "count": count}
+                for key, count in sorted(
+                    ((k, n) for k, n in rule_hits.items()
+                     if k in ("slow_scan", "slow_bruteforce", "persistent_source")),
+                    key=lambda kv: -kv[1])
+            ],
         },
         "streams": stream_status,
         # 两类日志的分流口径：候选数与账号数分开计，避免混在一起读
@@ -1755,7 +2053,7 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
             {
                 "ip": c.ip, "hits": c.hits, "severity": c.severity,
                 "streams": sorted(c.streams), "rules": c.rules_payload(),
-                "reason": c.decision_reason,
+                "reason": c.decision_reason, "history": c.history_payload(),
             }
             for c in sorted(
                 (c for c in candidates if c.decision == "ban_ineffective"),
@@ -1767,6 +2065,9 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
                 "ip": c.ip, "hits": c.hits, "severity": c.severity,
                 "streams": sorted(c.streams), "rules": c.rules_payload(),
                 "decision": c.decision, "samples": c.samples,
+                "history": c.history_payload(),
+                # window = 本轮单窗就命中；history = 单窗没达标、由跨窗累计补建
+                "source": "history" if c.from_history else "window",
             }
             for c in candidates[:10]
         ],
@@ -1776,8 +2077,7 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
         },
     }
 
-    db.add(run)
-    db.flush()  # 先拿到 run.id，候选才能挂上去
+    db.flush()  # run 已在上文 add + flush（拿 id 写留痕），这里只把 summary 一起落下去
     for candidate in candidates:
         db.add(PatrolCandidate(
             run_id=run.id,
@@ -1790,6 +2090,7 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
             decision_reason=candidate.decision_reason[:255] if candidate.decision_reason else None,
             first_seen=candidate.first_seen,
             last_seen=candidate.last_seen,
+            history=candidate.history_payload() or None,
         ))
     run.duration_ms = int((time.monotonic() - started) * 1000)
     db.commit()

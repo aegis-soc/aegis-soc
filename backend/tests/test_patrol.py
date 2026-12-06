@@ -364,12 +364,19 @@ def test_unconfigured_mcp_is_skipped(client, monkeypatch):
 
 def test_repeat_ip_marked_on_second_run(client, monkeypatch):
     patch_settings(monkeypatch, patrol_streams=THREE_STREAMS)
-    payloads = {"waf-1": [graylog_message("r1", "45.33.20.51", action="pass")]}
     t0 = utcnow()
+    fmt = "%Y-%m-%dT%H:%M:%S.000Z"
+    # 两轮各用各的日志时间戳：第二轮的新增区间是 (t0, t0+5min]，
+    # 若沿用第一轮的时间戳会被 overlap 裁剪掉（上一轮已统计，不重复计入）。
+    first_payload = {"waf-1": [graylog_message("r1", "45.33.20.51", action="pass",
+                                               timestamp=t0.strftime(fmt))]}
+    second_payload = {"waf-1": [graylog_message(
+        "r2", "45.33.20.51", action="pass",
+        timestamp=(t0 + timedelta(minutes=5)).strftime(fmt))]}
     with SessionLocal() as db:
-        patrol.run_patrol(db, trigger="cron", now=t0, client=FakeClient(payloads))
+        patrol.run_patrol(db, trigger="cron", now=t0, client=FakeClient(first_payload))
         second = patrol.run_patrol(db, trigger="cron", now=t0 + timedelta(minutes=5),
-                                   client=FakeClient(payloads))
+                                   client=FakeClient(second_payload))
         row = db.query(PatrolCandidate).filter(PatrolCandidate.run_id == second.id).one()
         assert row.decision == "skipped_repeat"
         assert second.would_block == 0

@@ -31,6 +31,13 @@
       :description="t('patrol.ineffective.bannerDesc')" style="margin-bottom: 16px"
     />
 
+    <el-alert
+      v-if="coverage.status === 'partial'"
+      type="warning" show-icon :closable="false"
+      :title="t('patrol.coverage.banner')"
+      :description="coverageDetail" style="margin-bottom: 16px"
+    />
+
     <template v-if="run">
       <div class="stat-grid">
         <div class="stat-card">
@@ -48,6 +55,9 @@
           <div class="stat-value">{{ run.candidate_count }}</div>
           <div class="stat-hint">
             {{ t('patrol.stat.proxyHint', { n: summary.proxy_unresolved?.count ?? 0 }) }}
+            <template v-if="summary.history?.candidates_added > 0">
+              · {{ t('patrol.stat.historyHint', { n: summary.history.candidates_added }) }}
+            </template>
             <template v-if="(summary.ignored_non_public ?? 0) > 0">
               · {{ t('patrol.stat.invalidHint', { n: summary.ignored_non_public }) }}
             </template>
@@ -136,8 +146,13 @@
         <div class="card-title">{{ t('patrol.candidates.title') }}</div>
         <div class="text-muted" style="font-size: 12px; margin-bottom: 8px">{{ t('patrol.candidates.scope') }}</div>
         <el-table :data="run.candidates" v-loading="loading" size="small" :empty-text="t('patrol.candidates.empty')">
-          <el-table-column prop="ip_value" :label="t('patrol.col.ip')" width="150">
-            <template #default="{ row }"><span class="mono">{{ row.ip_value }}</span></template>
+          <el-table-column prop="ip_value" :label="t('patrol.col.ip')" width="176">
+            <template #default="{ row }">
+              <span class="mono">{{ row.ip_value }}</span>
+              <el-tag v-if="row.history?.from_history" size="small" type="warning" effect="plain" style="margin-left: 6px">
+                {{ t('patrol.col.sourceHistory') }}
+              </el-tag>
+            </template>
           </el-table-column>
           <el-table-column prop="streams" :label="t('patrol.col.streams')" width="120">
             <template #default="{ row }">
@@ -145,6 +160,17 @@
             </template>
           </el-table-column>
           <el-table-column prop="hits" :label="t('patrol.col.hits')" width="80" align="right" />
+          <el-table-column :label="t('patrol.col.history')" width="140" align="right">
+            <template #default="{ row }">
+              <template v-if="row.history">
+                <span class="mono">{{ row.history.hits_24h }}</span>
+                <div class="text-muted" style="font-size: 11px">
+                  {{ t('patrol.col.rounds', { n: row.history.rounds_24h, p: Math.round((row.history.persist_ratio || 0) * 100) }) }}
+                </div>
+              </template>
+              <span v-else class="text-muted">—</span>
+            </template>
+          </el-table-column>
           <el-table-column :label="t('patrol.col.severity')" width="100">
             <template #default="{ row }">
               <el-rate :model-value="row.severity" disabled :max="5" size="small" />
@@ -223,6 +249,12 @@
             <template #default="{ row }"><span class="mono">{{ row.ip }}</span></template>
           </el-table-column>
           <el-table-column prop="hits" :label="t('patrol.col.hits')" width="90" align="right" />
+          <el-table-column :label="t('patrol.col.history')" width="110" align="right">
+            <template #default="{ row }">
+              <span v-if="row.history" class="mono">{{ row.history.hits_24h }}</span>
+              <span v-else class="text-muted">—</span>
+            </template>
+          </el-table-column>
           <el-table-column :label="t('patrol.col.streams')" width="150">
             <template #default="{ row }">
               <el-tag v-for="s in (row.streams || [])" :key="s" size="small" style="margin-right: 4px">{{ s }}</el-tag>
@@ -552,11 +584,25 @@ const summary = computed(() => run.value?.summary || {})
 const configuredStreams = computed(
   () => (summary.value.streams || []).filter((s) => !s.skipped).length,
 )
+// 覆盖度：单流失败与 6h 回看上限都会留下「没巡检到」的区间，必须让运营看见
+const coverage = computed(() => summary.value.coverage || {})
+const coverageDetail = computed(() => {
+  const parts = []
+  const gap = coverage.value.gap_seconds || 0
+  if (gap > 0) {
+    const text = gap >= 3600 ? `${(gap / 3600).toFixed(1)} h` : `${Math.round(gap / 60)} min`
+    parts.push(t('patrol.coverage.gap', { gap: text }))
+  }
+  const missed = (coverage.value.missed_streams || []).map((s) => s.name)
+  if (missed.length) parts.push(t('patrol.coverage.missed', { streams: missed.join(' / ') }))
+  return parts.join(' · ') || t('patrol.coverage.desc')
+})
 
 // 规则名由后端给出（r.name 已是可读中文），本地只维护「处置预判」枚举
 const RULE_TYPE = {
   intel_hit: 'danger', ips_observed: 'warning', waf_observed: 'warning',
   ip_multi_account: 'danger', high_freq: 'info', multi_stream: 'info',
+  slow_scan: 'warning', slow_bruteforce: 'warning', persistent_source: 'warning',
 }
 const DECISION_TYPE = {
   would_block: 'danger', skipped_whitelist: 'info',

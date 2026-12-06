@@ -1,12 +1,15 @@
-"""小时预聚合表保留策略：Beat 每天清理一次，避免长期运行无限增长。
+"""小时预聚合表与巡检留痕的保留策略：Beat 每天清理一次，避免长期运行无限增长。
 
-为什么需要：``edge_event_hourly`` / ``lba_user_hourly`` 每 5 分钟增行，
-一年下来是几十万到上百万行；页面的最长窗口只有 30 天，更老的数据只占
-磁盘和查询扫描成本。默认保留 45 天（覆盖 30 天窗口 + 余量），可用
+为什么需要：``edge_event_hourly`` / ``lba_user_hourly`` / ``patrol_ip_round`` 每
+5 分钟增行，一年下来是几十万到上百万行；页面的最长窗口只有 30 天，更老的数据
+只占磁盘和查询扫描成本。前两者默认保留 45 天（覆盖 30 天窗口 + 余量），可用
 ``EDGE_RETENTION_DAYS`` / ``LBA_RETENTION_DAYS`` 调整，``0`` = 永久保留。
 
-清理按 ``bucket``（小时起点）整行删除，不触碰状态表与水位——删掉的都是
-窗口外的历史桶，不会导致重新采集或数据回填。
+巡检留痕只服务跨窗判定，最大尺度是 24 小时，默认保留 2 天（多一倍用于排查），
+用 ``PATROL_ROUND_RETENTION_DAYS`` 调整。
+
+清理按桶起点整行删除，不触碰状态表与水位——删掉的都是窗口外的历史桶，
+不会导致重新采集或数据回填。
 """
 from __future__ import annotations
 
@@ -18,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import utcnow
-from app.models import EdgeEventHourly, LbaUserHourly
+from app.models import EdgeEventHourly, LbaUserHourly, PatrolIpRound
 
 logger = logging.getLogger("aegis")
 
@@ -28,33 +31,41 @@ def cleanup_hourly(
     now: datetime | None = None,
     edge_days: int | None = None,
     lba_days: int | None = None,
+    patrol_days: int | None = None,
 ) -> dict[str, Any]:
-    """按保留天数删除过期小时桶；返回各表删除行数（便于任务日志/巡检）。"""
+    """按保留天数删除过期桶/快照；返回各表删除行数（便于任务日志/巡检）。"""
     moment = now or utcnow()
     edge_keep = settings.edge_retention_days if edge_days is None else edge_days
     lba_keep = settings.lba_retention_days if lba_days is None else lba_days
+    patrol_keep = (settings.patrol_round_retention_days
+                   if patrol_days is None else patrol_days)
 
     result: dict[str, Any] = {
-        "edge_deleted": 0, "lba_deleted": 0,
-        "edge_cutoff": "", "lba_cutoff": "",
+        "edge_deleted": 0, "lba_deleted": 0, "patrol_deleted": 0,
+        "edge_cutoff": "", "lba_cutoff": "", "patrol_cutoff": "",
     }
-    for model, keep_days, key in (
-        (EdgeEventHourly, edge_keep, "edge"),
-        (LbaUserHourly, lba_keep, "lba"),
+    # 三张表的时间列不同名（小时桶用 bucket，巡检留痕用 agg_end），
+    # 用字段名一起传进来，避免为了一列差异写三份循环。
+    for model, keep_days, key, time_col in (
+        (EdgeEventHourly, edge_keep, "edge", "bucket"),
+        (LbaUserHourly, lba_keep, "lba", "bucket"),
+        (PatrolIpRound, patrol_keep, "patrol", "agg_end"),
     ):
         if keep_days is None or int(keep_days) <= 0:
             continue                      # 0 = 永久保留
         cutoff = moment - timedelta(days=int(keep_days))
-        deleted = db.query(model).filter(model.bucket < cutoff).delete(
+        column = getattr(model, time_col)
+        deleted = db.query(model).filter(column < cutoff).delete(
             synchronize_session=False)
         result[f"{key}_deleted"] = int(deleted or 0)
         result[f"{key}_cutoff"] = cutoff.isoformat()
 
     db.commit()
-    if result["edge_deleted"] or result["lba_deleted"]:
+    if any(result[f"{k}_deleted"] for k in ("edge", "lba", "patrol")):
         logger.info(
-            "小时桶清理完成：edge=%s 行（早于 %s），lba=%s 行（早于 %s）",
+            "保留期清理完成：edge=%s 行（早于 %s），lba=%s 行（早于 %s），patrol=%s 行（早于 %s）",
             result["edge_deleted"], result["edge_cutoff"] or "-",
             result["lba_deleted"], result["lba_cutoff"] or "-",
+            result["patrol_deleted"], result["patrol_cutoff"] or "-",
         )
     return result
