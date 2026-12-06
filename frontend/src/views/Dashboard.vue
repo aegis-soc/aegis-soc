@@ -11,6 +11,16 @@
     <el-alert v-if="data.kill_switch" type="danger" show-icon :closable="false" :title="t('dashboard.kill.title')"
       :description="t('dashboard.kill.desc')" style="margin-bottom: 16px" />
 
+    <el-alert v-if="data.ineffective_block?.ips" type="warning" show-icon :closable="false"
+      :title="t('dashboard.ineffective.title', { n: data.ineffective_block.ips })"
+      style="margin-bottom: 16px">
+      <div class="ineffective-desc">
+        {{ t('dashboard.ineffective.desc') }}
+        <span v-if="ineffectivePreview" class="ineffective-ips">{{ t('dashboard.ineffective.preview', { ips: ineffectivePreview }) }}</span>
+        <router-link to="/patrol" class="ineffective-link">{{ t('dashboard.ineffective.link') }}</router-link>
+      </div>
+    </el-alert>
+
     <div class="stat-grid">
       <div class="stat-card">
         <div class="stat-label">{{ t('dashboard.stat.alertsToday') }}</div>
@@ -114,7 +124,7 @@
 </template>
 
 <script setup>
-import { onMounted, reactive } from 'vue'
+import { computed, onMounted, reactive } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Refresh } from '@element-plus/icons-vue'
 import { api } from '../api'
@@ -127,11 +137,20 @@ const data = reactive({
   kill_switch: false, risk_distribution: {}, recent_alerts: [],
   lba_active_users: 0, lba_devices: 0, lba_high_risk_users: 0,
   lba_pending_anomaly: 0, lba_source: 'store_empty', edge_protection: [],
+  ineffective_block: { ips: 0, records: 0, items: [] },
 })
 
 function riskType(level) {
   return ({ critical: 'danger', high: 'warning', medium: 'primary', low: 'info' })[level] || 'info'
 }
+
+// 封禁未生效提示里的 IP 预览：只列前三个，避免把首页撑长
+const ineffectivePreview = computed(() =>
+  (data.ineffective_block?.items || [])
+    .slice(0, 3)
+    .map((item) => `${item.ip}（${item.hits}）`)
+    .join('、'),
+)
 
 // 风险级别由后端给英文枚举，显示时再翻；遇到没见过的值就原样显示，不吞掉
 function riskLabel(level) {
@@ -160,4 +179,7 @@ onMounted(load)
 .stat-value.danger { color: #f56c6c; }
 .stat-value.warning { color: #e6a23c; }
 .stat-value.muted-value { color: #c0c4cc; }
+.ineffective-desc { line-height: 1.7; }
+.ineffective-ips { display: block; font-size: 12px; color: var(--el-text-color-secondary); }
+.ineffective-link { margin-left: 8px; font-size: 12px; }
 </style>

@@ -147,3 +147,21 @@ def test_ban_layers_api(client, auth_headers):
     data = response.json()["data"]
     assert data["window_days"] == 7
     assert data["first_layer"]["ips"] == 1
+
+
+def test_dashboard_reports_ineffective_block(client, auth_headers):
+    """首页只做提示：把「已封仍在攻击」的数量和明细带出来，不触发任何下发。"""
+    with SessionLocal() as db:
+        db.add(PatrolCandidate(run_id=1, ip_value="45.33.20.91", hits=7,
+                               decision="ban_ineffective",
+                               decision_reason="已由 Graylog 规则（第一层）封禁，但本轮仍命中 7 次"))
+        db.commit()
+
+    response = client.get("/api/v1/dashboard", headers=auth_headers)
+
+    assert response.status_code == 200, response.text
+    block = response.json()["data"]["ineffective_block"]
+    assert block["ips"] == 1
+    assert block["records"] == 1
+    assert block["items"][0]["ip"] == "45.33.20.91"
+    assert block["items"][0]["hits"] == 7

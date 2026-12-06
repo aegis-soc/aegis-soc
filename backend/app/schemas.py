@@ -356,6 +356,8 @@ class DashboardOut(BaseModel):
     lba_source: str = "store_empty"
     # 边界防护态势（近 24h，只读 edge_event_hourly，按已配置源动态生成）
     edge_protection: list[dict] = []
+    # 封禁未生效提示：近 24h 巡检发现「已在生效黑名单但仍在攻击」的 IP（只提示，不处置）
+    ineffective_block: dict = {}
 
 
 class KillSwitchIn(BaseModel):

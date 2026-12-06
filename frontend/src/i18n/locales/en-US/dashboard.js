@@ -5,6 +5,12 @@ export default {
     title: 'Global kill switch is on',
     desc: 'Auto-block tasks are suspended; alerts are recorded only. Turn it off under Settings.',
   },
+  ineffective: {
+    title: 'Block ineffective: {n} blocked IPs are still attacking',
+    desc: 'Patrol still sees these addresses in the logs, which means the block never reached the device that handles the traffic (wrong device, rule gap, or the device is still in monitor mode). This is a notice only; nothing is re-dispatched automatically.',
+    preview: 'Involved: {ips} (hits in the window in parentheses)',
+    link: 'View patrol detail',
+  },
   stat: {
     alertsToday: 'Alerts today',
     alertsTotal: '{n} in total',

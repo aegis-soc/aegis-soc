@@ -11,7 +11,7 @@ from app.database import get_db, utcnow
 from app.deps import require_perms
 from app.models import AlertEvent, DeviceTask, IocIndicator, IpWhitelist, SecurityDevice
 from app.schemas import AlertOut, DashboardOut
-from app.services import edge_analysis, lba
+from app.services import ban_layers, edge_analysis, lba
 
 router = APIRouter(prefix="/dashboard", tags=["大盘"])
 
@@ -76,6 +76,19 @@ def dashboard(
     except Exception:  # 分析数据异常不影响大盘主体
         edge_protection = []
 
+    # 封禁未生效提示：近 24h 巡检发现「已在生效黑名单但仍在攻击」的 IP。
+    # 只做提示，不自动重下发——封禁错设备还是规则没覆盖，必须人看。
+    ineffective_block: dict = {"ips": 0, "records": 0, "items": []}
+    try:
+        layers_24h = ban_layers.collect(db, 1)
+        ineffective_block = {
+            "ips": int(layers_24h.get("ineffective_ip_count") or 0),
+            "records": int(layers_24h.get("ineffective_count") or 0),
+            "items": layers_24h.get("ineffective_ips", []),
+        }
+    except Exception:  # 统计异常不影响大盘主体
+        pass
+
     return ok(
         DashboardOut(
             alerts_today=_count(AlertEvent, AlertEvent.received_at >= today),
@@ -97,5 +110,6 @@ def dashboard(
             recent_alerts=[AlertOut.model_validate(r) for r in recent],
             **lba_block,
             edge_protection=edge_protection,
+            ineffective_block=ineffective_block,
         ).model_dump(mode="json")
     )

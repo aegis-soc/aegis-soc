@@ -105,7 +105,7 @@ def collect(db: Session, days: int = 7) -> dict[str, Any]:
             PatrolCandidate.created_at >= since,
         )
         .order_by(PatrolCandidate.created_at.desc(), PatrolCandidate.id.desc())
-        .limit(500)
+        .limit(2000)
     ).all():
         if ip_value in seen:
             continue
@@ -116,8 +116,6 @@ def collect(db: Session, days: int = 7) -> dict[str, Any]:
             "reason": reason,
             "last_seen_at": created.isoformat() + "Z" if created else None,
         })
-        if len(ineffective) >= 10:
-            break
 
     others = [b for k, b in buckets.items()
               if k not in FIRST_LAYER_SOURCES and k not in SECOND_LAYER_SOURCES]
@@ -136,7 +134,8 @@ def collect(db: Session, days: int = 7) -> dict[str, Any]:
         "other_sources": sorted(others, key=lambda b: -b["records"]),
         "decisions": decisions,
         "ineffective_count": decisions.get("ban_ineffective", 0),
-        "ineffective_ips": ineffective,
+        "ineffective_ip_count": len(ineffective),
+        "ineffective_ips": ineffective[:10],
         "note": "第一层=Graylog 告警通道自动封禁（IPS/WAF/ZTNA/NTA 等来源）；"
                 "第二层=AI 巡检补封（PATROL）；占比以两层去重 IP 并集为分母",
     }

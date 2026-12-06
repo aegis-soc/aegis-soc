@@ -24,6 +24,13 @@
       :description="run.error || t('patrol.partial')" style="margin-bottom: 16px"
     />
 
+    <el-alert
+      v-if="(summary.ineffective || []).length"
+      type="warning" show-icon :closable="false"
+      :title="t('patrol.ineffective.banner', { n: summary.ineffective.length })"
+      :description="t('patrol.ineffective.bannerDesc')" style="margin-bottom: 16px"
+    />
+
     <template v-if="run">
       <div class="stat-grid">
         <div class="stat-card">

@@ -183,7 +183,7 @@ RBAC 角色：
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/audit` | 审计日志（`op_type` / `operator`） |
-| GET | `/dashboard` | 首页统计与最近告警 |
+| GET | `/dashboard` | 首页统计与最近告警（`ineffective_block`：近 24h 封禁未生效提示） |
 | GET | `/system/status` | 版本、环境、缓存、熔断、插件数 |
 | GET / POST | `/system/kill-switch` | 读取 / 设置全局自动封禁熔断 |
 | GET | `/system/users` | 用户列表（仅 admin） |

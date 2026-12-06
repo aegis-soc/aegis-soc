@@ -152,6 +152,8 @@ export default {
   },
   ineffective: {
     title: 'Blocked but still seen (block ineffective)',
+    banner: 'Block ineffective: {n} blocked IPs are still attacking in this run',
+    bannerDesc: 'This is not about whether to block, but about the block never reaching the device that handles the traffic: check whether the target devices cover this path, whether the rule matches this traffic, and whether the device is still in monitor mode.',
     tip: 'These IPs are on the active blacklist yet still produce logs in this window: the block may have hit the wrong device, the rule may not cover this traffic, or the device is still in monitor mode. Patrol will not re-recommend them; check the delivery path.',
   },
   decision: {
