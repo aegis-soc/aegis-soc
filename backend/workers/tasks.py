@@ -265,3 +265,19 @@ def run_edge_collect_task() -> dict[str, Any]:
         return run_collect(db, trigger="cron")
     finally:
         db.close()
+
+
+@celery_app.task(name="aegis.cleanup_hourly")
+def cleanup_hourly_task() -> dict[str, Any]:
+    """小时预聚合表保留策略：Beat 每天清理一次，删除保留期外的历史桶。
+
+    默认保留 45 天（覆盖页面 30 天窗口并留余量），可用
+    ``EDGE_RETENTION_DAYS`` / ``LBA_RETENTION_DAYS`` 调整，0 = 永久保留。
+    """
+    from app.services.retention import cleanup_hourly
+
+    db = SessionLocal()
+    try:
+        return cleanup_hourly(db)
+    finally:
+        db.close()

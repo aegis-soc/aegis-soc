@@ -10,7 +10,8 @@ from __future__ import annotations
 import ipaddress
 import logging
 import time
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Iterator
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -105,6 +106,48 @@ def _create_missing_tables() -> None:
     Base.metadata.create_all(bind=engine)
     # 边界分析 C 方案：老库补 proxy_ips 列；新库 init.sql 已含此列，此处幂等跳过
     ensure_columns(engine, "edge_event_hourly", {"proxy_ips": "TEXT"})
+
+
+def ensure_schema() -> None:
+    """只补表结构、不播种——worker / beat 启动钩子与 api 共用。
+
+    ``uvicorn --workers 2`` 只有 api 在 lifespan 里跑完整自举，单独重启
+    worker / beat 时表结构可能落后（例如刚升级、api 还没起），这里补一次；
+    幂等且失败只告警，不阻塞任务进程（真正的结构升级仍以 api 为准）。
+    """
+    _create_missing_tables()
+
+
+@contextmanager
+def _bootstrap_lock() -> Iterator[None]:
+    """MySQL 下用 advisory lock 串行化自举，避免多 api 进程并发 ALTER/播种。
+
+    ``uvicorn --workers 2`` 会让两个进程同时执行 run_bootstrap：补列虽有
+    duplicate 容错，但播种（角色/设备/策略）在唯一键上仍会互撞。GET_LOCK
+    是连接级的，必须全程复用同一个连接，锁才不会被提前释放。
+    SQLite 单进程不需要，其它数据库（非 MySQL）也直接跳过。
+    """
+    if settings.is_sqlite or "mysql" not in settings.database_url:
+        yield
+        return
+
+    conn = engine.connect()
+    locked = False
+    try:
+        try:
+            locked = bool(
+                conn.execute(text("SELECT GET_LOCK('aegis_bootstrap', 60)")).scalar()
+            )
+        except Exception as exc:  # pragma: no cover - 依赖真实 MySQL
+            logger.warning("获取 bootstrap 锁失败，继续自举（可能有并发告警）: %s", exc)
+        yield
+    finally:
+        if locked:
+            try:
+                conn.execute(text("SELECT RELEASE_LOCK('aegis_bootstrap')"))
+            except Exception as exc:  # pragma: no cover
+                logger.warning("释放 bootstrap 锁失败: %s", exc)
+        conn.close()
 
 
 def _get_or_create(db: Session, model: type, *, lookup: dict[str, Any], defaults: dict[str, Any]) -> Any:
@@ -281,22 +324,27 @@ def run_bootstrap() -> None:
         init_db()
     else:
         _wait_for_tables()
-        # 老库升级补表：create_all 幂等（只建缺失表，不动已有表结构与数据）。
-        # 新版本新增的表若只写在 sql/init.sql 里，老库永远赶不上——
-        # lba_collect_state 缺失曾导致巡检/行为分析页整体 500。
-        _create_missing_tables()
 
-    with SessionLocal() as db:
-        for role in ROLES:
-            _get_or_create(
-                db, SystemRole, lookup={"role_code": role["role_code"]},
-                defaults={k: v for k, v in role.items() if k != "role_code"},
-            )
-        _sync_role_permissions(db)
-        _seed_plugins(db)
-        _seed_device_and_policy(db)
-        _seed_whitelist(db)
-        _seed_lba_whitelist(db)
-        _seed_admin(db)
-        db.commit()
+    # 补表 + 播种都在同一把锁内：两个 uvicorn worker 并发 create_all/ALTER/
+    # insert 同一角色或设备会撞唯一键。SQLite 为单进程，锁函数直接放行。
+    with _bootstrap_lock():
+        if not settings.is_sqlite:
+            # 老库升级补表：create_all 幂等（只建缺失表，不动已有表结构与数据）。
+            # 新版本新增的表若只写在 sql/init.sql 里，老库永远赶不上——
+            # lba_collect_state 缺失曾导致巡检/行为分析页整体 500。
+            _create_missing_tables()
+
+        with SessionLocal() as db:
+            for role in ROLES:
+                _get_or_create(
+                    db, SystemRole, lookup={"role_code": role["role_code"]},
+                    defaults={k: v for k, v in role.items() if k != "role_code"},
+                )
+            _sync_role_permissions(db)
+            _seed_plugins(db)
+            _seed_device_and_policy(db)
+            _seed_whitelist(db)
+            _seed_lba_whitelist(db)
+            _seed_admin(db)
+            db.commit()
     logger.info("bootstrap 完成（环境：%s）", settings.app_env)

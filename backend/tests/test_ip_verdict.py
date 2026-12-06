@@ -42,6 +42,33 @@ def test_public_l3_is_real_client_high():
     assert rec["src_ip"] == "45.33.20.60"
 
 
+def test_only_src_ip_record_falls_back_to_l3():
+    """只有 src_ip、没有 source_ip 的流也应判 real_client，而不是全部 unresolved。"""
+    cfg = IpVerdictConfig()
+    rec = {"src_ip": "45.33.20.61"}
+    judge_ip(rec, cfg)
+    assert rec["ip_verdict"] == "real_client"
+    assert rec["src_ip_source"] == "l3"
+    assert rec["src_ip_confidence"] == "high"
+    assert rec["verdict_client_ip"] == "45.33.20.61"
+    assert rec["src_ip"] == "45.33.20.61"
+
+
+def test_on_unresolved_mark_suspicious_appends_reason():
+    """不可判定时按配置追加标记；仍不封禁、不改主键。"""
+    cfg = IpVerdictConfig(on_unresolved="mark_suspicious")
+    rec = {"src_ip": "192.168.1.10", "source_ip": "192.168.1.10"}
+    judge_ip(rec, cfg)
+    assert rec["ip_verdict"] == "unresolved"
+    assert "unresolved_suspicious" in rec["spoof_reason"]
+    assert rec["src_ip"] == "192.168.1.10"
+
+    # 默认 observe_only 不追加：保持研判字段干净
+    plain = {"src_ip": "192.168.1.10", "source_ip": "192.168.1.10"}
+    judge_ip(plain, IpVerdictConfig())
+    assert "unresolved_suspicious" not in plain["spoof_reason"]
+
+
 def test_public_l3_with_xff_conflict_is_suspicious():
     """L3 是公网客户端，XFF 又声明另一公网 IP → 头注入/伪造候选。"""
     cfg = IpVerdictConfig()
@@ -117,6 +144,34 @@ def test_chain_policies():
     assert ip_verdict.client_from_xff(chain, IpVerdictConfig(xff_chain_policy="leftmost")) == "1.2.3.4"
     assert ip_verdict.client_from_xff(chain, IpVerdictConfig(xff_chain_policy="rightmost")) == "9.9.9.9"
     assert ip_verdict.client_from_xff(chain, IpVerdictConfig(xff_chain_policy="skip_trusted")) == "9.9.9.9"
+
+
+def test_all_chain_policies_skip_spoofed_ranges():
+    """rightmost/leftmost 也必须跳过私网/保留段——否则会把自家代理当客户端。"""
+    chain = ("10.1.2.3", "203.0.113.7", "192.168.1.5")
+    # 两端都是伪造段，只有中间的 203.0.113.7 是公网 → 两种策略都应取到它
+    for policy in ("rightmost", "leftmost"):
+        assert ip_verdict.client_from_xff(
+            chain, IpVerdictConfig(xff_chain_policy=policy)) == "203.0.113.7"
+    # 全是伪造段时返回空，不把私网当客户端
+    assert ip_verdict.client_from_xff(
+        ("10.0.0.1", "192.168.1.5"), IpVerdictConfig(xff_chain_policy="rightmost")) == ""
+
+
+def test_xff_vendor_headers_recognized():
+    """设备原生头名（XForwardedFor2 / Graylog 规则派生的 src_ip_xff）也要能取到。"""
+    cfg = IpVerdictConfig(trusted_proxy_cidrs=("10.32.252.0/24",))
+    rec = {"source_ip": "10.32.252.138", "XForwardedFor2": "203.0.113.8"}
+    judge_ip(rec, cfg)
+    assert rec["ip_verdict"] == "real_client"
+    assert rec["verdict_client_ip"] == "203.0.113.8"
+
+    rec2 = {"source_ip": "10.32.252.138", "src_ip_xff": "203.0.113.9"}
+    judge_ip(rec2, cfg)
+    assert rec2["verdict_client_ip"] == "203.0.113.9"
+    # 别名清单以 patrol 为主、补充契约字段，不能丢 vendor 头
+    assert "xff_raw" in ip_verdict.xff_aliases()
+    assert "xforwardedfor" in ip_verdict.xff_aliases()
 
 
 def test_missing_fields_allowed():

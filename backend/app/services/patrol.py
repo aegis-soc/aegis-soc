@@ -588,8 +588,13 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                 url_value = str(_first(record, FIELD_ALIASES["url"]) or "")
                 if "login" in url_value.lower():
                     candidate.brute_logins += 1
-            xff = _first(record, FIELD_ALIASES["xff"])
-            if xff and not candidate.spoofed:
+            xff = _first(record, ip_verdict.xff_aliases())
+            # 伪造判定统一到研判层：ip_verdict 已给出 xff_conflict（L3 公网 + XFF
+            # 声明了别的公网 IP）时直接采信；没有研判字段（旧记录/未跑判定）才
+            # 回退到「XFF 链尾 ≠ 原始 L3」的历史启发式。
+            if "xff_conflict" in str(record.get("spoof_reason") or ""):
+                candidate.spoofed = True
+            elif xff and not candidate.spoofed:
                 last_hop = str(xff).split(",")[-1].strip()
                 # 与原始 L3 直连源比较：配白名单后 ip_value 已是 XFF 推导客户端，
                 # 拿它比会把代理自己追加的那一跳误判成伪造。
@@ -826,7 +831,7 @@ def _derive_ip_layers(records: list[dict[str, Any]], verdict_cfg=None) -> list[d
             l3 = _first(record, FIELD_ALIASES["ip_l3"])
             if l3:
                 record["source_ip"] = l3
-        xff_raw = _first(record, FIELD_ALIASES["xff"])
+        xff_raw = _first(record, ip_verdict.xff_aliases())
         if xff_raw:
             record.setdefault("xff_raw", xff_raw)
             last_hop = xff_raw.split(",")[-1].strip()

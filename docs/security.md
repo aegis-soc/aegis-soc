@@ -52,6 +52,7 @@ FW_HQ_PASSWORD='{"username":"svc_soar","password":"<真实口令>"}'
 ## 4. 生产加固建议
 
 1. **改掉所有默认值**：`JWT_SECRET`、`GRAYLOG_WEBHOOK_SECRET`、`MYSQL_*`、`BOOTSTRAP_ADMIN_PASSWORD`；
+   `APP_ENV=production` 下 `JWT_SECRET` / `GRAYLOG_WEBHOOK_SECRET` 仍以 `change-me` 开头会**拒绝启动**（`AEGIS_ALLOW_WEAK_SECRETS=true` 仅限本地调试）；
 2. **HTTPS**：在 nginx 前加 TLS 终止（或 Ingress），管理界面与 Webhook 均走 HTTPS；
 3. **网络隔离**：MySQL / Redis / 后端不暴露公网；管理界面限制来源 IP；
 4. **最小权限**：设备侧为 SOAR 建专用账号，仅授予黑名单读写权限，禁止全量配置权限；

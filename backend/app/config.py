@@ -95,6 +95,11 @@ class Settings:
     ip_verdict_spoofed_ranges: str    # JSON 数组 CIDR，留空用内置 RFC 标准段
     ip_verdict_xff_chain_policy: str  # skip_trusted / rightmost / leftmost
     ip_verdict_on_unresolved: str     # observe_only / mark_suspicious
+    # 安全与运维加固
+    allow_weak_secrets: bool          # 仅调试用：生产默认拒绝 change-me 占位密钥
+    frontend_origin: str              # CORS 允许来源，逗号分隔；空或 * = 全部放行
+    edge_retention_days: int          # 边界小时桶保留天数，0 = 永久保留
+    lba_retention_days: int           # 行为分析小时桶保留天数，0 = 永久保留
     # 版本与更新检查（只读：只查有没有新版，绝不下载或升级）
     update_check_enabled: bool
     github_repo: str
@@ -156,6 +161,10 @@ class Settings:
             ip_verdict_spoofed_ranges=_get("IP_VERDICT_SPOOFED_RANGES", ""),
             ip_verdict_xff_chain_policy=_get("IP_VERDICT_XFF_CHAIN_POLICY", "skip_trusted"),
             ip_verdict_on_unresolved=_get("IP_VERDICT_ON_UNRESOLVED", "observe_only"),
+            allow_weak_secrets=_bool("AEGIS_ALLOW_WEAK_SECRETS", False),
+            frontend_origin=_get("FRONTEND_ORIGIN", ""),
+            edge_retention_days=_int("EDGE_RETENTION_DAYS", 45),
+            lba_retention_days=_int("LBA_RETENTION_DAYS", 45),
             update_check_enabled=_bool("AEGIS_UPDATE_CHECK", True),
             github_repo=_get("AEGIS_GITHUB_REPO", "aegis-soc/aegis-soc"),
             # 国内网络可用镜像前缀覆盖，例如 https://ghfast.top/https://api.github.com
@@ -167,6 +176,55 @@ class Settings:
     @property
     def is_sqlite(self) -> bool:
         return self.database_url.startswith("sqlite")
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env.strip().lower() == "production"
+
+    @property
+    def cors_origins(self) -> list[str]:
+        """CORS 允许来源：``FRONTEND_ORIGIN`` 逗号分隔，空/``*`` = 全放行。
+
+        生产同域部署（nginx 反代）可留空；前后端分域时填实际前端域名，
+        避免 ``*`` 让任意站点替用户发起请求。
+        """
+        raw = (self.frontend_origin or "").strip()
+        if not raw or raw == "*":
+            return ["*"]
+        return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+def secret_policy_problems(cfg: "Settings") -> list[str]:
+    """生产环境占位密钥检查。
+
+    手动 ``cp .env.example .env`` 后忘改密钥时，``JWT_SECRET`` 仍是公开默认值，
+    知道默认值就能伪造管理员 token。官方 ``scripts/install.sh`` 会生成随机密钥，
+    不受影响；确有临时需求可用 ``AEGIS_ALLOW_WEAK_SECRETS=true`` 显式豁免。
+    """
+    if not cfg.is_production or cfg.allow_weak_secrets:
+        return []
+    problems: list[str] = []
+    for name, value in (
+        ("JWT_SECRET", cfg.jwt_secret),
+        ("GRAYLOG_WEBHOOK_SECRET", cfg.graylog_webhook_secret),
+    ):
+        if str(value or "").strip().lower().startswith("change-me"):
+            problems.append(name)
+    return problems
+
+
+def enforce_secret_policy(cfg: "Settings | None" = None) -> None:
+    """生产环境用占位密钥时拒绝启动，并给出可操作的修复提示。"""
+    target = cfg or settings
+    problems = secret_policy_problems(target)
+    if not problems:
+        return
+    raise RuntimeError(
+        f"检测到占位密钥：{', '.join(problems)}。生产环境禁止使用 .env.example "
+        "里的 change-me 默认值（可据此伪造登录凭证）。请改成随机字符串"
+        "（如 `openssl rand -hex 32`）后重启；仅本地调试可显式设置 "
+        "AEGIS_ALLOW_WEAK_SECRETS=true。"
+    )
 
 
 settings = Settings.from_env()

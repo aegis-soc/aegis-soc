@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 
 os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
+os.environ.setdefault("APP_ENV", "test")     # 生产弱密钥校验只在 production 生效
 os.environ.setdefault("TASK_EAGER", "true")
 os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")
 os.environ.setdefault("CELERY_BROKER_URL", "redis://127.0.0.1:6399/1")

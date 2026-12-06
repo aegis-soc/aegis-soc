@@ -133,20 +133,39 @@ def _rebuild_as_history_table(engine: Engine, columns: list[str]) -> None:
     logger.warning("ioc_indicator 重建完成：同值不再合并，历史记录来源标记为 GRAYLOG/MANUAL")
 
 
+def _is_duplicate_column_error(exc: Exception) -> bool:
+    """并发补列时另一进程可能已加过：MySQL 1060 / SQLite duplicate column。"""
+    text_value = str(exc).lower()
+    return "duplicate column" in text_value or "1060" in text_value
+
+
 def ensure_columns(engine: Engine, table: str, columns: dict[str, str]) -> None:
     """按需 ALTER TABLE ADD COLUMN（SQLite/MySQL 均支持，可重入）。
 
     生产 MySQL 不走 ``upgrade_sqlite_schema``，由 ``bootstrap._create_missing_tables``
     显式调用本函数补列——create_all 只建缺失表，不会给已有表加列。
+
+    ``uvicorn --workers 2`` 时两个进程会并发自举：先查列名再 ALTER 存在
+    "都查到不存在 → 都执行" 的窗口。后到的进程会撞 duplicate column，
+    这是预期结果，忽略即可；其它 DDL 错误照常抛出。
     """
     existing = set(_columns(engine, table))
     missing = {name: ddl for name, ddl in columns.items() if name not in existing}
     if not missing:
         return
+    added: list[str] = []
     with engine.begin() as conn:
         for name, ddl in missing.items():
-            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
-    logger.warning("%s 补充字段：%s", table, ", ".join(missing))
+            try:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+                added.append(name)
+            except Exception as exc:
+                if _is_duplicate_column_error(exc):
+                    logger.info("%s.%s 已被其它进程补齐，跳过", table, name)
+                    continue
+                raise
+    if added:
+        logger.warning("%s 补充字段：%s", table, ", ".join(added))
 
 
 def _ensure_geo_index(engine: Engine) -> None:

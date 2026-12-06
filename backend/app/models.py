@@ -626,6 +626,8 @@ class EdgeEventHourly(Base):
     算进去；小时行让四个窗口都能按整桶聚合。原始日志不落库，行内只存：
     - ``requests``：窗口内事件数（按事件键去重，跨轮重叠不虚增）；
     - ``src_ips``：JSON {攻击IP: count}——Top 攻击 IP 与攻击 IP 总数；
+    - ``proxy_ips``：JSON {代理IP: count}——未配可信代理网段时无法还原的私网源，
+      单列展示、不进攻击榜（C 方案降级分支）；
     - ``actions``：JSON {动作值: count}——取契约字段 action 原值汇总；
     - ``severities``：JSON {级别: count}——按 severity 原值汇总。
     页面读数时跨行 union 计数，秒开且不受 Graylog 单次 5000 条截断。

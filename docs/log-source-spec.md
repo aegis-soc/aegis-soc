@@ -143,13 +143,13 @@ Graylog  ── 接入、解析、归一化、路由、留存      ← 厂商差
 **三层职责**（互不覆盖）：
 
 1. **事实层**：`source_ip` 恒等于 L3 直连源，**永不写入 XFF 值**；`xff_raw` / `xff_ip` 如实保留代理链。
-2. **取信层**：XFF 只在"直连源命中可信代理白名单"时采信。默认取链策略 `skip_trusted` = 从链尾往左跳过可信代理与私网段，取第一个公网 IP；另有 `rightmost`（兼容历史口径）、`leftmost`。直连源不在白名单时忽略 XFF。
+2. **取信层**：XFF 只在"直连源命中可信代理白名单"时采信。默认取链策略 `skip_trusted` = 从链尾往左跳过可信代理与私网段，取第一个公网 IP；另有 `rightmost`（兼容历史口径）、`leftmost`。三种策略都会跳过伪造/保留段，`rightmost` / `leftmost` 不会把私网代理当客户端。直连源不在白名单时忽略 XFF。
 3. **封禁层**：`src_ip` 保持归一现状；本模块只产出 `ip_verdict` / `src_ip_confidence` / `src_ip_source` / `spoof_reason` 供研判与封禁分流，默认 `observe_only` 不改封禁行为。
 
-**决策树**：
+**决策树**（L3 优先取 `source_ip`；该字段缺失时用 `src_ip` 兜底——它同样是设备可见源，语义等价）：
 
 ```
-L3 直连源（source_ip）
+L3 直连源（source_ip，缺失则 src_ip）
 ├─ 公网 IP ────────────────→ real_client / high（不可伪造，直接用 L3）
 │                             若此时 XFF 又声明另一公网 IP → spoofed_candidate / xff_conflict
 ├─ 命中可信代理白名单 ──────→ 按取链策略从 XFF 推导客户端
@@ -176,7 +176,7 @@ L3 直连源（source_ip）
 | `IP_VERDICT_TRUSTED_PROXIES` | `[]` | JSON 数组 CIDR，**每家公司填自己实际的** LB/WAF/前置网段，**没有固定值**；示例仅为 RFC 文档段 `["192.0.2.0/24"]`，务必替换。留空表示不采信 XFF，此时代理源 IP 单列展示、不混进攻击榜 |
 | `IP_VERDICT_SPOOFED_RANGES` | 内置 RFC 段 | JSON 数组 CIDR，留空用默认值（RFC 1918/1122/6598/3927/6890/2544 + 组播/保留 + IPv6 ULA/回环/link-local），一般不用改 |
 | `IP_VERDICT_XFF_CHAIN_POLICY` | `skip_trusted` | `skip_trusted` / `rightmost` / `leftmost` |
-| `IP_VERDICT_ON_UNRESOLVED` | `observe_only` | 不可判定时的处置倾向（研判层标注，不改封禁主键） |
+| `IP_VERDICT_ON_UNRESOLVED` | `observe_only` | `observe_only` 仅研判；`mark_suspicious` 在 `spoof_reason` 追加 `unresolved_suspicious` 标记（仍不改封禁主键） |
 
 **聚合口径（Top 攻击源 IP，C 方案）**：边界分析 `top_ips` 与巡检 `top_ips` 都**不直接数原始 `src_ip`**，统一走 `ip_verdict.display_ip()`：
 

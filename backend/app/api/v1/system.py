@@ -27,7 +27,13 @@ router = APIRouter(prefix="/system", tags=["系统"])
 
 
 @router.get("/status")
-def system_status(db: Session = Depends(get_db)):
+def system_status(_db: Session = Depends(get_db),
+                  _=Depends(require_perms("dashboard:read"))):
+    """运行状态：版本/commit/构建时间/数据库/插件数。
+
+    需要登录与 dashboard:read——这些信息对攻击者有价值（版本指纹）；
+    容器健康检查走 /api/healthz，不受影响。
+    """
     info = get_version_info()
     return ok(
         SystemStatusOut(

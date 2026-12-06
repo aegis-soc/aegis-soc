@@ -40,3 +40,21 @@ def test_bootstrap_mysql_path_ensures_edge_proxy_column(monkeypatch):
 
     bootstrap._create_missing_tables()
     assert any(t == "edge_event_hourly" and "proxy_ips" in c for t, c in called)
+
+
+def test_ensure_columns_tolerates_concurrent_duplicate(monkeypatch):
+    """并发自举时后到进程会撞 duplicate column：必须忽略而不是让 api 启动失败。
+
+    模拟方式：骗过列名探测（假装列不存在），让 ALTER 真的撞到已存在的列。
+    """
+    from app import migrations
+
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(text(
+            "CREATE TABLE edge_event_hourly (id INTEGER PRIMARY KEY, proxy_ips TEXT)"))
+
+    monkeypatch.setattr(migrations, "_columns", lambda eng, table: [])
+    migrations.ensure_columns(engine, "edge_event_hourly", {"proxy_ips": "TEXT"})
+
+    assert _columns(engine, "edge_event_hourly").count("proxy_ips") == 1

@@ -163,11 +163,17 @@ def test_disabled_check_does_not_touch_network(online, monkeypatch):
     assert data["has_update"] is False
 
 
-def test_status_exposes_version_meta(client):
-    data = client.get("/api/v1/system/status").json()["data"]
+def test_status_exposes_version_meta(client, auth_headers):
+    data = client.get("/api/v1/system/status", headers=auth_headers).json()["data"]
     assert data["version"] == __version__
     assert data["commit"]
     assert data["build_time"]
+
+
+def test_status_requires_auth(client):
+    """版本/commit/数据库类型属于指纹信息，不允许匿名读取；healthz 保持公开。"""
+    assert client.get("/api/v1/system/status").status_code in (401, 403)
+    assert client.get("/api/healthz").status_code == 200
 
 
 def test_update_endpoint_returns_payload(client, auth_headers, online, monkeypatch):

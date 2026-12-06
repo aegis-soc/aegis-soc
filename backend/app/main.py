@@ -14,7 +14,7 @@ from app.api.v1.router import api_router
 from app.bootstrap import run_bootstrap
 from app.cache import cache
 from app.common import ok, register_exception_handlers
-from app.config import settings
+from app.config import enforce_secret_policy, settings
 from app.database import get_db
 from app.services import geoip
 
@@ -28,6 +28,8 @@ logger = logging.getLogger("aegis")
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     logger.info("宙斯盾 AegisSoc v%s 启动，环境=%s，缓存=%s", __version__, settings.app_env, cache.mode)
+    # 生产环境用 change-me 占位密钥时直接拒绝启动（手动部署最易踩的坑）
+    enforce_secret_policy()
     run_bootstrap()
     yield
     logger.info("宙斯盾 AegisSoc 已停止")
@@ -45,7 +47,8 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.cors_origins,
+    # 前端用 Bearer header，不需要 cookie 凭据；保持 False 才能安全兼容 "*"
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],

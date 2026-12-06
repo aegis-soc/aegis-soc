@@ -39,7 +39,12 @@
         <div class="stat-card">
           <div class="stat-label">{{ t('patrol.stat.candidates') }}</div>
           <div class="stat-value">{{ run.candidate_count }}</div>
-          <div class="stat-hint">{{ t('patrol.stat.ignoredHint', { n: summary.ignored_non_public ?? 0 }) }}</div>
+          <div class="stat-hint">
+            {{ t('patrol.stat.proxyHint', { n: summary.proxy_unresolved?.count ?? 0 }) }}
+            <template v-if="(summary.ignored_non_public ?? 0) > 0">
+              · {{ t('patrol.stat.invalidHint', { n: summary.ignored_non_public }) }}
+            </template>
+          </div>
         </div>
         <div class="stat-card">
           <div class="stat-label">{{ t('patrol.stat.wouldBlock') }}</div>

@@ -303,10 +303,33 @@ tar -xzf /tmp/aegis.tgz -C ~/aegis-soc --strip-components=1 --exclude='.env'
 git -C ~/aegis-soc diff --stat        # 覆盖后应只剩代码变动
 ```
 
+### 10.2.1 升级前检查 `.env`（本版本起强制）
+
+从本版本起，`APP_ENV=production` 且 `JWT_SECRET` / `GRAYLOG_WEBHOOK_SECRET` 仍以 `change-me` 开头时，**api 会拒绝启动**（防止默认密钥被用来伪造管理员 token）。用 `install.sh` 安装的部署不受影响；手动复制 `.env.example` 的部署请先检查：
+
+```bash
+grep -E '^(JWT_SECRET|GRAYLOG_WEBHOOK_SECRET)=' .env
+# 若仍是 change-me...，替换为随机值（各 32 字节）：
+sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -hex 32)|" .env
+sed -i "s|^GRAYLOG_WEBHOOK_SECRET=.*|GRAYLOG_WEBHOOK_SECRET=$(openssl rand -hex 32)|" .env
+```
+
+> 改 `JWT_SECRET` 会让所有已登录会话失效（需重新登录），这是预期行为。
+> 本地临时调试可加 `AEGIS_ALLOW_WEAK_SECRETS=true` 豁免，但生产不要这么做。
+
+本版本新增的配置都有安全默认值，不改也能跑；按需追加到 `.env`：
+
+```bash
+# IP 真伪研判：填本公司自己的 LB/WAF/前置网段（没有产品默认值，留空=不采信 XFF）
+echo 'IP_VERDICT_TRUSTED_PROXIES=[]' >> .env
+# 小时表保留天数（默认 45，覆盖 30 天查询窗口；0=永久保留）
+echo 'EDGE_RETENTION_DAYS=45' >> .env
+echo 'LBA_RETENTION_DAYS=45' >> .env
+```
+
 ### 10.3 跑数据库迁移
 
 新版本可能在 `sql/` 下新增 `migrate_YYYYMMDD_*.sql`，**按日期顺序各执行一次**。脚本都是幂等的，重复执行不会重复建表：
-
 ```bash
 for f in sql/migrate_*.sql; do
   echo "== $f"

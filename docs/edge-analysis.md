@@ -63,7 +63,9 @@
 | `src_ip_count` | 跨桶 `src_ips` 键去重数 |
 | `action_breakdown` | 跨桶 `actions` 按值累加，降序 |
 | `severity_breakdown` | 跨桶 `severities` 按值累加，降序 |
-| `top_ips` | `src_ips` 计数降序 Top 10，可一键加黑 |
+| `top_ips` | `src_ips` 计数降序 Top 10，可一键加黑（只含真实攻击源） |
+| `proxy_ips` | `proxy_ips` 计数降序 Top 10——未配可信代理网段时无法还原的私网代理源，单列展示、不进攻击榜 |
+| `proxy_ip_count` | 待还原代理源去重数；与 `src_ip_count` 口径不同，页面 KPI 会单独提示 |
 | `trend` | 按小时桶计数，超 60 点下采样 |
 
 边界小时桶整体纳入（存桶级计数，无法按事件时间精确裁剪；宁可多算一小时不漏攻击）。缓存键 `edge:overview:{source}:{range}`，TTL 120s，`refresh=true` 跳过缓存——对齐行为分析页「更新」语义。

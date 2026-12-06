@@ -45,4 +45,11 @@ def build_beat_schedule() -> dict[str, Any]:
             "schedule": 300.0,
             "options": {"queue": "aegis"},
         },
+        # 小时预聚合表保留策略：每天 03:17 删除保留期外的历史桶（默认 45 天，
+        # 覆盖 30 天查询窗口）；0 天 = 永久保留，任务内部自行跳过
+        "cleanup-hourly-tables-daily": {
+            "task": "aegis.cleanup_hourly",
+            "schedule": crontab(minute=17, hour=3),
+            "options": {"queue": "aegis"},
+        },
     }

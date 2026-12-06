@@ -31,6 +31,7 @@
         <el-card shadow="never" class="kpi-card">
           <div class="kpi-num" :class="card.tone">{{ card.value }}</div>
           <div class="kpi-label">{{ card.label }}</div>
+          <div v-if="card.hint" class="kpi-hint">{{ card.hint }}</div>
         </el-card>
       </el-col>
     </el-row>
@@ -122,9 +123,12 @@ const overview = ref({})
 
 const kpiCards = computed(() => {
   const ov = overview.value
+  const proxyCount = ov.proxy_ip_count ?? 0
   return [
     { key: 'req', value: ov.requests_total ?? '-', label: t('edge.kpi.requests') },
-    { key: 'ip', value: ov.src_ip_count ?? '-', label: t('edge.kpi.srcIps'), tone: 'danger' },
+    { key: 'ip', value: ov.src_ip_count ?? '-', label: t('edge.kpi.srcIps'), tone: 'danger',
+      // 事件总量含代理源，攻击源只算真实客户端——不同口径要明示，避免运营误读
+      hint: proxyCount > 0 ? t('edge.kpi.srcIpsHint', { n: proxyCount }) : '' },
     { key: 'action', value: Object.keys(ov.action_breakdown || {}).length,
       label: t('edge.kpi.actions') },
     { key: 'sev', value: Object.keys(ov.severity_breakdown || {}).length,
@@ -238,6 +242,7 @@ watch(() => overview.value, () => { renderCharts() })
 .kpi-num { font-size: 28px; font-weight: 600; line-height: 1.3; }
 .kpi-num.danger { color: #f56c6c; }
 .kpi-label { color: #909399; font-size: 13px; margin-top: 4px; }
+.kpi-hint { color: #e6a23c; font-size: 12px; margin-top: 4px; line-height: 1.3; }
 .card-head { display: flex; justify-content: space-between; align-items: center; }
 .dim { color: #909399; font-size: 12px; font-weight: 400; }
 .collect { color: #909399; font-size: 12px; margin-top: 12px; }

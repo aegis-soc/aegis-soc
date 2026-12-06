@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import ipaddress
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 
 from app.config import settings as default_settings
@@ -111,7 +112,13 @@ def load_config(base: Any = None) -> IpVerdictConfig:
     )
 
 
+@lru_cache(maxsize=32)
 def _networks(cidrs: tuple[str, ...]) -> tuple[ipaddress._BaseNetwork, ...]:
+    """解析 CIDR 元组并缓存——判定时每条记录 × 每个 XFF 跳都会调用它。
+
+    入参是 tuple（可哈希），同一份配置在一次采集周期里只解析一次；
+    5000 条记录 × 多个 hop 的重复 ip_network() 开销就此省掉。
+    """
     out: list[ipaddress._BaseNetwork] = []
     for cidr in cidrs:
         try:
@@ -150,17 +157,34 @@ def is_public_ip(value: Any, cfg: IpVerdictConfig) -> bool:
     return not _in_ranges(ip, _networks(cfg.spoofed_ranges))
 
 
-# XFF 别名在此复述一份（与 patrol.FIELD_ALIASES["xff"] 同步），
-# 避免反向 import patrol 造成模块循环；新增设备头名时两处一起加。
-_XFF_ALIASES = ("xff_raw", "xforwardedfor", "x_forwarded_for", "xff",
-                "client_ip_forwarded", "x-forwarded-for", "XForwardedFor2", "src_ip_xff")
+# XFF 别名的兜底 / 补充：主清单以 patrol.FIELD_ALIASES["xff"] 为单一来源，
+# 这里只补平台契约字段与已知设备头名（Graylog 规则派生的 src_ip_xff、
+# 部分 WAF 的 XForwardedFor2），避免两处全量复述、后续加设备头名只改 patrol。
+_XFF_EXTRA_ALIASES = ("xff_raw", "XForwardedFor2", "src_ip_xff")
+
+
+def xff_aliases() -> tuple[str, ...]:
+    """XFF 字段别名：patrol 主清单 + 契约/设备补充名（去重保序）。"""
+    base: tuple[str, ...] = ()
+    try:
+        from app.services import patrol
+
+        base = tuple(patrol.FIELD_ALIASES["xff"])
+    except Exception:  # pragma: no cover - 仅在循环导入/极端环境下
+        base = ("xforwardedfor", "x_forwarded_for", "xff", "client_ip_forwarded",
+                "x-forwarded-for")
+    out = list(base)
+    for name in _XFF_EXTRA_ALIASES:
+        if name not in out:
+            out.append(name)
+    return tuple(out)
 
 
 def _xff_chain(record: dict[str, Any]) -> tuple[str, ...]:
     """取 XFF 链，按"链首=原始客户端、链尾=最近代理"的标准顺序返回。"""
     raw = str(record.get("xff_raw") or "")
     if not raw:
-        for name in _XFF_ALIASES:
+        for name in xff_aliases():
             if record.get(name):
                 raw = str(record[name])
                 break
@@ -172,8 +196,11 @@ def client_from_xff(chain: tuple[str, ...], cfg: IpVerdictConfig) -> str:
     """按取链策略从 XFF 推导"真实客户端"。
 
     - skip_trusted：从右往左跳过可信代理与伪造段，取第一个公网 IP（默认）；
-    - rightmost：取链尾（历史口径）；
-    - leftmost：取链首。
+    - rightmost：从右往左取第一个非伪造段 IP（历史链尾口径）；
+    - leftmost：从左往右取第一个非伪造段 IP（原始客户端声明）。
+
+    三种策略都跳过 ``spoofed_ranges``：私网/回环/CGNAT 永远不能当客户端，
+    否则极端配置会把自家代理当成攻击源。只有 skip_trusted 额外跳过可信代理。
     """
     if not chain:
         return ""
@@ -181,18 +208,17 @@ def client_from_xff(chain: tuple[str, ...], cfg: IpVerdictConfig) -> str:
     spoofed = _networks(cfg.spoofed_ranges)
     if cfg.xff_chain_policy == "leftmost":
         ordered = chain
-    elif cfg.xff_chain_policy == "rightmost":
-        ordered = tuple(reversed(chain))
-    else:  # skip_trusted
-        # 从右往左：可信代理 / 伪网段跳过，遇到第一个公网 IP 即为客户端
+    else:
+        # rightmost 与 skip_trusted 都从右往左；差别在是否额外跳过可信代理
         ordered = tuple(reversed(chain))
     for hop in ordered:
         ip = parse_ip(hop)
         if ip is None:
             continue
-        if cfg.xff_chain_policy == "skip_trusted":
-            if _in_ranges(ip, trusted) or _in_ranges(ip, spoofed):
-                continue
+        if _in_ranges(ip, spoofed):
+            continue
+        if cfg.xff_chain_policy == "skip_trusted" and _in_ranges(ip, trusted):
+            continue
         return str(ip)
     return ""
 
@@ -209,7 +235,10 @@ def judge_ip(record: dict[str, Any], cfg: IpVerdictConfig) -> dict[str, Any]:
     if not cfg.enabled:
         return record
 
-    l3_raw = str(record.get("source_ip") or "")
+    # L3 = 网络层直连源。优先 source_ip；没有该字段的流（如部分 IPS/WAF）
+    # 用 src_ip 兜底——它同样是设备可见源，缺 source_ip 时语义等价，
+    # 否则这些流会被全部误判成 unresolved。
+    l3_raw = str(record.get("source_ip") or record.get("src_ip") or "").strip()
     chain = _xff_chain(record)
     reasons: list[str] = []
     verdict_client = ""      # 判定推导出的真实客户端，供聚合/展示用
@@ -252,6 +281,9 @@ def judge_ip(record: dict[str, Any], cfg: IpVerdictConfig) -> dict[str, Any]:
     else:
         # L3 私网/回环且不在白名单，或缺失 → 无法还原真实客户端
         reasons.append("l3_untrusted" if l3_ip else "no_l3")
+        # 配置要求「不可判定时倾向可疑」：只追加研判标记，仍不封禁、不改主键
+        if cfg.on_unresolved == "mark_suspicious":
+            reasons.append("unresolved_suspicious")
 
     # 伪造迹象只降级置信度，不改 src_ip；到 low 以下仍标 unresolved 供研判分流
     if reasons and verdict == "real_client":

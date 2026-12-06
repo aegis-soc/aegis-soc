@@ -5,6 +5,7 @@ export default {
   kpi: {
     requests: '事件总量',
     srcIps: '攻击源 IP 数',
+    srcIpsHint: '另有 {n} 个待还原代理源，未计入',
     actions: '动作分类数',
     severities: '级别分类数',
   },

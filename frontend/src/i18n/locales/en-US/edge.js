@@ -5,6 +5,7 @@ export default {
   kpi: {
     requests: 'Total events',
     srcIps: 'Attack source IPs',
+    srcIpsHint: '{n} proxied sources unresolved, excluded',
     actions: 'Action types',
     severities: 'Severity types',
   },

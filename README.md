@@ -223,6 +223,14 @@ aegis-soc/
 | `GLOBAL_KILL_SWITCH` | Global auto-blocking kill switch | `false` |
 | `TASK_EAGER` | Execute tasks synchronously (local dev/tests) | `false` |
 | `ALERT_DEDUPE_TTL` | Alert dedupe window (seconds) | `3600` |
+| `IP_VERDICT_TRUSTED_PROXIES` | Trusted proxy (LB/WAF/front-end) CIDRs — **set your own**; empty = ignore XFF | `[]` |
+| `IP_VERDICT_XFF_CHAIN_POLICY` | XFF chain policy: `skip_trusted` / `rightmost` / `leftmost` | `skip_trusted` |
+| `EDGE_RETENTION_DAYS` / `LBA_RETENTION_DAYS` | Hourly bucket retention in days; 0 = keep forever | `45` |
+| `FRONTEND_ORIGIN` | CORS allowed origins (comma separated); empty = all | empty |
+
+> 🔐 With `APP_ENV=production`, startup is **refused** while `JWT_SECRET` / `GRAYLOG_WEBHOOK_SECRET` still use the public `change-me...` placeholder — otherwise the default key could be used to forge an admin token. `scripts/install.sh` generates random secrets; local debugging can set `AEGIS_ALLOW_WEAK_SECRETS=true`.
+
+> 🌐 IP verdict: `IP_VERDICT_TRUSTED_PROXIES` has **no product default** (every network differs). With trusted proxies configured, XFF in WAF/NTA logs is trusted to recover the real client; without it, private proxy sources are listed separately as "via proxy / unresolved" and never top the attack chart. See [docs/log-source-spec.md §3.3](docs/log-source-spec.md).
 
 Full list: [`.env.example`](.env.example) and [docs/install.md](docs/install.md).
 
