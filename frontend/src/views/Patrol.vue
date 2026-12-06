@@ -604,7 +604,7 @@ const RULE_TYPE = {
   ip_multi_account: 'danger', high_freq: 'info', multi_stream: 'info',
   slow_scan: 'warning', slow_bruteforce: 'warning', persistent_source: 'warning',
   scan_sensitive_file: 'danger', scan_multi_vector: 'danger',
-  scan_dir_bruteforce: 'warning',
+  scan_dir_bruteforce: 'warning', scan_db_panel: 'warning',
 }
 const DECISION_TYPE = {
   would_block: 'danger', skipped_whitelist: 'info',

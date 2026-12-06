@@ -131,8 +131,9 @@ RULES: dict[str, tuple[str, int, str]] = {
     # 不是单条路径——正常管理员会访问 /admin，运维会看 /phpinfo.php，单条命中
     # 就判会误封自己人。分类与强特征库见 app/services/url_probe.py。
     "scan_sensitive_file": ("敏感文件探测", 4, "请求 .env / .git / 整站备份包等正常业务不会访问的路径"),
-    "scan_multi_vector": ("多向量扫描", 4, "同一源 IP 探测多个类别（后台/脚本/备份/配置/CMS），典型扫描器行为"),
+    "scan_multi_vector": ("多向量扫描", 4, "同一源 IP 探测多个类别（后台/配置/备份/框架探针…），典型扫描器行为"),
     "scan_dir_bruteforce": ("目录爆破", 4, "同一源 IP 对同一类别探测大量不同路径"),
+    "scan_db_panel": ("数据库面板扫描", 4, "同一源 IP 探测多个不同数据库管理面板（phpMyAdmin / Adminer / phpPgAdmin…）"),
     # 跨窗规则：单窗永远不达标，靠 patrol_ip_round 的 1h/24h 累计才看得见。
     # 这三条是「慢速攻击」的唯一出口——把攻击速率压到每窗 4 条即可躲过全部单窗阈值。
     "slow_scan": ("慢速扫描（跨窗）", 5, "24 小时内在多个窗口持续低频命中，累计条数超阈值"),
@@ -171,10 +172,12 @@ BRUTE_LOGIN_THRESHOLD = 10 # 同一 IP 窗口内登录页 REJECT 次数
 MAX_CANDIDATES = 200       # 单轮最多落库的候选 IP，防止异常日志把表撑爆
 
 # ---- URL 扫描特征阈值：判「形状」而不是判单条路径 ----
-# 误报边界：管理员点 /admin/login、运维看 /phpinfo.php 都是正常操作。所以要
-# ①跨类别且含敏感类，或 ②同类大量不同路径，或 ③命中正常业务永不访问的文件。
-SCAN_CATEGORIES_MIN = 3    # 窗口内命中的探测器类别数（后台/脚本/备份/配置/CMS）
+# 误报边界：管理员点 /admin/login、运维看 /phpinfo.php、值班开 /grafana 都是
+# 正常操作。所以要 ①跨类别且含敏感类（配置/备份），或 ②同类大量不同路径，
+# 或 ③命中正常业务永不访问的文件，或 ④一次出现多个不同数据库面板产品。
+SCAN_CATEGORIES_MIN = 3    # 窗口内命中的探测器类别数（且必须含 config / backup）
 SCAN_PATHS_MIN = 6         # 同一类别内的不同路径数（目录爆破特征）
+SCAN_DB_PANELS_MIN = 2     # 不同数据库面板产品数（同一产品的子路径算一族）
 
 # ---- 跨窗留痕与多尺度阈值：解决「每 5 分钟只判这 5 分钟」的漏检 ----
 # 攻击者把速率压到每窗 4 条，就同时躲过 HIGH_FREQ(50) / WAF_REJECT(5) / BRUTE(10)，
@@ -546,7 +549,8 @@ class Candidate:
     # ---- URL 扫描特征（只对告警类流累计；访问类 URL 是正常业务，不参与）----
     scan_categories: set[str] = field(default_factory=set)          # 命中的探测器类别
     scan_paths: dict[str, set[str]] = field(default_factory=dict)   # 类别 → 不同路径
-    scan_strong: set[str] = field(default_factory=set)              # 强特征路径
+    scan_strong: set[str] = field(default_factory=set)              # 强特征路径（证据串）
+    scan_db_panels: set[str] = field(default_factory=set)           # 数据库面板产品族
     severity: int = 0
     first_seen: datetime | None = None
     last_seen: datetime | None = None
@@ -824,11 +828,16 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         # 单条 /admin 不能判）。访问类流在上面的分支已 continue，不会走到这里。
         if url_value:
             path = url_probe.normalize_path(url_value)
-            for category in url_probe.classify(path):
+            # 路径 + query 一起归类：RCE 探针的参数（?s=/index/\think\app）在 query 里
+            for category in url_probe.classify_url(url_value):
                 candidate.scan_categories.add(category)
                 candidate.scan_paths.setdefault(category, set()).add(path)
-            if url_probe.is_strong(path):
-                candidate.scan_strong.add(path)
+            panel = url_probe.db_panel_of(path)
+            if panel:
+                candidate.scan_db_panels.add(panel)
+            strong = url_probe.strong_path(path, url_value)
+            if strong:
+                candidate.scan_strong.add(strong)
 
     # 访问类唯一的 IP 侧信号：一个源 IP 对多个账号发起访问（撞库/账号喷洒）。
     # 风险在 IP，可交给封禁链路；同一 IP 若有告警类命中则合并，不另开一条。
@@ -864,11 +873,12 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
             candidate.rule_counts["bruteforce_login"] = candidate.brute_logins
         if candidate.spoofed:
             candidate.add_rule("waf_spoofed")
-        # URL 扫描特征：判「形状」，不判单条路径。三个条件各自独立：
+        # URL 扫描特征：判「形状」，不判单条路径。四个条件各自独立：
         # ① 命中正常业务永不访问的文件（.env / .git/config / www.zip）；
         # ② 跨 ≥3 个类别且含敏感类。运维会点 /admin 和 /phpinfo.php，但不会去
         #    拉 .env —— 敏感类正是把扫描器与人工排查分开的那条线；
-        # ③ 同一类别 ≥6 个不同路径：目录爆破，人手不会点 6 个不同后台路径。
+        # ③ 同一类别 ≥6 个不同路径：目录爆破，人手不会点 6 个不同后台路径；
+        # ④ ≥2 个不同数据库面板产品：正常只用自己那一个，扫描器才挨个试。
         if candidate.scan_strong:
             candidate.rule_counts["scan_sensitive_file"] = len(candidate.scan_strong)
         if (len(candidate.scan_categories) >= SCAN_CATEGORIES_MIN
@@ -878,6 +888,8 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
             if len(paths) >= SCAN_PATHS_MIN:
                 candidate.rule_counts["scan_dir_bruteforce"] = max(
                     candidate.rule_counts.get("scan_dir_bruteforce", 0), len(paths))
+        if len(candidate.scan_db_panels) >= SCAN_DB_PANELS_MIN:
+            candidate.rule_counts["scan_db_panel"] = len(candidate.scan_db_panels)
         # 证据样本：命中的路径写进 samples，运营能直接看到扫了哪些文件
         if (candidate.scan_categories or candidate.scan_strong) and len(candidate.samples) < 3:
             evidence = sorted(candidate.scan_strong) or sorted(

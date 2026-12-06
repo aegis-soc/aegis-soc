@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+### 变更：URL 扫描规则库扩充为可维护表（2026-12-06）
+- 用户提供了一份扫描器字典（数据库面板 / 源码备份配置 / 框架探针 / 运维监控 / WebShell），要求当作规则库维护
+- 结构重构：原来一条条正则硬编码，现在改成数据表——`PATH_RULES[类别]` 放路径与前缀（`/actuator` 自动覆盖 `/actuator/env`）、`REGEX_RULES` 放带变量的族（`.env.*`、`application-*.yml`、`adminer-4.8.1.php`、`*.bak`）、`STRONG_PATHS/PATTERNS` 放单条即判的强特征。**加特征只改一个文件的一张表，不动判定逻辑**
+- 类别扩到 8 个：`db`（数据库面板）/ `admin` / `config` / `backup` / `probe`（框架调试）/ `ops`（监控运维）/ `script`（WebShell）/ `cms`
+- 新增规则 `scan_db_panel`（≥2 个不同数据库面板产品）：正常只用自己的那一个，挨个试 phpMyAdmin/Adminer/phpPgAdmin 才是扫描。**按产品族算**——`/phpmyadmin` 与 `/phpmyadmin/sql.php` 是一族，不会因深链多算一个而误伤
+- query 不再丢失：`/index.php?s=/index/\think\app/invokefunction` 路径完全正常、恶意全在参数里，新增 `STRONG_QUERY` 单条命中，证据串带参数；`?cmd=` 只在带 `;`/`|`/`\`/`/etc/` 时才判强特征
+- 修正三处会造误报的外形：`/download/report.zip` 不再因 zip 后缀归进备份探测（只有备份目录或整站名下的压缩包才算）；`/api`、`/login`、`/health`、`/robots.txt` 一律不收（像但没判别力，收了会误伤办公出口）；`composer.json` / `composer.lock` 只归类不单判（可能被正常服务端拉取）
+- 保留保守边界：`db`+`admin`+`probe` 三类但不碰配置/备份时不判多向量——没有分数闸门，宁可漏不误封
+- 472 测试通过（`test_patrol_scan.py` 由 10 项增至 18 项：`.env.*` 与 `config.php.bak` 强特征、ThinkPHP RCE query、数据库面板按族、Grafana/Kibana/Zabbix 同类别不判、6 个监控面板才判目录爆破、正常 API 与 zip 下载不判）
+
+
 ### 新增：URL 扫描特征规则（2026-12-06）
 - 需求：IPS / WAF / 态感都有 `url` 字段，按扫描器常用路径（扫后台、扫 php、扫备份）加进巡检规则
 - 三条规则判**形状**，不判单条路径：管理员会访问 `/admin/login`、运维会看 `/phpinfo.php`，单条命中就判会误封自己人；而闸门只看白名单 / 已封 / 重复、**没有分数阈值**，命中即列「可封」，精度必须由规则自己守住

@@ -98,3 +98,68 @@ def test_access_stream_url_is_never_judged(client):
 def test_strong_match_is_case_insensitive_and_query_tolerant(client):
     candidate = _scan(client, [_rec("/.ENV?x=1")])[IP]
     assert candidate.rule_counts["scan_sensitive_file"] == 1
+
+
+# ---------------------------------------------------------------- 规则库扩充
+def test_dotenv_family_and_config_backup_suffix_are_strong(client):
+    """规则库里的 .env.* 变体与 config.php.bak 都属于「正常业务永不访问」。"""
+    candidate = _scan(client, [
+        _rec("/.env.local"), _rec("/.env.prod"), _rec("/config.php.bak"),
+        _rec("/WEB-INF/web.xml.bak"), _rec("/robots.txt.bak"),
+    ])[IP]
+    assert candidate.rule_counts["scan_sensitive_file"] == 5
+    assert "/.env.prod" in candidate.samples
+
+
+def test_thinkphp_rce_query_is_strong_but_plain_route_is_not(client):
+    """路径都是 /index.php，只有参数里带命名空间才算强特征。"""
+    rce = _scan(client, [_rec("/index.php?s=/index/\\think\\app/invokefunction")])[IP]
+    assert rce.rule_counts["scan_sensitive_file"] == 1
+    assert "think" in rce.samples[0]
+
+    # 正常路由参数：只加 probe 类别，单条不足以成规则
+    assert _scan(client, [_rec("/index.php?s=/api")]) == {}
+
+
+def test_db_panel_sweep_is_detected_by_product_not_by_path(client):
+    """扫描器挨个试数据库面板：按「产品族」算，不按路径数算。"""
+    items = [_rec("/phpmyadmin"), _rec("/adminer.php"), _rec("/phpPgAdmin"), _rec("/mysql")]
+    candidate = _scan(client, items)[IP]
+    assert candidate.rule_counts["scan_db_panel"] == 4
+    # 三类敏感目录都没碰到，多向量不成立；这条规则正是补这个空档
+    assert "scan_multi_vector" not in candidate.rule_counts
+
+
+def test_same_db_product_subpaths_are_one_family(client):
+    """/phpmyadmin 与 /phpmyadmin/sql.php 是一次正常使用，不是两种工具。"""
+    items = [_rec("/phpmyadmin"), _rec("/phpmyadmin/sql.php"), _rec("/pma"),
+             _rec("/myadmin")]
+    assert _scan(client, items) == {}
+
+
+def test_monitoring_panels_are_one_category_and_do_not_cross_threshold(client):
+    """值班同时开 Grafana + Kibana + Zabbix 是一个类别三个路径，不该判扫描。"""
+    items = [_rec("/grafana"), _rec("/kibana"), _rec("/zabbix")]
+    assert _scan(client, items) == {}
+
+
+def test_several_ops_panels_is_dir_bruteforce(client):
+    """真的挨个点 6 个监控面板，才是目录爆破形状。"""
+    items = [_rec(f"/{p}") for p in
+             ("zabbix", "nagios", "grafana", "kibana", "prometheus", "netdata")]
+    candidate = _scan(client, items)[IP]
+    assert candidate.rule_counts["scan_dir_bruteforce"] == 6
+
+
+def test_db_admin_probe_without_sensitive_stays_clean(client):
+    """保守边界：三个类别但都不碰配置/备份，仍不判（宁可漏，不误封）。"""
+    items = [_rec("/phpmyadmin"), _rec("/admin/login"), _rec("/swagger")]
+    assert _scan(client, items) == {}
+
+
+def test_normal_api_and_zip_download_are_not_scans(client):
+    """/api/v1/users 与 /download/report.zip 是正常业务，不能因路径外形被归类。"""
+    assert _scan(client, [_rec("/api/v1/users")]) == {}
+    assert _scan(client, [_rec("/download/report.zip")]) == {}
+    assert _scan(client, [_rec("/robots.txt")]) == {}
+

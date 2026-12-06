@@ -101,29 +101,55 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 
 ## 4.2 URL 扫描特征（IPS / WAF / 态感共用）
 
-三条规则判的是**形状**，不是单条路径。管理员会访问 `/admin/login`，运维会看
-`/phpinfo.php`，单条命中就判会误封自己人；而闸门只看白名单 / 已封 / 重复，
-**没有分数阈值**，一旦命中就直接列成「可封」。所以精度必须由规则自己守住。
+四条规则判的是**形状**，不是单条路径。管理员会访问 `/admin/login`，运维会看
+`/phpinfo.php`，值班会开 `/grafana`，单条命中就判会误封自己人；而闸门只看
+白名单 / 已封 / 重复，**没有分数阈值**，一旦命中就直接列成「可封」。所以精度
+必须由规则自己守住。
 
-| 类别 | 覆盖 | 例 |
+| 类别 | 覆盖 | 典型路径 |
 |---|---|---|
-| `admin` 后台探测 | 管理入口 | `/admin` `/manage` `/wp-admin` `/phpmyadmin` `/actuator` `/swagger` |
-| `script` 脚本探测 | 一句话与信息页 | `/phpinfo.php` `/test.php` `/shell.php` `/cmd.php` |
-| `backup` 备份探测 | 备份包与 SQL | `.bak` `.sql` `.zip` `.tar.gz` `.swp`、`/backup/`、`/www.zip` |
-| `config` 配置探测 | 配置文件与版本库 | `/.env` `/.git` `/.svn` `/web.config` `/config.php` |
-| `cms` CMS 探测 | 建站系统固定路径 | `/wp-content/` `/xmlrpc.php` `/uc_server/` `/kindeditor/` |
+| `db` 数据库面板 | phpMyAdmin / Adminer / phpPgAdmin 等 | `/phpmyadmin` `/pma` `/adminer.php` `/mysql` `/mariadb` `/phpPgAdmin` `/phpsqladmin` `/dbadmin` |
+| `admin` 后台探测 | 管理入口 | `/admin` `/manage` `/console` `/dashboard` `/wp-admin` `/dede` `/thinkphp` |
+| `config` 配置泄露 | 配置、源码、版本库 | `/.env` `/.env.local` `/.git` `/.svn` `/.hg` `/.DS_Store` `/web.config` `/WEB-INF/web.xml` `/config.php` `/db.php` `/application-*.yml` `/composer.json` |
+| `backup` 备份泄露 | 备份包与导出文件 | 任意 `.bak` `.old` `.swp` `.sql`；`/backup/` 下的压缩包；`/www.zip` `/backup.tar.gz` `/data.sql` |
+| `probe` 框架调试探针 | Spring / Shiro / Swagger / PHP 信息页 | `/actuator` `/heapdump` `/shiro` `/rememberMe` `/v2/api-docs` `/swagger-ui.html` `/knife4j` `/doc.html` `/phpinfo.php` `/server-status` `/debug` `/index.php?s=/` |
+| `ops` 监控运维面板 | 监控与目录服务 | `/zabbix` `/nagios` `/grafana` `/kibana` `/prometheus` `/elasticsearch` `/netdata` `/druid` `/phpldapadmin` |
+| `script` WebShell | 一句话脚本 | `/shell.php` `/cmd.php` `/eval.php` `/c99.php` `/wso.php` `/1.php` |
+| `cms` CMS 探测 | 建站系统固定路径 | `/wp-content` `/xmlrpc.php` `/uc_server` `/kindeditor` `/ecshop` `/discuz` |
 
-成立条件（三者独立，满足任一即产出规则）：
+成立条件（四条独立，满足任一即产出规则）：
 
-1. 命中**强特征**——`.env`、`.git/config`、`.svn/entries`、`.DS_Store`、`web.config`、
-   `www.zip`、`backup.sql` 等，正常业务几乎不可能请求，单条即判；
-2. 命中 **≥ 3 个类别且含 `config` / `backup`**——运维会点 `/admin` 和 `/phpinfo.php`，
-   但不会去拉 `.env`，敏感类正是扫描器与人工排查的分界线；
-3. 同一类别内 **≥ 6 个不同路径**——目录爆破，人手不会点 6 个不同后台路径。
+1. `scan_sensitive_file` 命中**强特征**——`.env*`、`.git/config`、`.svn/entries`、
+   `.DS_Store`、`web.config`、`WEB-INF/web.xml`、整站备份包（`www.zip` / `backup.sql`
+   / `backup.tar.gz`…）、配置文件的备份（`config.php.bak` / `application-prod.yml.old`）。
+   这类请求正常业务几乎不可能发生，单条即判。注意 `composer.json` / `composer.lock`
+   **只归类不单判**——它确实算泄露，但公开服务端有可能被正常拉取，单条就封会误伤；
+2. `scan_multi_vector` 命中 **≥ 3 个类别且含 `config` / `backup`**——运维会点
+   `/admin` 和 `/phpinfo.php`，但不会去拉 `.env`，敏感类正是扫描器与人工排查的分界；
+3. `scan_dir_bruteforce` 同一类别内 **≥ 6 个不同路径**——目录爆破，人手不会点
+   6 个不同后台/监控路径；
+4. `scan_db_panel` **≥ 2 个不同数据库面板产品**——正常只用自己部署的那一个，
+   挨个试 phpMyAdmin / Adminer / phpPgAdmin 就是扫描（按产品族算，`/phpmyadmin`
+   与 `/phpmyadmin/sql.php` 是一族，不会因深链多算一个）。
 
 路径先归一化（去 query / fragment / 主机名、折叠重复斜杠、转小写、去尾斜杠），
 避免扫描器混用大小写或带 query 时把同一路径算成多个、虚构出路径多样性。
-分类与强特征库在 `backend/app/services/url_probe.py`，加特征只改这一个文件。
+**query 不丢**：`/index.php?s=/index/\think\app/invokefunction` 这种路径正常、
+恶意全在参数里的探针，由 `STRONG_QUERY` 单条命中（证据串会带上参数）。
+
+### 规则库怎么加路径
+
+特征全部在 `backend/app/services/url_probe.py`，分三层，加特征不用改判定逻辑：
+
+| 位置 | 用途 | 例子 |
+|---|---|---|
+| `PATH_RULES[类别]` | 普通路径与目录前缀，命中规则是「相等」或「以 `路径/` 开头」 | 加 `"/actuator"` 即覆盖 `/actuator/env`、`/actuator/gateway/routes` |
+| `REGEX_RULES` | 带变量的族 | `^/\.env(\.[a-z0-9_-]+)*$`、`adminer-4.8.1.php`、`*.bak` |
+| `STRONG_PATHS` / `STRONG_PATTERNS` | 单条即判的强特征 | 只收配置本体与整站备份包，不收 `/phpinfo.php` 这类有真实访问的页 |
+
+刻意不收的：`/api`、`/login`、`/health`、`/robots.txt`、`/metrics` 之外的常规
+接口路径，以及 `/download/*.zip` 这种正常下载——外形像但没有判别力，收了只会
+让办公出口被误判。
 
 **只对告警类生效**：`log_nature=access` 的流（零信任等全量访问）在
 `build_candidates` 里提前 `continue`，URL 完全不参与——那里的 URL 是真实业务
