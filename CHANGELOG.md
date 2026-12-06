@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+### 变更：同系统多机合并的能力上限就地标注（2026-12-06）
+- 用户决策：暂不引入设备唯一标识，只在页面写清边界，避免把「识别终端数」当成精确资产数
+- 概览设备卡底部新增说明：同一系统（如同为 Windows）的多台电脑仍会并成 1 台——UA 里没有硬件标识，需终端 Agent 才能精确区分
+- 用户详情「设备列表」标题旁加提示（悬停展开完整说明），单用户下钻时同样知道该口径
+- 设计文档补升级路径与取舍：候选标识按可靠性排序（aTrust `DeviceID` > AD `WorkstationName` > MAC > UA-CH），落地形态为可选 `device_uid` + 回退 `platform`，无需强制 rebuild；明确**不采用 IP 共现软推断算台数**（同一台机器公司/家里两个出口会被拆成两台，比现状更不准）
+- 口径与代码逻辑未变，仅提示层；前端 vite build 通过
+
+
 ### 新增：终端三层子分类（终端 → 平台 → 入口，2026-12-06）
 - 用户口径：物理终端只有 PC / 移动两大类，但要有子分类——PC 下分 Windows/macOS/Linux，移动下分 Android/iOS/HarmonyOS，移动端还要能看出「飞书端」
 - 三层：`terminal_class`（pc/mobile/other）→ `platform`（windows/macos/linux/android/ios/harmony，**参与台数**）→ `channel`（feishu/chrome/edge/safari…，只解释入口，**不参与台数**）

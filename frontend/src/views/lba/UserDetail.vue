@@ -65,7 +65,14 @@
     </el-card>
 
     <el-card shadow="never" style="margin-top: 16px">
-      <template #header><span>{{ t('lba.detail.deviceList') }}</span></template>
+      <template #header>
+        <div class="card-head">
+          <span>{{ t('lba.detail.deviceList') }}</span>
+          <el-tooltip :content="t('lba.report.deviceLimit')" placement="top">
+            <span class="dim limit-hint">{{ t('lba.detail.deviceLimitHint') }}</span>
+          </el-tooltip>
+        </div>
+      </template>
       <el-empty v-if="!detail.devices || !detail.devices.length" />
       <div v-for="dev in detail.devices" :key="dev.device_key" class="device-card">
         <div class="device-head">
@@ -273,5 +280,7 @@ onMounted(() => {
 .domain { color: #67c23a; margin-left: 6px; }
 .url { color: #409eff; margin-left: 6px; }
 .dim { color: #909399; font-size: 12px; }
+.card-head { display: flex; align-items: center; gap: 8px; }
+.limit-hint { cursor: help; }
 .ua { margin-top: 8px; word-break: break-all; }
 </style>

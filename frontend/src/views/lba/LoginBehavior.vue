@@ -81,6 +81,8 @@
                 <div class="tree-note">{{ t('lba.report.channelNote') }}</div>
               </div>
             </div>
+            <!-- 能力上限：UA 不含硬件标识，同系统两台机器无法区分，必须写出来 -->
+            <div class="device-limit">{{ t('lba.report.deviceLimit') }}</div>
           </el-card>
         </el-col>
         <el-col :span="10">
@@ -596,6 +598,8 @@ watch(() => overview.value, () => { renderCharts() })
 .device-pie .chart-box { height: 268px; }
 .device-tree { flex: 1 1 auto; min-width: 0; max-height: 268px; overflow-y: auto; padding-right: 4px; }
 .tree-hint { font-size: 12px; font-weight: normal; }
+.device-limit { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--el-border-color-lighter);
+                font-size: 12px; line-height: 1.6; color: var(--el-text-color-secondary); }
 .tree-group + .tree-group { margin-top: 10px; }
 .tree-head { display: flex; align-items: center; gap: 8px; }
 .tree-total { font-size: 12px; color: var(--el-text-color-secondary); }

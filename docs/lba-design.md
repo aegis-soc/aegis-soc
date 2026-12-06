@@ -351,6 +351,10 @@ Graylog 网关日志自带 UA 分类字段（`ua_pc` / `ua_mobile` / `ua_feishu`
   - 三级 `channel`：`feishu / chrome / edge / safari ...`，只解释「怎么进来的」，**不参与台数**。
   **报表里的「识别终端数量」指物理终端**：一台 Windows 笔记本 + 一台 Linux 服务器 = 2 台 PC；同一台机器上装飞书客户端和 Chrome 仍是 1 台；浏览器与版本始终不进指纹。`platform` 未识别（other/unknown）时指纹回退 `terminal_class` 粒度，避免 UA 抖动把一台机器拆成两台。**能力上限**：两台同系统电脑仍并成 1 台——UA 没有硬件标识，除非部署终端 Agent
   - 旧口径含 `browser + browser_ver`，浏览器升一个小版本就算新设备，台数虚高；历史行里的旧指纹由读路径 `canonical_device` 重算归并，历史数据自愈
+  - **升级路径（2026-12-06 决策：暂不解决，仅页面标注）**：同系统两台机器若要分开，唯一可靠来源是**设备唯一标识**，不是 UA。按可靠性排序：① aTrust 控制台【业务管理 → 终端管理 → 终端列表】的 `DeviceID`（客户端安装时生成并持久化；VDI 克隆机会重复，深信服自身就有「克隆机 DeviceID 一致触发抢占注销」的已知场景）；② AD 域控 4624 的 `WorkstationName`（域内计算机名）；③ DHCP / ARP 的 MAC↔IP（Win10/11 默认随机 MAC，换网卡会变）；④ UA-CH 的 `platform-version / arch / bitness`（只能分 Win10/Win11、x64/ARM，不解决同配置两台）。
+    落地形态：契约加可选 `device_uid`，`device_key = sha1(username|device_uid)` 优先、缺失回退 `platform`；台账加 `device_uid` / `device_uid_source`（trust / derived）两列；存量按旧键继续累计，随访问自然收敛，无需强制 rebuild。
+    关键前提：aTrust 的 `DeviceID` 在**终端 / UEM 日志**，L7 访问日志不带。要么在日志配置侧放开该字段，要么旁路关联（少量登录日志带 DeviceID → 按 `(username, src_ip, 时间窗)` 补到海量访问日志）。当前版本不改口径，概览设备卡与用户详情设备列表均已就地标注该上限，避免读数误判。
+    不采用软推断：同一台笔记本「公司固定出口 / 家里宽带」两个 IP 长期不共现，IP 共现聚类会把它拆成两台，比现状更不准；该类推断只能用于「疑似同账号多机」提示，不得进台数。
   - 平台从 UA 的 OS 段解析（`parse_ua`）。两个易错点已修：iPhone 的 UA 带 "like Mac OS X"，旧顺序会判成 macOS；OpenHarmony/ArkWeb 的 UA 带 Linux 段，旧顺序会落到 PC 下的 Linux
 - **设备台账（2026-12-06 新增）**：`lba_device_registry` 一台物理终端一行（`username + platform`），列含 `terminal_class / platform / channel`，采集每轮 upsert，`last_seen` 建索引。概览的设备数、平台分布、入口分布直接 `GROUP BY` 台账——这是**统计口径**该有的形态；此前从 `lba_user_hourly.devices` 的 JSON 现算，只能覆盖 `CANDIDATE_USER_LIMIT=300` 个候选用户，真机出现「6000 用户 / 300 设备」的口径打架
   - 概览 `device_tree` 为三层结构（终端 → 平台 → 入口）。入口按「这台终端用过的客户端」取并集，所以入口合计可能大于台数（一台机器同时算飞书端与浏览器），页面已标注，避免又读成「设备数对不上」
