@@ -15,7 +15,7 @@ export default {
   topIpTitle: 'Top attack source IPs',
   topIpHint: 'Sorted by event count; block with one click',
   proxyIpTitle: 'Proxied / unresolved source IPs',
-  proxyIpHint: 'No trusted proxy CIDRs configured, so real clients cannot be resolved. Listed separately, excluded from the attack top list.',
+  proxyIpHint: 'These are direct addresses of trusted proxies (LB/WAF/front-end) whose real client could not be resolved. Listed separately, excluded from the attack top list. Configure trusted proxy ranges under System Settings → IP authenticity.',
   col: { ip: 'Source IP', count: 'Events', oper: 'Actions' },
   block: 'Block',
   blockConfirm: 'Submit this attack IP to the blocking workflow?',

@@ -319,6 +319,31 @@ def _seed_admin(db: Session) -> None:
     )
 
 
+def _seed_ip_verdict(db: Session) -> None:
+    """把 ``.env`` 里已有的 IP 判定配置导入数据库（只补缺失 key，仅首次）。
+
+    升级过渡用：老部署把可信代理配在 ``.env``，迁到系统设置页后以页面为准。
+    导入失败不阻断启动——页面里改正即可。
+    """
+    from app.services import sysconf
+
+    try:
+        count = sysconf.seed_ip_verdict(
+            db,
+            trusted_proxies=settings.ip_verdict_trusted_proxies,
+            spoofed_ranges=settings.ip_verdict_spoofed_ranges,
+            enabled=settings.ip_verdict_enabled,
+            xff_chain_policy=settings.ip_verdict_xff_chain_policy,
+            on_unresolved=settings.ip_verdict_on_unresolved,
+            operator="system",
+        )
+    except Exception as exc:  # pragma: no cover - 迁移失败不能挡住启动
+        logger.warning("IP 判定配置从 .env 导入失败（可在系统设置页重配）：%s", exc)
+        return
+    if count:
+        logger.warning("IP 判定配置已从 .env 导入 %d 项，后续请改「系统设置 → IP 真伪研判」", count)
+
+
 def run_bootstrap() -> None:
     if settings.is_sqlite:
         init_db()
@@ -346,5 +371,6 @@ def run_bootstrap() -> None:
             _seed_whitelist(db)
             _seed_lba_whitelist(db)
             _seed_admin(db)
+            _seed_ip_verdict(db)
             db.commit()
     logger.info("bootstrap 完成（环境：%s）", settings.app_env)

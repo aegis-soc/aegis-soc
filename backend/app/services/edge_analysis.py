@@ -68,7 +68,7 @@ def overview(db: Session | None = None, source_code: str = "", range_key: str = 
              refresh: bool = False) -> dict[str, Any]:
     """单源统计报表：只读本地预聚合，返回攻击IP/动作/级别/趋势/Top IP。
 
-    Top IP 只含真实攻击源；未配可信代理白名单时无法还原的私网代理源走
+    Top IP 只含真实攻击源；未配可信代理网段时无法还原的私网代理源走
     ``proxy_ips`` 单列，不混进攻击榜（C 方案降级分支）。
     """
     code = (source_code or "").strip().lower()

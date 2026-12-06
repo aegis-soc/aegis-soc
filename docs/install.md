@@ -317,11 +317,15 @@ sed -i "s|^GRAYLOG_WEBHOOK_SECRET=.*|GRAYLOG_WEBHOOK_SECRET=$(openssl rand -hex 
 > 改 `JWT_SECRET` 会让所有已登录会话失效（需重新登录），这是预期行为。
 > 本地临时调试可加 `AEGIS_ALLOW_WEAK_SECRETS=true` 豁免，但生产不要这么做。
 
-本版本新增的配置都有安全默认值，不改也能跑；按需追加到 `.env`：
+本版本新增的配置都有安全默认值，不改也能跑。其中 **IP 真伪研判已改为页面配置**，不再写 `.env`：
+
+- 升级后启动时，bootstrap 会把 `.env` 里已有的 `IP_VERDICT_*` **自动导入数据库一次**（日志里会有一行「已从 .env 导入 N 项」）；
+- 之后统一在 **系统设置 →「IP 真伪研判」** 维护可信代理网段，保存即生效，不用重建容器；
+- 可信代理网段**不是放行名单**：来自该网段的攻击报文照常判定与封禁，只是攻击源 IP 改用 XFF 里的真实客户端。
+
+保留策略仍走 `.env`（改动需重建容器）：
 
 ```bash
-# IP 真伪研判：填本公司自己的 LB/WAF/前置网段（没有产品默认值，留空=不采信 XFF）
-echo 'IP_VERDICT_TRUSTED_PROXIES=[]' >> .env
 # 小时表保留天数（默认 45，覆盖 30 天查询窗口；0=永久保留）
 echo 'EDGE_RETENTION_DAYS=45' >> .env
 echo 'LBA_RETENTION_DAYS=45' >> .env

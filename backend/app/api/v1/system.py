@@ -12,6 +12,7 @@ from app.database import get_db
 from app.deps import require_perms
 from app.models import SystemUser
 from app.schemas import (
+    IpVerdictSettingsIn,
     KillSwitchIn,
     SystemSettingsIn,
     SystemStatusOut,
@@ -118,6 +119,86 @@ def update_settings(
     )
     db.commit()
     return ok(data)
+
+
+@router.get("/ip-verdict")
+def get_ip_verdict(
+    db: Session = Depends(get_db),
+    _=Depends(require_perms("system:*")),
+):
+    """IP 真伪研判配置：可信代理网段、伪造段、取链策略、未判定处置。"""
+    return ok(sysconf.ip_verdict_public(db))
+
+
+@router.put("/ip-verdict")
+def update_ip_verdict(
+    body: IpVerdictSettingsIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: SystemUser = Depends(require_perms("system:*")),
+):
+    """保存判定配置，保存即生效（采集/巡检下一轮读库，不用重启）。
+
+    注意：可信代理不是放行名单——配置后来自该网段的攻击报文仍会被判定和封禁，
+    只是攻击源 IP 改用 X-Forwarded-For 里的真实客户端。
+    """
+    try:
+        data = sysconf.ip_verdict_save(
+            db,
+            enabled=body.enabled,
+            trusted_proxies=body.trusted_proxies,
+            spoofed_ranges=body.spoofed_ranges,
+            xff_chain_policy=body.xff_chain_policy,
+            on_unresolved=body.on_unresolved,
+            operator=user.username,
+        )
+    except ValueError as exc:
+        raise BizError(str(exc), 400, 400) from None
+    write_audit(
+        db, "IP_VERDICT_SETTING_UPDATE", operator=user.username, role_code=user.role_code,
+        target_type="system", target_id="ip_verdict",
+        content={
+            "enabled": data["enabled"],
+            "trusted_entries": data["trusted_entries"],
+            "spoofed_entries": data["spoofed_entries"],
+            "xff_chain_policy": data["xff_chain_policy"],
+            "on_unresolved": data["on_unresolved"],
+        },
+        client_ip=client_ip(request),
+    )
+    db.commit()
+    return ok(data)
+
+
+@router.post("/ip-verdict/recalc")
+def recalc_ip_verdict(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: SystemUser = Depends(require_perms("system:*")),
+):
+    """按当前配置重算历史：清空小时预聚合桶并重置采集水位。
+
+    为什么需要它：判定口径只影响**新采集**的记录，旧桶里已经按代理 IP 计过数，
+    不清就会一直显示旧口径（配了可信代理却仍看到「经代理/待还原」）。
+    清空后下一轮 5 分钟采集按首轮规则回填 30 天，期间分析页显示「尚未生成」。
+    这是人工确认的高成本操作（要回查 Graylog），所以不做成保存时自动执行。
+    """
+    from app.models import EdgeCollectState, EdgeEventHourly
+
+    buckets = db.query(EdgeEventHourly).delete()
+    states = db.query(EdgeCollectState).delete()
+    write_audit(
+        db, "IP_VERDICT_RECALC", operator=user.username, role_code=user.role_code,
+        target_type="system", target_id="ip_verdict",
+        content={"deleted_buckets": buckets, "deleted_states": states},
+        client_ip=client_ip(request),
+    )
+    db.commit()
+    return ok({
+        "deleted_buckets": buckets,
+        "deleted_states": states,
+        "note": "已清空预聚合桶与水位，下一轮采集（≤5 分钟）开始按新配置回填 30 天",
+    })
 
 
 @router.get("/users")

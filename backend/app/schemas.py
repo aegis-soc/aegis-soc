@@ -373,6 +373,21 @@ class SystemSettingsIn(BaseModel):
     alert_ip_allowlist: str = Field(default="", max_length=4000)
 
 
+class IpVerdictSettingsIn(BaseModel):
+    """IP 真伪研判配置（系统设置页）。
+
+    ``trusted_proxies`` 是「可以采信其 X-Forwarded-For 的来源」，**不是放行名单**：
+    来自这些地址的报文照常判定、照常进候选，只是攻击源 IP 换成 XFF 里的客户端。
+    ``spoofed_ranges`` 留空表示使用内置 RFC 标准段。
+    """
+
+    enabled: bool = True
+    trusted_proxies: str = Field(default="", max_length=8000)
+    spoofed_ranges: str = Field(default="", max_length=8000)
+    xff_chain_policy: str = Field(default="skip_trusted", max_length=32)
+    on_unresolved: str = Field(default="observe_only", max_length=32)
+
+
 class SystemStatusOut(BaseModel):
     version: str
     commit: str

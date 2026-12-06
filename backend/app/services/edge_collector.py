@@ -89,7 +89,7 @@ def _norm_records(records: list[dict[str, Any]], fallback: datetime,
     ``_fetch_stream`` 已按 field_mapping 把厂商字段反写回契约字段，这里只读
     ``src_ip`` / ``action`` / ``severity`` / ``ts``，不关心原始列名。
 
-    IP 口径走 ``ip_verdict.display_ip``（C 方案）：配可信代理白名单时用判定
+    IP 口径走 ``ip_verdict.display_ip``（C 方案）：配可信代理网段时用判定
     推导的真实客户端计数；没配时私网代理源标 ``proxy_ip`` 单列，不进攻击榜。
     """
     verdict_cfg = verdict_cfg or ip_verdict.load_config()
@@ -145,7 +145,7 @@ def _merge_group(db: Session, source_code: str, bucket: datetime,
         requests_delta += 1
         ip = rec["src_ip"]
         if rec.get("proxy_ip"):
-            # 未配可信代理白名单：私网代理源单列，绝不混进攻击 Top 榜
+            # 未配可信代理网段：私网代理源单列，绝不混进攻击 Top 榜
             proxy_ips[ip] = proxy_ips.get(ip, 0) + 1
         else:
             src_ips[ip] = src_ips.get(ip, 0) + 1
@@ -200,7 +200,7 @@ def run_collect_one(db: Session, stream: dict[str, Any], now: datetime,
                     cfg: Any, client: Any) -> dict[str, Any]:
     """单个源的一轮增量采集：拉日志 → 合并 → 推进水位。可安全重复执行。"""
     source_code = str(stream["source_code"]).lower()
-    verdict_cfg = ip_verdict.load_config()   # 一轮只加载一次；C 方案聚合口径
+    verdict_cfg = ip_verdict.load_config(db=db)   # 一轮只加载一次；页面配置即时生效
     state = db.query(EdgeCollectState).filter_by(source_code=source_code).first()
     if state is None:
         state = EdgeCollectState(source_code=source_code)
@@ -212,7 +212,7 @@ def run_collect_one(db: Session, stream: dict[str, Any], now: datetime,
     fetch_start = start - OVERLAP
     end = now
     records, status = patrol._fetch_stream(
-        client, stream, fetch_start, end, FETCH_LIMIT, cfg=cfg)
+        client, stream, fetch_start, end, FETCH_LIMIT, cfg=cfg, verdict_cfg=verdict_cfg)
     if status.get("skipped"):
         _mark(db, now, source_code, "skipped", status["skipped"][:250])
         return {"source": source_code, "skipped": status["skipped"][:250]}
@@ -235,7 +235,8 @@ def run_collect_one(db: Session, stream: dict[str, Any], now: datetime,
         if cursor_end <= fetch_start:
             break
         records, status = patrol._fetch_stream(
-            client, stream, fetch_start, cursor_end, FETCH_LIMIT, cfg=cfg)
+            client, stream, fetch_start, cursor_end, FETCH_LIMIT, cfg=cfg,
+            verdict_cfg=verdict_cfg)
         if status.get("error"):
             logger.warning("边界采集 %s 回溯补拉失败（第 %s 轮）：%s",
                            source_code, rounds + 1, status["error"])

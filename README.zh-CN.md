@@ -224,14 +224,14 @@ aegis-soc/
 | `GLOBAL_KILL_SWITCH` | 全局自动封禁熔断 | `false` |
 | `TASK_EAGER` | 同步执行任务（本地调试/测试用） | `false` |
 | `ALERT_DEDUPE_TTL` | 告警去重窗口（秒） | `3600` |
-| `IP_VERDICT_TRUSTED_PROXIES` | 可信代理（LB/WAF/前置）网段，**填本公司实际网段**；留空不采信 XFF | `[]` |
-| `IP_VERDICT_XFF_CHAIN_POLICY` | XFF 取链策略：`skip_trusted` / `rightmost` / `leftmost` | `skip_trusted` |
+| `IP_VERDICT_TRUSTED_PROXIES` | 可信代理（LB/WAF/前置）网段；**已改为页面配置**，此项仅首次升级自动导入 | `[]` |
+| `IP_VERDICT_XFF_CHAIN_POLICY` | XFF 取链策略；**已改为页面配置**，同上 | `skip_trusted` |
 | `EDGE_RETENTION_DAYS` / `LBA_RETENTION_DAYS` | 边界 / 行为分析小时桶保留天数，0=永久 | `45` |
 | `FRONTEND_ORIGIN` | CORS 允许来源（逗号分隔），留空=全放行 | 空 |
 
 > 🔐 `APP_ENV=production` 时，`JWT_SECRET` / `GRAYLOG_WEBHOOK_SECRET` 还是 `change-me...` 占位值会**拒绝启动**，避免默认密钥被用来伪造管理员 token。`scripts/install.sh` 会自动生成随机密钥；本地调试可设 `AEGIS_ALLOW_WEAK_SECRETS=true` 豁免。
 
-> 🌐 IP 真伪判定：`IP_VERDICT_TRUSTED_PROXIES` **没有产品默认值**（每家公司网段不同）。配了可信代理，WAF/态感日志里的 XFF 才会被采信还原真实客户端；没配时私网代理源单列到「经代理 / 待还原」，不会霸占攻击 Top 榜。详见 [docs/log-source-spec.md §3.3](docs/log-source-spec.md)。
+> 🌐 IP 真伪判定：在**系统设置 →「IP 真伪研判」**页面配置可信代理网段，保存即生效，不用重启容器（旧版本写在 `.env` 里，升级时自动导入一次）。**可信代理网段不是放行名单**——来自这些地址的攻击报文照常判定、照常封禁，只是攻击源 IP 改用 XFF 里的真实客户端；没配时私网代理源单列到「经代理 / 待还原」，不会霸占攻击 Top 榜。详见 [docs/log-source-spec.md §3.3](docs/log-source-spec.md)。
 
 完整清单见 [`.env.example`](.env.example) 与 [docs/install.md](docs/install.md)。
 

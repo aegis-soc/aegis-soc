@@ -15,7 +15,7 @@ export default {
   topIpTitle: 'Top 攻击源 IP',
   topIpHint: '按事件数排序，可一键加入封禁黑名单',
   proxyIpTitle: '经代理 / 待还原源 IP',
-  proxyIpHint: '未配置可信代理网段，无法还原真实客户端；这些地址单列展示，不进攻击榜',
+  proxyIpHint: '这些地址是可信代理（LB/WAF/前置）的直连地址，暂时未能还原真实客户端；已单列展示、不进攻击榜。请到「系统设置 → IP 真伪研判」配置可信代理网段',
   col: { ip: '来源 IP', count: '事件数', oper: '操作' },
   block: '封禁',
   blockConfirm: '确认将该攻击 IP 提交封禁流程？',

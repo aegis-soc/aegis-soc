@@ -132,6 +132,9 @@ export const api = {
   users: () => http.get('/system/users'),
   systemSettings: () => http.get('/system/settings'),
   saveSystemSettings: (data) => http.put('/system/settings', data),
+  ipVerdictSettings: () => http.get('/system/ip-verdict'),
+  saveIpVerdictSettings: (data) => http.put('/system/ip-verdict', data),
+  recalcIpVerdict: () => http.post('/system/ip-verdict/recalc'),
   checkUpdate: (force = false) => http.get('/system/update/check', { params: { force: force ? 1 : 0 } }),
 }
 

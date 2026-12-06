@@ -100,6 +100,65 @@
     </div>
 
     <div class="table-card" style="margin-bottom: 16px">
+      <h3 style="margin: 0 0 8px; font-size: 14px">{{ t('system.verdict.title') }}</h3>
+      <p class="text-muted" style="font-size: 12px; margin: 0 0 8px">
+        {{ t('system.verdict.desc1') }}<br>{{ t('system.verdict.desc2') }}
+      </p>
+      <el-form label-width="150px" style="max-width: 680px">
+        <el-form-item :label="t('system.verdict.enabled')">
+          <div style="width: 100%">
+            <el-switch v-model="verdict.enabled" :disabled="!isAdmin" />
+            <span class="text-muted" style="margin-left: 12px; font-size: 12px">{{ t('system.verdict.enabledHint') }}</span>
+          </div>
+        </el-form-item>
+        <el-form-item :label="t('system.verdict.trustedLabel')">
+          <div style="width: 100%">
+            <el-input
+              v-model="verdict.trusted_proxies" type="textarea" :rows="4" :disabled="!isAdmin"
+              :placeholder="t('system.verdict.trustedPlaceholder')"
+            />
+            <div class="text-muted" style="font-size: 12px; margin-top: 6px">
+              {{ trustedCount ? t('system.verdict.trustedCount', { n: trustedCount }) : t('system.verdict.trustedEmpty') }}
+            </div>
+            <div class="text-muted" style="font-size: 12px">{{ t('system.verdict.trustedHint') }}</div>
+          </div>
+        </el-form-item>
+        <el-form-item :label="t('system.verdict.spoofedLabel')">
+          <div style="width: 100%">
+            <el-input
+              v-model="verdict.spoofed_ranges" type="textarea" :rows="3" :disabled="!isAdmin"
+              :placeholder="t('system.verdict.spoofedPlaceholder')"
+            />
+            <div class="text-muted" style="font-size: 12px; margin-top: 6px">{{ t('system.verdict.spoofedHint') }}</div>
+          </div>
+        </el-form-item>
+        <el-form-item :label="t('system.verdict.policyLabel')">
+          <div style="width: 100%">
+            <el-select v-model="verdict.xff_chain_policy" :disabled="!isAdmin" style="width: 100%">
+              <el-option v-for="p in CHAIN_POLICIES" :key="p" :label="t(`system.verdict.policy.${p}`)" :value="p" />
+            </el-select>
+            <div class="text-muted" style="font-size: 12px">{{ t('system.verdict.policyHint') }}</div>
+          </div>
+        </el-form-item>
+        <el-form-item :label="t('system.verdict.unresolvedLabel')">
+          <div style="width: 100%">
+            <el-select v-model="verdict.on_unresolved" :disabled="!isAdmin" style="width: 100%">
+              <el-option v-for="o in ON_UNRESOLVED" :key="o" :label="t(`system.verdict.unresolved.${o}`)" :value="o" />
+            </el-select>
+            <div class="text-muted" style="font-size: 12px">{{ t('system.verdict.unresolvedHint') }}</div>
+          </div>
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" :disabled="!isAdmin" @click="saveVerdict">{{ t('system.verdict.save') }}</el-button>
+          <el-button :disabled="!isAdmin" :loading="verdict.recalculating" @click="recalcVerdict">
+            {{ t('system.verdict.recalc') }}
+          </el-button>
+          <span class="text-muted" style="margin-left: 12px; font-size: 12px">{{ t('system.verdict.saveHint') }}</span>
+        </el-form-item>
+      </el-form>
+    </div>
+
+    <div class="table-card" style="margin-bottom: 16px">
       <h3 style="margin: 0 0 14px; font-size: 14px">{{ t('system.pwd.title') }}</h3>
       <el-form :model="pwd" label-width="120px" style="max-width: 460px">
         <el-form-item :label="t('system.pwd.old')"><el-input v-model="pwd.old_password" type="password" show-password /></el-form-item>
@@ -129,7 +188,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
 import { api } from '../api'
 import { clearMustChange, store } from '../store'
@@ -141,6 +200,25 @@ const killSwitch = ref(false)
 const users = ref([])
 const pwd = reactive({ old_password: '', new_password: '' })
 const apiGuard = reactive({ enforce: false, allowlist: '', count: 0 })
+const CHAIN_POLICIES = ['skip_trusted', 'rightmost', 'leftmost']
+const ON_UNRESOLVED = ['observe_only', 'mark_suspicious']
+const verdict = reactive({
+  enabled: true,
+  trusted_proxies: '',
+  spoofed_ranges: '',
+  xff_chain_policy: 'skip_trusted',
+  on_unresolved: 'observe_only',
+  recalculating: false,
+})
+
+// 输入框里的有效条目数（实时），用于告诉用户「实际会生效几条」
+function countEntries(text) {
+  return (text || '')
+    .split(/[\n,;]+/)
+    .map((s) => s.trim())
+    .filter((s) => s && !s.startsWith('#')).length
+}
+const trustedCount = computed(() => countEntries(verdict.trusted_proxies))
 const isAdmin = computed(() => store.role === 'admin')
 const update = reactive({
   loading: false, checked: false, has_update: false,
@@ -171,6 +249,7 @@ async function load() {
     store.killSwitch = killSwitch.value
     users.value = (await api.users()).items || []
     if (isAdmin.value) await loadGuard()
+    if (isAdmin.value) await loadVerdict()
   } catch (e) { /* 拦截器已提示 */ }
   try {
     const res = await fetch('/api/healthz')
@@ -195,6 +274,45 @@ async function saveGuard() {
     apiGuard.count = data.alert_ip_count || 0
     ElMessage.success(apiGuard.enforce ? t('system.guard.savedOn', { n: apiGuard.count }) : t('system.guard.savedOff'))
   } catch (e) { /* 拦截器已提示 */ }
+}
+async function loadVerdict() {
+  const data = await api.ipVerdictSettings()
+  verdict.enabled = Boolean(data.enabled)
+  verdict.trusted_proxies = data.trusted_proxies || ''
+  verdict.spoofed_ranges = data.spoofed_ranges || ''
+  verdict.xff_chain_policy = data.xff_chain_policy || 'skip_trusted'
+  verdict.on_unresolved = data.on_unresolved || 'observe_only'
+}
+async function saveVerdict() {
+  try {
+    const data = await api.saveIpVerdictSettings({
+      enabled: verdict.enabled,
+      trusted_proxies: verdict.trusted_proxies,
+      spoofed_ranges: verdict.spoofed_ranges,
+      xff_chain_policy: verdict.xff_chain_policy,
+      on_unresolved: verdict.on_unresolved,
+    })
+    // 回填归一后的文本（后端会去重、规范化网段、去掉注释行）
+    verdict.trusted_proxies = data.trusted_proxies || ''
+    verdict.spoofed_ranges = data.spoofed_ranges || ''
+    verdict.enabled = Boolean(data.enabled)
+    verdict.xff_chain_policy = data.xff_chain_policy || 'skip_trusted'
+    verdict.on_unresolved = data.on_unresolved || 'observe_only'
+    ElMessage.success(t('system.verdict.saved'))
+  } catch (e) { /* 拦截器已提示 */ }
+}
+async function recalcVerdict() {
+  try {
+    await ElMessageBox.confirm(
+      t('system.verdict.recalcConfirm'), t('system.verdict.recalcTitle'),
+      { type: 'warning', confirmButtonText: t('common.action.confirm'), cancelButtonText: t('common.action.cancel') },
+    )
+  } catch (e) { return }   // 用户取消
+  verdict.recalculating = true
+  try {
+    const data = await api.recalcIpVerdict()
+    ElMessage.success(t('system.verdict.recalcDone', { n: data.deleted_buckets ?? 0 }))
+  } catch (e) { /* 拦截器已提示 */ } finally { verdict.recalculating = false }
 }
 async function runCheck(force = false) {
   update.loading = true

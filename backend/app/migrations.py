@@ -91,7 +91,7 @@ def upgrade_sqlite_schema(engine: Engine) -> None:
     inspector = inspect(engine)
     tables = set(inspector.get_table_names())
 
-    # 边界分析：未配可信代理白名单时，私网代理源单列存储，不混进攻击 Top 榜。
+    # 边界分析：未配可信代理网段时，私网代理源单列存储，不混进攻击 Top 榜。
     # 老库只需补一列，不改历史 src_ips 数据。
     if "edge_event_hourly" in tables:
         ensure_columns(engine, "edge_event_hourly", {"proxy_ips": "TEXT"})

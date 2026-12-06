@@ -524,7 +524,7 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
     供厂商数字枚举翻译成标准词表；``ip_whitelist``：全流共享的 IP 白名单
     （如监控探针），命中的地址不进候选。两者都是巡检设置里的可配置项。
 
-    IP 口径走 ``ip_verdict.display_ip``（C 方案）：配可信代理白名单时用判定
+    IP 口径走 ``ip_verdict.display_ip``（C 方案）：配可信代理网段时用判定
     推导的真实客户端做候选；没配时私网代理源不进候选，写入 ``proxy_stats``
     单列统计。返回签名不变，兼容既有调用与测试。
     """
@@ -887,6 +887,7 @@ def probe_stream(stream: dict[str, Any], *, cfg: PatrolConfig | None = None, db=
     带过滤没有，说明是过滤参数名或 stream id 的问题，而不是这条流断流。
     """
     cfg = cfg or load_config(db)
+    verdict_cfg = ip_verdict.load_config(db=db)   # 试取也按页面配置判定，样本才真实
     end = utcnow()
     start = end - timedelta(minutes=max(1, minutes))
     out: dict[str, Any] = {
@@ -929,7 +930,8 @@ def probe_stream(stream: dict[str, Any], *, cfg: PatrolConfig | None = None, db=
                 payload = parse_tool_result(client.call_tool(cfg.tool, args or {}))
             except McpError as retry_exc:
                 return [], "", args or {}, str(retry_exc)[:300]
-        return _derive_ip_layers(_apply_field_mapping(extract_records(payload), stream)), _raw_preview(payload), args or {}, ""
+        return _derive_ip_layers(_apply_field_mapping(extract_records(payload), stream),
+                                 verdict_cfg), _raw_preview(payload), args or {}, ""
 
     records, raw, args, error = _run(str(stream.get("stream_id") or ""))
     out.update({"fetched": len(records), "raw": raw, "error": error, "arguments": args})
@@ -946,7 +948,9 @@ def probe_stream(stream: dict[str, Any], *, cfg: PatrolConfig | None = None, db=
 
 def _fetch_stream(client: McpHttpClient, stream: dict[str, Any], start: datetime,
                   end: datetime, limit: int,
-                  cfg: PatrolConfig | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+                  cfg: PatrolConfig | None = None,
+                  verdict_cfg: "ip_verdict.IpVerdictConfig | None" = None,
+                  ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     status: dict[str, Any] = {
         "name": stream["name"], "label": stream.get("label") or stream["name"],
         "stream_id": stream.get("stream_id", ""), "fetched": 0, "error": "",
@@ -980,7 +984,9 @@ def _fetch_stream(client: McpHttpClient, stream: dict[str, Any], start: datetime
             return [], status
     records = extract_records(parse_tool_result(result))
     _apply_field_mapping(records, stream)
-    _derive_ip_layers(records)
+    # 判定必须用调用方的配置（页面数据库配置），不能在这里回退 .env——
+    # 否则配了可信代理却判不出 verdict_client_ip，后续 display_ip 拿不到真实客户端。
+    _derive_ip_layers(records, verdict_cfg)
     for record in records:
         record.setdefault("_stream", stream["name"])
     status["fetched"] = len(records)
@@ -1371,6 +1377,8 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
     started = time.monotonic()
     now = now or utcnow()
     cfg = cfg or load_config(db)
+    # 一轮只加载一次判定配置：取数时判定的字段和后面聚合用的口径必须一致
+    verdict_cfg = ip_verdict.load_config(db=db)
     mode = cfg.mode
     start, end = _window(db, now, cfg)
 
@@ -1398,12 +1406,14 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
     configured = 0
     for stream in cfg.streams:
         if stream.get("enabled") is False:
-            items, status = _fetch_stream(client, stream, start, end, cfg.max_records, cfg)
+            items, status = _fetch_stream(client, stream, start, end, cfg.max_records, cfg,
+                                          verdict_cfg=verdict_cfg)
             stream_status.append(status)
             continue
         if stream.get("stream_id") or stream.get("query"):
             configured += 1
-        items, status = _fetch_stream(client, stream, start, end, cfg.max_records, cfg)
+        items, status = _fetch_stream(client, stream, start, end, cfg.max_records, cfg,
+                                      verdict_cfg=verdict_cfg)
         records.extend(items)
         stream_status.append(status)
 
@@ -1417,7 +1427,7 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
     proxy_stats: dict[str, Any] = {"count": 0, "ips": {}}
     candidates, ignored_non_public = build_candidates(
         records, end, action_maps=action_maps, ip_whitelist=ip_whitelist,
-        verdict_cfg=ip_verdict.load_config(), proxy_stats=proxy_stats)
+        verdict_cfg=verdict_cfg, proxy_stats=proxy_stats)
     apply_gates(db, candidates, now, cfg)
 
     decisions: dict[str, int] = {}
@@ -1451,7 +1461,7 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
         },
         "streams": stream_status,
         "ignored_non_public": ignored_non_public,
-        # 未配可信代理白名单时无法还原的私网代理源：单列，不进 top_ips
+        # 未配可信代理网段时无法还原的私网代理源：单列，不进 top_ips
         "proxy_unresolved": {
             "count": proxy_stats["count"],
             "top_ips": [
