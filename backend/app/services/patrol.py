@@ -1184,19 +1184,32 @@ def apply_gates(db: Session, candidates: list[Candidate], now: datetime,
         if existing is not None:
             if candidate.hits >= ineffective_hits:
                 source = (existing.source_type or "UNKNOWN").upper()
-                when = existing.created_at.strftime("%m-%d %H:%M") if existing.created_at else ""
-                candidate.decision = "ban_ineffective"
                 candidate.banned_at = existing.created_at
                 candidate.banned_source = source
                 candidate.ban_records = int(db.query(func.count(IocIndicator.id)).filter(
                     IocIndicator.ioc_type == "IP",
                     IocIndicator.normalized_value == candidate.ip,
                 ).scalar() or 0)
-                candidate.decision_reason = (
-                    f"已由{SOURCE_LABELS.get(source, source)}封禁"
-                    f"{('（' + when + '）') if when else ''}，"
-                    f"但本轮仍命中 {candidate.hits} 次：封禁未生效"
+                # 关键：只有「封禁下发之后」仍有日志，才是没挡住。封锁是告警先到、
+                # 封禁后到，本轮窗口里必然读到几条封禁前的日志——拿它们判未生效
+                # 会天天误报（实测封禁 06:25:44，日志 06:25:36-37，差 8 秒）。
+                # 时间戳缺失（last_seen 为空）时保守上报，宁可多看一条。
+                still_after_ban = (
+                    existing.created_at is None
+                    or candidate.last_seen is None
+                    or candidate.last_seen > existing.created_at
                 )
+                if still_after_ban:
+                    candidate.decision = "ban_ineffective"
+                    candidate.decision_reason = (
+                        f"已由{SOURCE_LABELS.get(source, source)}封禁，"
+                        f"本轮仍命中 {candidate.hits} 次：封禁未生效"
+                    )
+                else:
+                    candidate.decision = "skipped_existing"
+                    candidate.decision_reason = (
+                        "该 IP 已在生效黑名单，本轮日志均早于封禁下发时间（封前记录）"
+                    )
             else:
                 candidate.decision = "skipped_existing"
                 candidate.decision_reason = "该 IP 已在生效黑名单中"
@@ -1227,13 +1240,19 @@ def _ineffective_payload(c: Candidate) -> dict[str, Any]:
     """
     first = c.first_seen or c.hist_first
     last = c.last_seen or c.hist_last
-    after = None
+    after_seconds = None
     if first is not None and c.banned_at is not None:
-        after = round((first - c.banned_at).total_seconds() / 60)
+        after_seconds = int((first - c.banned_at).total_seconds())
+    reason = c.decision_reason
+    if c.banned_source:
+        # 时间不进文本：封禁下发有独立列（UTC+Z 由前端转本地），文本里再塞一个
+        # 未带时区的时间会出现同一行两个相差 8 小时的钟面，直接被当成数据错误。
+        reason = (f"已由{SOURCE_LABELS.get(c.banned_source, c.banned_source)}封禁，"
+                  f"本轮仍命中 {c.hits} 次：封禁未生效")
     return {
         "ip": c.ip, "hits": c.hits, "severity": c.severity,
         "streams": sorted(c.streams), "rules": c.rules_payload(),
-        "reason": c.decision_reason, "history": c.history_payload(),
+        "reason": reason, "history": c.history_payload(),
         "banned_at": _iso(c.banned_at),
         "banned_source": c.banned_source or None,
         "banned_source_label": (SOURCE_LABELS.get(c.banned_source, c.banned_source)
@@ -1241,7 +1260,10 @@ def _ineffective_payload(c: Candidate) -> dict[str, Any]:
         "ban_records": c.ban_records,
         "first_seen": _iso(first),
         "last_seen": _iso(last),
-        "after_ban_minutes": after,
+        "after_ban_seconds": after_seconds,
+        "after_ban_minutes": (
+            round(after_seconds / 60) if after_seconds is not None else None
+        ),
     }
 
 

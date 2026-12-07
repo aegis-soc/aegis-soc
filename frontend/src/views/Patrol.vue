@@ -264,11 +264,7 @@
           </el-table-column>
           <el-table-column :label="t('patrol.ineffectiveDetail.gap')" width="130">
             <template #default="{ row }">
-              <el-tag v-if="row.after_ban_minutes === null || row.after_ban_minutes === undefined" size="small" type="info">—</el-tag>
-              <el-tag v-else-if="row.after_ban_minutes < 0" size="small" type="info">{{ t('patrol.ineffectiveDetail.beforeBan') }}</el-tag>
-              <el-tag v-else size="small" :type="row.after_ban_minutes <= 10 ? 'danger' : 'warning'">
-                {{ t('patrol.ineffectiveDetail.afterBan', { n: row.after_ban_minutes }) }}
-              </el-tag>
+            <el-tag size="small" :type="gapOf(row).type">{{ gapOf(row).text }}</el-tag>
             </template>
           </el-table-column>
           <el-table-column prop="hits" :label="t('patrol.col.hits')" width="80" align="right" />
@@ -316,11 +312,7 @@
         </el-table-column>
         <el-table-column :label="t('patrol.ineffectiveDetail.gap')" width="140">
           <template #default="{ row }">
-            <el-tag v-if="row.after_ban_minutes === null || row.after_ban_minutes === undefined" size="small" type="info">—</el-tag>
-            <el-tag v-else-if="row.after_ban_minutes < 0" size="small" type="info">{{ t('patrol.ineffectiveDetail.beforeBan') }}</el-tag>
-            <el-tag v-else size="small" :type="row.after_ban_minutes <= 10 ? 'danger' : 'warning'">
-              {{ t('patrol.ineffectiveDetail.afterBan', { n: row.after_ban_minutes }) }}
-            </el-tag>
+            <el-tag size="small" :type="gapOf(row).type">{{ gapOf(row).text }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column :label="t('patrol.ineffectiveDetail.hits')" width="120" align="right">
@@ -693,6 +685,29 @@ function pick(namespace, value) {
 function ruleType(key) { return RULE_TYPE[key] || 'info' }
 function decisionText(key) { return pick('patrol.decision', key) }
 function decisionType(key) { return DECISION_TYPE[key] || 'info' }
+// 间隔按秒给：封禁入库与日志往往只差几秒，按分钟四舍五入会把「封前 8 秒」
+// 显示成「封后 0 分钟」——正负都分不出来，结论会反。
+function gapOf(row) {
+  const sec = row.after_ban_seconds
+  if (sec === null || sec === undefined) return { text: t('patrol.ineffectiveDetail.noGap'), type: 'info' }
+  const before = sec < 0
+  const abs = Math.abs(sec)
+  if (abs < 60) {
+    return {
+      text: before
+        ? t('patrol.ineffectiveDetail.beforeBanSec', { n: abs })
+        : t('patrol.ineffectiveDetail.afterBanSec', { n: abs }),
+      type: before ? 'info' : 'danger',
+    }
+  }
+  const min = Math.round(abs / 60)
+  return {
+    text: before
+      ? t('patrol.ineffectiveDetail.beforeBan', { n: min })
+      : t('patrol.ineffectiveDetail.afterBan', { n: min }),
+    type: before ? 'info' : (min <= 10 ? 'danger' : 'warning'),
+  }
+}
 function statusText(status) { return pick('patrol.status', status) }
 // 时间显示统一走 utils/time：后端给的是不带时区标记的 UTC，必须补 Z 再转本地
 

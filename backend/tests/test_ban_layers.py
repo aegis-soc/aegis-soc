@@ -62,6 +62,52 @@ def test_apply_gates_uses_configured_threshold(client):
         assert one_hit.decision == "ban_ineffective"
 
 
+def test_apply_gates_treats_pre_ban_logs_as_existing(client):
+    """封禁下发前的日志不算未生效：告警先到、封禁后到，窗口里必然有几条封前记录。"""
+    ban = datetime(2026, 12, 7, 6, 25, 44)
+    with SessionLocal() as db:
+        db.add(IocIndicator(
+            ioc_type="IP", ioc_value="45.33.22.1", normalized_value="45.33.22.1",
+            status="active", source_type="WAF", created_at=ban, updated_at=ban,
+        ))
+        db.commit()
+        cfg = replace(patrol.load_config(db), ineffective_hits=3)
+
+        candidate = Candidate(
+            ip="45.33.22.1", hits=3,
+            first_seen=ban - timedelta(seconds=8),
+            last_seen=ban - timedelta(seconds=7),
+        )
+        patrol.apply_gates(db, [candidate], utcnow(), cfg)
+
+        assert candidate.decision == "skipped_existing"
+        assert "封前" in candidate.decision_reason
+
+
+def test_apply_gates_reports_logs_after_ban(client):
+    """封禁之后还有日志（哪怕只有一条）才是真未生效。"""
+    ban = datetime(2026, 12, 7, 6, 25, 44)
+    with SessionLocal() as db:
+        db.add(IocIndicator(
+            ioc_type="IP", ioc_value="45.33.22.2", normalized_value="45.33.22.2",
+            status="active", source_type="WAF", created_at=ban, updated_at=ban,
+        ))
+        db.commit()
+        cfg = replace(patrol.load_config(db), ineffective_hits=3)
+
+        candidate = Candidate(
+            ip="45.33.22.2", hits=3,
+            first_seen=ban - timedelta(seconds=8),
+            last_seen=ban + timedelta(seconds=12),
+        )
+        patrol.apply_gates(db, [candidate], utcnow(), cfg)
+
+        assert candidate.decision == "ban_ineffective"
+        assert candidate.ban_records == 1
+        assert "封禁未生效" in candidate.decision_reason
+        assert "12-07" not in candidate.decision_reason   # 时间交给独立列，避免时区打架
+
+
 def test_whitelist_wins_over_ineffective(client):
     """白名单优先：即便已在黑名单且仍在命中，也先按白名单豁免处理。"""
     from app.models import IpWhitelist
@@ -177,6 +223,8 @@ def test_ban_layers_ineffective_timeline(client):
         assert row["ban_source_label"] == "WAF 阻断"
         assert row["ban_records"] == 1           # 黑名单 1 条，不是 3 条
         assert row["ban_at"] == ban_at.isoformat() + "Z"
+        assert row["after_ban_seconds"] == 300   # 封后 5 分钟，精确到秒
+        assert row["reason"].endswith("封禁未生效")   # 时间交给独立列，不再塞进文本
         assert row["after_ban_minutes"] == 5     # 封后 5 分钟仍在命中
         assert row["first_seen"] < row["last_seen"]
 
@@ -218,8 +266,11 @@ def test_ineffective_payload_carries_ban_time():
 
     assert payload["banned_at"] == "2026-12-07T12:00:00Z"
     assert payload["banned_source_label"] == "WAF 阻断"
+    assert payload["after_ban_seconds"] == 180
     assert payload["after_ban_minutes"] == 3
     assert payload["first_seen"] == "2026-12-07T12:03:00Z"
+    assert payload["reason"].startswith("已由WAF 阻断封禁")   # 不带钟面时间
+    assert "12:00" not in payload["reason"]
 
 
 def test_ban_layers_ineffective_keeps_ban_time_after_expiry(client):

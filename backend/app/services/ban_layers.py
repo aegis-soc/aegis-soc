@@ -181,12 +181,21 @@ def collect(db: Session, days: int = 7) -> dict[str, Any]:
         # 黑名单记录条数（含已到期/被拦截），与黑名单列表逐条对得上
         item["ban_records"] = ban_records.get(item["ip"], 0)
         item["ban_active_records"] = ban_active_records.get(item["ip"], 0)
-        # 差值用分钟：5 分钟一轮的窗口里，"封后 3 分钟又出现"比绝对时间更直观；
-        # 负值表示本轮首条日志早于最后一次下发（封禁前就在打，不是没生效）。
-        item["after_ban_minutes"] = (
-            round((item["_first"] - ban_at).total_seconds() / 60)
+        # 差值用秒：5 分钟一轮的窗口里，"封后 40 秒又出现"和"封前 8 秒"都真实
+        # 存在，只给分钟会被四舍五入成 0，看起来像同一时刻。
+        seconds = (
+            int((item["_first"] - ban_at).total_seconds())
             if item["_first"] is not None and ban_at is not None else None
         )
+        item["after_ban_seconds"] = seconds
+        item["after_ban_minutes"] = round(seconds / 60) if seconds is not None else None
+        # 展示文本重建，不用库里存的旧 reason：旧文本里是 UTC 钟面（如 22:25），
+        # 与独立列（前端转本地后 06:25）并排出现会被当成数据错误。时间交给列。
+        if item["ban_source_label"]:
+            item["reason"] = (
+                f"已由{item['ban_source_label']}封禁，"
+                f"本轮仍命中 {item['hits']} 次：封禁未生效"
+            )
         item.pop("_first", None)
         item.pop("_last", None)
 
