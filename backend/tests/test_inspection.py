@@ -133,7 +133,8 @@ def test_run_inspection_degrades_on_check_error(client, auth_headers, monkeypatc
 
 
 def test_rule_summary_lists_failures_and_advice(client, auth_headers, monkeypatch):
-    monkeypatch.setattr(inspector, "_llm_summary", lambda checks, score, metrics=None: None)
+    monkeypatch.setattr(inspector, "_llm_summary",
+                    lambda checks, score, metrics=None, db=None: None)
     from tests.conftest import engine
     from sqlalchemy.orm import Session
     from app.models import AutomationPolicy

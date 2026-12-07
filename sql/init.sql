@@ -633,3 +633,27 @@ CREATE TABLE IF NOT EXISTS `edge_collect_state` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_edge_collect_source` (`source_code`)
 ) ENGINE=InnoDB COMMENT='边界采集器状态';
+
+-- AI 外发审计：每次真正发出模型的调用一行，回答「发给了谁、发了哪几类字段、
+-- 发出去多少字符」。字段清单只记逻辑名不记值，避免审计表变成第二个泄露点。
+CREATE TABLE IF NOT EXISTS `ai_call_log` (
+  `id`          BIGINT       NOT NULL AUTO_INCREMENT,
+  `purpose`     VARCHAR(64)  NOT NULL COMMENT '用途，如 inspection_summary',
+  `level`       VARCHAR(16)  NOT NULL COMMENT 'summary / feature',
+  `provider`    VARCHAR(32)  NOT NULL COMMENT 'ark / openai / compatible',
+  `model`       VARCHAR(64)  NOT NULL,
+  `status`      VARCHAR(16)  NOT NULL COMMENT 'ok / blocked / failed / skipped',
+  `fields`      JSON         NULL COMMENT '发送字段的逻辑名',
+  `chars_in`    INT          NOT NULL DEFAULT 0,
+  `chars_out`   INT          NOT NULL DEFAULT 0,
+  `redactions`  INT          NOT NULL DEFAULT 0 COMMENT '脱敏处数',
+  `sensitive`   JSON         NULL COMMENT '出口复检命中的模式名',
+  `duration_ms` INT          NOT NULL DEFAULT 0,
+  `prompt_hash` VARCHAR(64)  NULL,
+  `reply_hash`  VARCHAR(64)  NULL,
+  `error`       VARCHAR(255) NULL,
+  `created_at`  DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  KEY `idx_ai_call_created` (`created_at`),
+  KEY `idx_ai_call_purpose` (`purpose`, `created_at`)
+) ENGINE=InnoDB COMMENT='AI 外发审计';

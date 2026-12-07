@@ -807,3 +807,36 @@ class LbaCollectState(Base):
     fetched_total: Mapped[int] = mapped_column(BigIntPK, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class AiCallLog(Base):
+    """AI 外发审计：每次真正发出去的调用一行。
+
+    目的不是统计模型用量，而是事后能被问到三件事：发给了谁、发了哪几类
+    字段、发出去多少字符。字段清单只记**逻辑名**（``check.status`` /
+    ``metrics`` / ``url``），不记字段值——审计表本身不能变成第二个泄露点。
+    ``status=blocked`` 表示出口复检命中敏感模式、已拒发，``sensitive``
+    里是命中项名称，用于定位是上游哪段脱敏漏了。
+    """
+    __tablename__ = "ai_call_log"
+    __table_args__ = (
+        Index("idx_ai_call_created", "created_at"),
+        Index("idx_ai_call_purpose", "purpose", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    purpose: Mapped[str] = mapped_column(String(64), nullable=False)   # inspection_summary / scan_dict ...
+    level: Mapped[str] = mapped_column(String(16), nullable=False)     # summary / feature
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)  # ark / openai / compatible
+    model: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)    # ok / blocked / failed / skipped
+    fields: Mapped[list | None] = mapped_column(JSON, nullable=True)   # 发送字段的逻辑名
+    chars_in: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    chars_out: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    redactions: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    sensitive: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    prompt_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reply_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)

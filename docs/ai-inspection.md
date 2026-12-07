@@ -90,14 +90,23 @@ v2 起巡检从「平台体检」升级为**两层视角**——先回答「防�
   提示词会带上 metrics 与缺口语境，要求先判断「防护是否生效」再给动作建议：
 
 ```bash
-# .env 追加（可选）
-AI_LLM_BASE_URL=https://api.openai.com/v1   # 任何 OpenAI 兼容接口均可
-AI_LLM_API_KEY=sk-xxxx
-AI_LLM_MODEL=gpt-4o-mini
+# .env 追加（可选）：豆包（火山方舟）与 OpenAI 是同一套协议，只换地址与模型
+AI_LLM_BASE_URL=https://ark.cn-beijing.volces.com/api/v3
+AI_LLM_API_KEY=<方舟 API Key>
+AI_LLM_MODEL=doubao-seed-2-1-pro-260915   # 或推理接入点 ID（ep- 开头）
+AI_EXTERNAL_LEVEL=summary                  # none 不外发 / summary 仅 A 档 / feature 再加脱敏 B 档
+AI_REDACT_SALT=<随机 32 字节>               # 账号别名用，勿与其它系统复用
+# OpenAI 则是 AI_LLM_BASE_URL=https://api.openai.com/v1 + AI_LLM_MODEL=gpt-4o-mini
 ```
 
+总结走 `services/ai/guard.send()` 统一出口：发出去的只有 A 档内容（检查项
+名称、状态、摘要、建议、指标数字），摘要里的内网网段/邮箱先换成占位符，
+出网前再做一次敏感模式复检，命中即拒发。**能发什么、为什么不能发什么，
+见 [`ai-data-boundary.md`](ai-data-boundary.md)。**
+
 LLM 调用失败（超时 20s / 网络异常 / key 无效）自动回退规则总结，**巡检结果永远可用**；
-未配置时不会发起任何网络请求。
+未配置时不会发起任何网络请求。每次外发都记一行 `ai_call_log`（发给谁、发了
+哪几类字段、多少字符、脱敏几处），可在库里直接核对。
 
 ## 接口
 

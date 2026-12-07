@@ -20,7 +20,6 @@
 from __future__ import annotations
 
 import inspect
-import json
 import logging
 import time
 from datetime import timedelta
@@ -30,7 +29,6 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.cache import cache
-from app.config import settings
 from app.database import utcnow
 from app.models import (
     AlertEvent,
@@ -42,7 +40,9 @@ from app.models import (
     IpWhitelist,
     SecurityDevice,
 )
+from app.services import ai
 from app.services import security_metrics as metrics
+from app.services.ai import redact
 from plugins import registry
 from app.engines.validation import resolve_device_config
 
@@ -526,47 +526,44 @@ def _rule_summary(checks: list[CheckResult]) -> str:
 
 
 def _llm_summary(checks: list[CheckResult], score: int,
-                 report_metrics: dict[str, Any] | None = None) -> str | None:
-    """调用 OpenAI 兼容接口生成总结；未配置或失败返回 None（回退规则总结）。"""
-    base = (settings.ai_llm_base_url or "").strip().rstrip("/")
-    key = (settings.ai_llm_api_key or "").strip()
-    if not base or not key:
-        return None
-    digest = [
-        {"name": c["name"], "status": c["status"], "summary": c["summary"],
-         "advice": c.get("advice", "")}
-        for c in checks
-    ]
-    prompt = (
-        f"这是一个 SOAR 安全运营平台的日巡检结果，加权健康分 {score}/100。"
-        "平台接入 IPS / WAF / 零信任三路日志，按策略自动下发防火墙黑名单。"
-        "请用不超过 220 字的中文给出一段面向安全运营工程师的总结："
-        "先给总体结论（防护是否真的生效，而不是设备是否在线），"
-        "再指出最需要处理的 1-3 件事，能落到具体动作（补策略/修下发/缩白名单/拉长封禁时长）。"
-        "不要使用 markdown 标题。\n"
-        f"核心指标：{json.dumps(report_metrics or {}, ensure_ascii=False)}\n"
-        f"巡检明细：{json.dumps(digest, ensure_ascii=False)}"
-    )
-    try:
-        import urllib.error
-        import urllib.request
+                 report_metrics: dict[str, Any] | None = None,
+                 db: Session | None = None) -> str | None:
+    """AI 生成总结；未配置 / 被拦截 / 失败返回 None（回退规则总结）。
 
-        body = json.dumps({
-            "model": settings.ai_llm_model or "gpt-4o-mini",
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.3,
-        }).encode("utf-8")
-        req = urllib.request.Request(
-            f"{base}/chat/completions", data=body, method="POST",
-            headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
-        )
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-        content = (payload.get("choices") or [{}])[0].get("message", {}).get("content", "")
-        return content.strip() or None
-    except Exception as exc:  # noqa: BLE001 - LLM 失败不影响巡检结果
-        logger.warning("AI 总结生成失败，回退规则总结：%s", exc)
+    走 ``services.ai`` 统一出口，发出去的只有 A 档内容：检查项名称、状态、
+    摘要、建议与指标数字。摘要与建议是自由文本，没法按字段白名单裁，所以先
+    过 ``scrub_text`` 把内网网段、邮箱之类换成占位符（「白名单风险」项会带
+    ``192.168.0.0/16``），再交由出口复检——两层都过才发。
+    """
+    if db is None:
         return None
+    digest = []
+    scrubbed = 0
+    for c in checks:
+        summary, hits = redact.scrub_text(str(c.get("summary") or ""))
+        advice, hits2 = redact.scrub_text(str(c.get("advice") or ""))
+        scrubbed += hits + hits2
+        digest.append({"name": c["name"], "status": c["status"],
+                       "summary": summary, "advice": advice})
+    reply = ai.send(
+        db=db,
+        purpose="inspection_summary",
+        instruction=(
+            "这是一个 SOAR 安全运营平台的日巡检结果，加权健康分见 score。"
+            "平台接入 IPS / WAF / 零信任三路日志，按策略自动下发防火墙黑名单。"
+            "请用不超过 220 字的中文给出一段面向安全运营工程师的总结："
+            "先给总体结论（防护是否真的生效，而不是设备是否在线），"
+            "再指出最需要处理的 1-3 件事，能落到具体动作"
+            "（补策略/修下发/缩白名单/拉长封禁时长）。"
+            "文中 {内网网段} 这类占位符表示已脱敏的原值，直接沿用这个词，"
+            "不要猜测具体地址。不要使用 markdown 标题。"
+        ),
+        payload={"score": score, "metrics": report_metrics or {}, "checks": digest},
+        fields=["score", "metrics", "check.name", "check.status",
+                "check.summary", "check.advice"],
+        redactions=scrubbed,
+    )
+    return reply.text if reply.ok else None
 
 
 # ---------------------------------------------------------------- 主入口
@@ -637,7 +634,7 @@ def run_inspection(db: Session, *, trigger: str = "manual",
         report_metrics["score_delta"] = score - previous.score
 
     summary = _rule_summary(checks)
-    ai_summary = _llm_summary(checks, score, report_metrics)
+    ai_summary = _llm_summary(checks, score, report_metrics, db)
     ai_enhanced = 0
     if ai_summary:
         summary = ai_summary

@@ -74,6 +74,9 @@ class Settings:
     ai_llm_base_url: str
     ai_llm_api_key: str
     ai_llm_model: str
+    # 外发档位：none 不外发 / summary 仅 A 档 / feature 再加脱敏后 B 档
+    ai_external_level: str
+    ai_redact_salt: str               # 账号哈希盐，留空用内置常量
     # 日志巡检（P0）：通过 MCP 读取 Graylog 三流日志，找 Graylog 规则漏掉的攻击源
     patrol_enabled: bool
     patrol_interval_seconds: int
@@ -138,6 +141,8 @@ class Settings:
             ai_llm_base_url=_get("AI_LLM_BASE_URL", ""),      # 如 https://api.openai.com/v1
             ai_llm_api_key=_get("AI_LLM_API_KEY", ""),
             ai_llm_model=_get("AI_LLM_MODEL", "gpt-4o-mini"),
+            ai_external_level=_get("AI_EXTERNAL_LEVEL", "summary"),
+            ai_redact_salt=_get("AI_REDACT_SALT", ""),
             patrol_enabled=_bool("PATROL_ENABLED", False),
             patrol_interval_seconds=_int("PATROL_INTERVAL_SECONDS", 300),
             patrol_overlap_seconds=_int("PATROL_OVERLAP_SECONDS", 60),
