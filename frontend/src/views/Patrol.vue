@@ -248,10 +248,12 @@
           <el-table-column label="IP" width="140">
             <template #default="{ row }"><span class="mono">{{ row.ip }}</span></template>
           </el-table-column>
-          <el-table-column :label="t('patrol.ineffectiveDetail.bannedAt')" width="150">
+          <el-table-column :label="t('patrol.ineffectiveDetail.bannedAt')" width="180">
             <template #default="{ row }">
               <span class="mono">{{ fmtTime(row.banned_at) }}</span>
-              <div v-if="row.banned_source_label" class="text-muted" style="font-size: 11px">{{ row.banned_source_label }}</div>
+              <div v-if="row.banned_source_label || row.ban_records" class="text-muted" style="font-size: 11px">
+                {{ row.banned_source_label }}<span v-if="row.ban_records"> · {{ t('patrol.ineffectiveDetail.banRecords', { n: row.ban_records }) }}</span>
+              </div>
             </template>
           </el-table-column>
           <el-table-column :label="t('patrol.ineffectiveDetail.firstSeen')" width="150">
@@ -298,10 +300,12 @@
         <el-table-column label="IP" width="140">
           <template #default="{ row }"><span class="mono">{{ row.ip }}</span></template>
         </el-table-column>
-        <el-table-column :label="t('patrol.ineffectiveDetail.bannedAt')" width="170">
+        <el-table-column :label="t('patrol.ineffectiveDetail.bannedAt')" width="200">
           <template #default="{ row }">
             <span class="mono">{{ fmtTime(row.ban_at) }}</span>
-            <div v-if="row.ban_source_label" class="text-muted" style="font-size: 11px">{{ row.ban_source_label }}</div>
+            <div v-if="row.ban_source_label || row.ban_records" class="text-muted" style="font-size: 11px">
+              {{ row.ban_source_label }}<span v-if="row.ban_records"> · {{ t('patrol.ineffectiveDetail.banRecords', { n: row.ban_records }) }}</span>
+            </div>
           </template>
         </el-table-column>
         <el-table-column :label="t('patrol.ineffectiveDetail.firstSeen')" width="160">

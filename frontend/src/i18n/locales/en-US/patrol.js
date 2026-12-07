@@ -175,6 +175,7 @@ export default {
     tip: 'Read the timeline first: still hitting after the block was issued means it is not enforced; if the first log predates the block, this round is only re-confirming an older block.',
     desc: 'Block time is the latest active delivery record; first/last seen are log timestamps inside the window. Hits and rounds are accumulated over the window — reporting only the last round understates persistence.',
     bannedAt: 'Blocked at',
+    banRecords: '{n} blocklist records',
     firstSeen: 'First seen after block',
     lastSeen: 'Last seen',
     gap: 'Gap',

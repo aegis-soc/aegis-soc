@@ -8,7 +8,8 @@ export default {
   ineffective: {
     title: 'Block ineffective: {n} blocked IPs are still attacking',
     desc: 'Patrol still sees these addresses in the logs, which means the block never reached the device that handles the traffic (wrong device, rule gap, or the device is still in monitor mode). This is a notice only; nothing is re-dispatched automatically.',
-    preview: 'Involved: {ips} (hits in the window in parentheses)',
+    preview: 'Involved: {ips}',
+    item: '{ip} (blocklist {ban} · {hits} hits/24h · {rounds} rounds)',
     link: 'View patrol detail',
   },
   stat: {

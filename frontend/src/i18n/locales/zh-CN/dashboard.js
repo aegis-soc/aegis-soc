@@ -8,7 +8,8 @@ export default {
   ineffective: {
     title: '封禁未生效：{n} 个 IP 已在黑名单但仍在攻击',
     desc: '巡检发现这些地址仍在产生日志，说明封禁没有落到真正处理流量的设备（封错设备 / 规则未覆盖 / 设备侧仍是观察模式）。此处只做提示，不会自动重新下发。',
-    preview: '涉及：{ips}（括号内为窗口内命中次数）',
+    preview: '涉及：{ips}',
+    item: '{ip}（黑名单 {ban} 条 · 24h 命中 {hits} 条 · {rounds} 轮）',
     link: '查看巡检明细',
   },
   stat: {

@@ -147,12 +147,19 @@ function riskType(level) {
   return ({ critical: 'danger', high: 'warning', medium: 'primary', low: 'info' })[level] || 'info'
 }
 
-// 封禁未生效提示里的 IP 预览：只列前三个，避免把首页撑长
+// 封禁未生效提示里的 IP 预览：只列前三个，避免把首页撑长。
+// 三个数字必须带标签：黑名单记录条数（黑名单列表能逐条对上）、窗口内日志命中
+// 条数、判定轮数——只给一个裸数字，用户会拿"命中 3 条"去对"黑名单 1 条"。
 const ineffectivePreview = computed(() =>
   (data.ineffective_block?.items || [])
     .slice(0, 3)
-    .map((item) => `${item.ip}（${item.hits}）`)
-    .join('、'),
+    .map((item) => t('dashboard.ineffective.item', {
+      ip: item.ip,
+      ban: item.ban_records ?? 0,
+      hits: item.hits_total ?? item.hits ?? 0,
+      rounds: item.rounds ?? 1,
+    }))
+    .join(' · '),
 )
 
 // 风险级别由后端给英文枚举，显示时再翻；遇到没见过的值就原样显示，不吞掉

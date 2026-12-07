@@ -143,11 +143,17 @@ def collect(db: Session, days: int = 7) -> dict[str, Any]:
     # 下发的」；展示上界用于和 first_seen 对比，判断到底是不是封了还在打。
     # 不限定 active：7/30 天窗口里封禁可能已到期，复盘仍需要看到当时的提交时间
     # （排序把 active 排前面，有生效记录时优先用它）。
+    #
+    # 同时统计每个 IP 在黑名单里的**记录条数**：巡检的 hits 是「日志命中条数」，
+    # 与黑名单列表的「记录条数」不是一个维度，不一起给出来，用户会拿 3 次命中
+    # 去对 1 条记录，以为系统算错了。
     ban_map: dict[str, tuple[str | None, Any]] = {}
+    ban_records: dict[str, int] = {}
+    ban_active_records: dict[str, int] = {}
     if by_ip:
-        for value, source, created in db.execute(
+        for value, source, created, status in db.execute(
             select(IocIndicator.normalized_value, IocIndicator.source_type,
-                   IocIndicator.created_at)
+                   IocIndicator.created_at, IocIndicator.status)
             .where(
                 IocIndicator.ioc_type == "IP",
                 IocIndicator.normalized_value.in_(list(by_ip)),
@@ -158,6 +164,9 @@ def collect(db: Session, days: int = 7) -> dict[str, Any]:
             )
         ).all():
             ban_map.setdefault(value, (source, created))
+            ban_records[value] = ban_records.get(value, 0) + 1
+            if status == "active":
+                ban_active_records[value] = ban_active_records.get(value, 0) + 1
 
     for item in ineffective:
         ban_source, ban_at = ban_map.get(item["ip"], (None, None))
@@ -169,6 +178,9 @@ def collect(db: Session, days: int = 7) -> dict[str, Any]:
             SOURCE_LABELS.get(item["ban_source"], item["ban_source"])
             if item["ban_source"] else None
         )
+        # 黑名单记录条数（含已到期/被拦截），与黑名单列表逐条对得上
+        item["ban_records"] = ban_records.get(item["ip"], 0)
+        item["ban_active_records"] = ban_active_records.get(item["ip"], 0)
         # 差值用分钟：5 分钟一轮的窗口里，"封后 3 分钟又出现"比绝对时间更直观；
         # 负值表示本轮首条日志早于最后一次下发（封禁前就在打，不是没生效）。
         item["after_ban_minutes"] = (

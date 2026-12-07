@@ -561,6 +561,9 @@ class Candidate:
     # 只在闸门判定为 ban_ineffective 时填充，其余决策留空。
     banned_at: datetime | None = None
     banned_source: str = ""
+    # 该 IP 在黑名单流水里的记录条数：与列表页逐条对得上，避免用户拿
+    # 「窗口内命中 3 条」去对「黑名单 1 条」以为算错了。
+    ban_records: int = 0
     # ---- 跨窗统计（来自 patrol_ip_round 的 1h/24h 聚合，单窗判定看不见）----
     hist_hits_1h: int = 0
     hist_hits_24h: int = 0
@@ -1185,6 +1188,10 @@ def apply_gates(db: Session, candidates: list[Candidate], now: datetime,
                 candidate.decision = "ban_ineffective"
                 candidate.banned_at = existing.created_at
                 candidate.banned_source = source
+                candidate.ban_records = int(db.query(func.count(IocIndicator.id)).filter(
+                    IocIndicator.ioc_type == "IP",
+                    IocIndicator.normalized_value == candidate.ip,
+                ).scalar() or 0)
                 candidate.decision_reason = (
                     f"已由{SOURCE_LABELS.get(source, source)}封禁"
                     f"{('（' + when + '）') if when else ''}，"
@@ -1231,6 +1238,7 @@ def _ineffective_payload(c: Candidate) -> dict[str, Any]:
         "banned_source": c.banned_source or None,
         "banned_source_label": (SOURCE_LABELS.get(c.banned_source, c.banned_source)
                                 if c.banned_source else None),
+        "ban_records": c.ban_records,
         "first_seen": _iso(first),
         "last_seen": _iso(last),
         "after_ban_minutes": after,

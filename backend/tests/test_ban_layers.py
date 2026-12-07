@@ -35,6 +35,7 @@ def test_apply_gates_marks_ineffective_when_still_seen(client):
         assert still_seen.decision == "ban_ineffective"
         assert "封禁未生效" in still_seen.decision_reason
         assert "Graylog" in still_seen.decision_reason     # 指出是谁封的
+        assert still_seen.ban_records == 1                 # 黑名单只有 1 条，命中有 8 条
 
 
 def test_apply_gates_skips_existing_below_threshold(client):
@@ -174,6 +175,7 @@ def test_ban_layers_ineffective_timeline(client):
         assert row["hits_total"] == 10           # 窗口内累计
         assert row["ban_source"] == "WAF"
         assert row["ban_source_label"] == "WAF 阻断"
+        assert row["ban_records"] == 1           # 黑名单 1 条，不是 3 条
         assert row["ban_at"] == ban_at.isoformat() + "Z"
         assert row["after_ban_minutes"] == 5     # 封后 5 分钟仍在命中
         assert row["first_seen"] < row["last_seen"]
