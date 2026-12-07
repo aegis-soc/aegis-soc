@@ -557,6 +557,10 @@ class Candidate:
     samples: list[str] = field(default_factory=list)
     decision: str = "would_block"
     decision_reason: str = ""
+    # 「已封仍命中」时要能对比时间：封禁什么时候下发、封后日志什么时候又出现。
+    # 只在闸门判定为 ban_ineffective 时填充，其余决策留空。
+    banned_at: datetime | None = None
+    banned_source: str = ""
     # ---- 跨窗统计（来自 patrol_ip_round 的 1h/24h 聚合，单窗判定看不见）----
     hist_hits_1h: int = 0
     hist_hits_24h: int = 0
@@ -1141,6 +1145,10 @@ def _clip_to_new(items: list[dict[str, Any]], agg_start: datetime, fallback: dat
     return kept, dropped
 
 
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat() + "Z" if value else None
+
+
 def apply_gates(db: Session, candidates: list[Candidate], now: datetime,
                 cfg: PatrolConfig | None = None) -> None:
     """闸门预判：把"如果 auto 会怎样"算清楚，P0 只写报告不执行。
@@ -1175,6 +1183,8 @@ def apply_gates(db: Session, candidates: list[Candidate], now: datetime,
                 source = (existing.source_type or "UNKNOWN").upper()
                 when = existing.created_at.strftime("%m-%d %H:%M") if existing.created_at else ""
                 candidate.decision = "ban_ineffective"
+                candidate.banned_at = existing.created_at
+                candidate.banned_source = source
                 candidate.decision_reason = (
                     f"已由{SOURCE_LABELS.get(source, source)}封禁"
                     f"{('（' + when + '）') if when else ''}，"
@@ -1202,6 +1212,31 @@ def apply_gates(db: Session, candidates: list[Candidate], now: datetime,
 
 
 # ---------------------------------------------------------------- 主入口
+def _ineffective_payload(c: Candidate) -> dict[str, Any]:
+    """「已封仍命中」的时间线：封禁下发时间 vs 日志再次出现时间。
+
+    只报一个命中数没法判断是封禁没生效，还是这一轮取数早于下发时间（封前就在打）。
+    把 ``banned_at`` / ``first_seen`` / ``last_seen`` 一起给出来，前端才能并排比较。
+    """
+    first = c.first_seen or c.hist_first
+    last = c.last_seen or c.hist_last
+    after = None
+    if first is not None and c.banned_at is not None:
+        after = round((first - c.banned_at).total_seconds() / 60)
+    return {
+        "ip": c.ip, "hits": c.hits, "severity": c.severity,
+        "streams": sorted(c.streams), "rules": c.rules_payload(),
+        "reason": c.decision_reason, "history": c.history_payload(),
+        "banned_at": _iso(c.banned_at),
+        "banned_source": c.banned_source or None,
+        "banned_source_label": (SOURCE_LABELS.get(c.banned_source, c.banned_source)
+                                if c.banned_source else None),
+        "first_seen": _iso(first),
+        "last_seen": _iso(last),
+        "after_ban_minutes": after,
+    }
+
+
 def _window(db: Session, now: datetime, cfg: PatrolConfig
             ) -> tuple[datetime, datetime, datetime, int]:
     """返回 ``(取数起点, 终点, 统计起点)``。
@@ -2110,17 +2145,10 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
         "account_total": len(account_findings),
         "decisions": decisions,
         # 已封仍命中：不是"要不要封"，而是"封了没挡住"，单列供排查设备/规则
-        "ineffective": [
-            {
-                "ip": c.ip, "hits": c.hits, "severity": c.severity,
-                "streams": sorted(c.streams), "rules": c.rules_payload(),
-                "reason": c.decision_reason, "history": c.history_payload(),
-            }
-            for c in sorted(
-                (c for c in candidates if c.decision == "ban_ineffective"),
-                key=lambda c: (-c.hits, -c.severity),
-            )[:10]
-        ],
+        "ineffective": [_ineffective_payload(c) for c in sorted(
+            (c for c in candidates if c.decision == "ban_ineffective"),
+            key=lambda c: (-c.hits, -c.severity),
+        )[:10]],
         "top_ips": [
             {
                 "ip": c.ip, "hits": c.hits, "severity": c.severity,

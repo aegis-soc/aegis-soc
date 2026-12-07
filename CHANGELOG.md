@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+### 修复：封禁未生效只有数字、没有时间线（2026-12-07）
+- 现象：巡检页「封禁未生效」卡片只显示 2，点不进去；本轮明细表也只有 IP、命中数、命中流，没有"什么时候封、封后什么时候又出现"，无法判断是没挡住还是封前就在打
+- 卡片主数字改为**去重 IP 数**（`ineffective_ip_count`），记录数降为副标题——原来的 `ineffective_count` 是判定条数，同一 IP 连续多轮会重复计数，看起来比实际严重
+- 卡片可点击，下钻近 7/30 天时间线：`ban_at`（最近一次 active 封禁入库时间）+ `first_seen` / `last_seen`（封后日志再次出现）+ `after_ban_minutes`（封后 N 分钟 / 封前已在打）+ 累计命中与轮数
+- 同一 IP 多轮判定按 IP 去重，但 `rounds` / `hits_total` 累加：只报最后一轮会低估持续性
+- 本轮明细表同步补「封禁下发 / 封后首现 / 最近出现 / 间隔」四列；`Candidate` 增 `banned_at` / `banned_source`，`summary.ineffective` 一并给出
+- `after_ban_minutes` 为负时标「封前已在打」：首条日志早于下发时间，本轮只是复核，不应据此重下发
+- 475 测试通过（`test_ban_layers.py` 新增 3 项：时间线聚合、负间隔、payload 时间字段）
+
 ### 变更：URL 扫描规则库扩充为可维护表（2026-12-06）
 - 用户提供了一份扫描器字典（数据库面板 / 源码备份配置 / 框架探针 / 运维监控 / WebShell），要求当作规则库维护
 - 结构重构：原来一条条正则硬编码，现在改成数据表——`PATH_RULES[类别]` 放路径与前缀（`/actuator` 自动覆盖 `/actuator/env`）、`REGEX_RULES` 放带变量的族（`.env.*`、`application-*.yml`、`adminer-4.8.1.php`、`*.bak`）、`STRONG_PATHS/PATTERNS` 放单条即判的强特征。**加特征只改一个文件的一张表，不动判定逻辑**

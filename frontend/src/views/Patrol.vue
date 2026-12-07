@@ -107,10 +107,10 @@
             <div class="stat-value" :style="{ color: layers.second_layer_unique_ips ? 'var(--el-color-success)' : undefined }">{{ layers.second_layer_unique_ips }}</div>
             <div class="stat-hint">{{ t('patrol.layers.uniqueHint', { p: Math.round((layers.second_layer_increment_share || 0) * 100) }) }}</div>
           </div>
-          <div class="stat-card">
+          <div class="stat-card clickable" @click="openIneffective">
             <div class="stat-label">{{ t('patrol.layers.ineffective') }}</div>
-            <div class="stat-value" :style="{ color: layers.ineffective_count ? 'var(--el-color-danger)' : undefined }">{{ layers.ineffective_count }}</div>
-            <div class="stat-hint">{{ t('patrol.layers.ineffectiveHint') }}</div>
+            <div class="stat-value" :style="{ color: layers.ineffective_ip_count ? 'var(--el-color-danger)' : undefined }">{{ layers.ineffective_ip_count || 0 }}</div>
+            <div class="stat-hint">{{ t('patrol.layers.ineffectiveHint', { n: layers.ineffective_count || 0 }) }}</div>
           </div>
         </div>
         <div v-else class="text-muted" style="font-size: 12px">{{ t('patrol.layers.empty') }}</div>
@@ -245,27 +245,91 @@
         <el-alert type="warning" :closable="false" show-icon
                   :title="t('patrol.ineffective.tip')" style="margin-bottom: 12px" />
         <el-table :data="summary.ineffective" size="small">
-          <el-table-column label="IP" width="160">
+          <el-table-column label="IP" width="140">
             <template #default="{ row }"><span class="mono">{{ row.ip }}</span></template>
           </el-table-column>
-          <el-table-column prop="hits" :label="t('patrol.col.hits')" width="90" align="right" />
-          <el-table-column :label="t('patrol.col.history')" width="110" align="right">
+          <el-table-column :label="t('patrol.ineffectiveDetail.bannedAt')" width="150">
+            <template #default="{ row }">
+              <span class="mono">{{ fmtTime(row.banned_at) }}</span>
+              <div v-if="row.banned_source_label" class="text-muted" style="font-size: 11px">{{ row.banned_source_label }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('patrol.ineffectiveDetail.firstSeen')" width="150">
+            <template #default="{ row }"><span class="mono">{{ fmtTime(row.first_seen) }}</span></template>
+          </el-table-column>
+          <el-table-column :label="t('patrol.ineffectiveDetail.lastSeen')" width="150">
+            <template #default="{ row }"><span class="mono">{{ fmtTime(row.last_seen) }}</span></template>
+          </el-table-column>
+          <el-table-column :label="t('patrol.ineffectiveDetail.gap')" width="130">
+            <template #default="{ row }">
+              <el-tag v-if="row.after_ban_minutes === null || row.after_ban_minutes === undefined" size="small" type="info">—</el-tag>
+              <el-tag v-else-if="row.after_ban_minutes < 0" size="small" type="info">{{ t('patrol.ineffectiveDetail.beforeBan') }}</el-tag>
+              <el-tag v-else size="small" :type="row.after_ban_minutes <= 10 ? 'danger' : 'warning'">
+                {{ t('patrol.ineffectiveDetail.afterBan', { n: row.after_ban_minutes }) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="hits" :label="t('patrol.col.hits')" width="80" align="right" />
+          <el-table-column :label="t('patrol.col.history')" width="90" align="right">
             <template #default="{ row }">
               <span v-if="row.history" class="mono">{{ row.history.hits_24h }}</span>
               <span v-else class="text-muted">—</span>
             </template>
           </el-table-column>
-          <el-table-column :label="t('patrol.col.streams')" width="150">
+          <el-table-column :label="t('patrol.col.streams')" width="140">
             <template #default="{ row }">
               <el-tag v-for="s in (row.streams || [])" :key="s" size="small" style="margin-right: 4px">{{ s }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column :label="t('patrol.col.decision')" min-width="320">
+          <el-table-column :label="t('patrol.col.decision')" min-width="280">
             <template #default="{ row }"><span class="text-muted">{{ row.reason }}</span></template>
           </el-table-column>
         </el-table>
       </div>
     </template>
+
+    <el-drawer v-model="ineffectiveVisible" :title="t('patrol.ineffectiveDetail.title', { n: layerDays })" size="1080px">
+      <el-alert type="warning" :closable="false" show-icon
+                :title="t('patrol.ineffectiveDetail.tip')" style="margin-bottom: 12px" />
+      <div class="text-muted" style="font-size: 12px; margin-bottom: 12px">
+        {{ t('patrol.ineffectiveDetail.desc') }}
+      </div>
+      <el-table :data="layers?.ineffective_ips || []" size="small" :empty-text="t('patrol.ineffectiveDetail.empty')">
+        <el-table-column label="IP" width="140">
+          <template #default="{ row }"><span class="mono">{{ row.ip }}</span></template>
+        </el-table-column>
+        <el-table-column :label="t('patrol.ineffectiveDetail.bannedAt')" width="170">
+          <template #default="{ row }">
+            <span class="mono">{{ fmtTime(row.ban_at) }}</span>
+            <div v-if="row.ban_source_label" class="text-muted" style="font-size: 11px">{{ row.ban_source_label }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('patrol.ineffectiveDetail.firstSeen')" width="160">
+          <template #default="{ row }"><span class="mono">{{ fmtTime(row.first_seen) }}</span></template>
+        </el-table-column>
+        <el-table-column :label="t('patrol.ineffectiveDetail.lastSeen')" width="160">
+          <template #default="{ row }"><span class="mono">{{ fmtTime(row.last_seen) }}</span></template>
+        </el-table-column>
+        <el-table-column :label="t('patrol.ineffectiveDetail.gap')" width="140">
+          <template #default="{ row }">
+            <el-tag v-if="row.after_ban_minutes === null || row.after_ban_minutes === undefined" size="small" type="info">—</el-tag>
+            <el-tag v-else-if="row.after_ban_minutes < 0" size="small" type="info">{{ t('patrol.ineffectiveDetail.beforeBan') }}</el-tag>
+            <el-tag v-else size="small" :type="row.after_ban_minutes <= 10 ? 'danger' : 'warning'">
+              {{ t('patrol.ineffectiveDetail.afterBan', { n: row.after_ban_minutes }) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('patrol.ineffectiveDetail.hits')" width="120" align="right">
+          <template #default="{ row }">
+            <span class="mono">{{ row.hits_total }}</span>
+            <span class="text-muted" style="font-size: 11px"> / {{ t('patrol.ineffectiveDetail.rounds', { n: row.rounds }) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('patrol.col.decision')" min-width="240">
+          <template #default="{ row }"><span class="text-muted">{{ row.reason }}</span></template>
+        </el-table-column>
+      </el-table>
+    </el-drawer>
 
     <div class="table-card" style="margin-top: 16px">
       <div class="card-title">{{ t('patrol.history.title') }}</div>
@@ -529,12 +593,14 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Connection, InfoFilled, Setting, VideoPlay, Warning } from '@element-plus/icons-vue'
 import { api } from '../api'
 import { fmtDateTime as fmtTime, fmtShort } from '../utils/time'
 
 const { t, te } = useI18n()
+const route = useRoute()
 const run = ref(null)
 const runs = ref([])
 const total = ref(0)
@@ -547,6 +613,9 @@ const mcpInfo = ref(null)
 // 封禁分层账本（近 N 天）：第一层 Graylog 告警封禁 vs 第二层 AI 巡检补封
 const layerDays = ref(7)
 const layers = ref(null)
+// 封禁未生效明细：卡片只有数字，时间线要能下钻——封禁什么时候下发、
+// 封后日志什么时候又出现，两者并排才判断得出是「没挡住」还是「封前就在打」。
+const ineffectiveVisible = ref(false)
 
 // ---- Graylog MCP 配置 ----
 const cfgVisible = ref(false)
@@ -634,6 +703,11 @@ async function loadLayers() {
   try {
     layers.value = await api.banLayerStats({ days: layerDays.value })
   } catch (e) { layers.value = null }
+}
+
+function openIneffective() {
+  if (!layers.value) loadLayers()
+  ineffectiveVisible.value = true
 }
 
 async function loadRuns() {
@@ -798,6 +872,9 @@ async function openDetail(row) {
 
 onMounted(async () => {
   await Promise.all([loadLatest(), loadRuns(), loadLayers()])
+  // 首页「封禁未生效」提示条带 ?ineffective=1 跳过来：直接展开时间线，
+  // 不再让用户自己找哪个卡片能点。
+  if (route.query.ineffective) ineffectiveVisible.value = true
 })
 </script>
 

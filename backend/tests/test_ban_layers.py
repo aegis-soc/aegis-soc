@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime, timedelta
 
 from app.database import SessionLocal, utcnow
 from app.models import IocIndicator, PatrolCandidate
@@ -134,6 +135,114 @@ def test_ban_layers_empty_window_returns_zeros(client):
         assert stats["union_ips"] == 0
         assert stats["second_layer_share"] == 0.0
         assert stats["ineffective_ips"] == []
+
+
+def test_ban_layers_ineffective_timeline(client):
+    """「封禁未生效」必须给出时间线：什么时候封、封后什么时候又出现。
+
+    同一 IP 连续多轮被判未生效时，明细按 IP 去重但轮数/累计命中要累加；
+    封禁时间取最近一次 active 下发，首现取窗口期内最早的一条日志。
+    """
+    now = utcnow()
+    ban_at = now - timedelta(minutes=30)
+    with SessionLocal() as db:
+        db.add(IocIndicator(
+            ioc_type="IP", ioc_value="45.33.21.10",
+            normalized_value="45.33.21.10", status="active",
+            source_type="WAF", created_at=ban_at, updated_at=ban_at,
+        ))
+        db.add_all([
+            # 最新一轮：封后 5 分钟又出现
+            PatrolCandidate(run_id=2, ip_value="45.33.21.10", hits=4,
+                            decision="ban_ineffective", decision_reason="封禁未生效",
+                            first_seen=now - timedelta(minutes=25),
+                            last_seen=now - timedelta(minutes=2), created_at=now),
+            # 上一轮：更早的日志
+            PatrolCandidate(run_id=1, ip_value="45.33.21.10", hits=6,
+                            decision="ban_ineffective", decision_reason="封禁未生效",
+                            first_seen=now - timedelta(minutes=25),
+                            last_seen=now - timedelta(minutes=24),
+                            created_at=now - timedelta(minutes=5)),
+        ])
+        db.commit()
+
+        stats = ban_layers.collect(db, 7)
+        row = next(r for r in stats["ineffective_ips"] if r["ip"] == "45.33.21.10")
+
+        assert row["rounds"] == 2
+        assert row["hits"] == 4                  # 最新一轮命中
+        assert row["hits_total"] == 10           # 窗口内累计
+        assert row["ban_source"] == "WAF"
+        assert row["ban_source_label"] == "WAF 阻断"
+        assert row["ban_at"] == ban_at.isoformat() + "Z"
+        assert row["after_ban_minutes"] == 5     # 封后 5 分钟仍在命中
+        assert row["first_seen"] < row["last_seen"]
+
+
+def test_ban_layers_ineffective_gap_negative_when_logs_predate_ban(client):
+    """首条日志早于封禁下发：不是「没挡住」，只是本轮复核到封前的日志。"""
+    now = utcnow()
+    ban_at = now - timedelta(minutes=5)
+    with SessionLocal() as db:
+        db.add(IocIndicator(
+            ioc_type="IP", ioc_value="45.33.21.11",
+            normalized_value="45.33.21.11", status="active",
+            source_type="IPS", created_at=ban_at, updated_at=ban_at,
+        ))
+        db.add(PatrolCandidate(
+            run_id=3, ip_value="45.33.21.11", hits=5,
+            decision="ban_ineffective", decision_reason="封禁未生效",
+            first_seen=now - timedelta(minutes=20),
+            last_seen=now - timedelta(minutes=19), created_at=now,
+        ))
+        db.commit()
+
+        stats = ban_layers.collect(db, 7)
+        row = next(r for r in stats["ineffective_ips"] if r["ip"] == "45.33.21.11")
+
+        assert row["after_ban_minutes"] == -15
+
+
+def test_ineffective_payload_carries_ban_time():
+    banned = datetime(2026, 12, 7, 12, 0, 0)
+    candidate = Candidate(
+        ip="45.33.21.12", hits=5, decision="ban_ineffective",
+        banned_at=banned, banned_source="WAF",
+        first_seen=banned + timedelta(minutes=3),
+        last_seen=banned + timedelta(minutes=4),
+    )
+
+    payload = patrol._ineffective_payload(candidate)
+
+    assert payload["banned_at"] == "2026-12-07T12:00:00Z"
+    assert payload["banned_source_label"] == "WAF 阻断"
+    assert payload["after_ban_minutes"] == 3
+    assert payload["first_seen"] == "2026-12-07T12:03:00Z"
+
+
+def test_ban_layers_ineffective_keeps_ban_time_after_expiry(client):
+    """封禁到期后，历史「未生效」记录的时间线仍要能显示——复盘不等于现在生效。"""
+    now = utcnow()
+    ban_at = now - timedelta(days=2)
+    with SessionLocal() as db:
+        db.add(IocIndicator(
+            ioc_type="IP", ioc_value="45.33.21.13",
+            normalized_value="45.33.21.13", status="expired",
+            source_type="GRAYLOG", created_at=ban_at, updated_at=ban_at,
+        ))
+        db.add(PatrolCandidate(
+            run_id=4, ip_value="45.33.21.13", hits=5,
+            decision="ban_ineffective", decision_reason="封禁未生效",
+            first_seen=ban_at + timedelta(minutes=30),
+            last_seen=ban_at + timedelta(minutes=31), created_at=ban_at + timedelta(minutes=32),
+        ))
+        db.commit()
+
+        stats = ban_layers.collect(db, 7)
+        row = next(r for r in stats["ineffective_ips"] if r["ip"] == "45.33.21.13")
+
+        assert row["ban_at"] == ban_at.isoformat() + "Z"
+        assert row["after_ban_minutes"] == 30
 
 
 def test_ban_layers_api(client, auth_headers):

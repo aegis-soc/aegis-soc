@@ -17,7 +17,7 @@
       <div class="ineffective-desc">
         {{ t('dashboard.ineffective.desc') }}
         <span v-if="ineffectivePreview" class="ineffective-ips">{{ t('dashboard.ineffective.preview', { ips: ineffectivePreview }) }}</span>
-        <router-link to="/patrol" class="ineffective-link">{{ t('dashboard.ineffective.link') }}</router-link>
+        <router-link :to="{ path: '/patrol', query: { ineffective: 1 } }" class="ineffective-link">{{ t('dashboard.ineffective.link') }}</router-link>
       </div>
     </el-alert>
 

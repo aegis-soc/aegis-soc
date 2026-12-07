@@ -23,13 +23,19 @@ import logging
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from app.database import utcnow
 from app.models import IocIndicator, PatrolCandidate
+from app.services.patrol import SOURCE_LABELS
 
 logger = logging.getLogger("aegis")
+
+
+def _iso(value: Any) -> str | None:
+    return value.isoformat() + "Z" if value else None
+
 
 # 第一层：Graylog 告警通道自动封禁的全部来源分类（与 alert_parser.SOURCE_PATTERNS 对齐）
 FIRST_LAYER_SOURCES: tuple[str, ...] = (
@@ -96,10 +102,11 @@ def collect(db: Session, days: int = 7) -> dict[str, Any]:
     decisions = {str(key): int(count) for key, count in decision_rows}
 
     ineffective: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for ip_value, hits, reason, created in db.execute(
+    by_ip: dict[str, dict[str, Any]] = {}
+    for ip_value, hits, reason, created, first_seen, last_seen in db.execute(
         select(PatrolCandidate.ip_value, PatrolCandidate.hits,
-               PatrolCandidate.decision_reason, PatrolCandidate.created_at)
+               PatrolCandidate.decision_reason, PatrolCandidate.created_at,
+               PatrolCandidate.first_seen, PatrolCandidate.last_seen)
         .where(
             PatrolCandidate.decision == "ban_ineffective",
             PatrolCandidate.created_at >= since,
@@ -107,15 +114,69 @@ def collect(db: Session, days: int = 7) -> dict[str, Any]:
         .order_by(PatrolCandidate.created_at.desc(), PatrolCandidate.id.desc())
         .limit(2000)
     ).all():
-        if ip_value in seen:
-            continue
-        seen.add(ip_value)
-        ineffective.append({
-            "ip": ip_value,
-            "hits": int(hits or 0),
-            "reason": reason,
-            "last_seen_at": created.isoformat() + "Z" if created else None,
-        })
+        item = by_ip.get(ip_value)
+        if item is None:
+            # 同一 IP 可能连续多轮被判「已封仍命中」：首行为最新一轮（desc 排序），
+            # 明细按 IP 去重，但轮数/累计命中要累加——只报最后一次会低估持续性。
+            item = {
+                "ip": ip_value,
+                "hits": int(hits or 0),          # 最新一轮的窗口命中数
+                "hits_total": 0,                 # 窗口期内累计命中
+                "rounds": 0,                     # 被判「未生效」的轮数
+                "reason": reason,
+                "round_at": _iso(created),       # 最近一次判定时间
+                "first_seen": None,              # 封禁后最早再出现
+                "last_seen": None,               # 最近一次再出现
+                "_first": None,
+                "_last": None,
+            }
+            by_ip[ip_value] = item
+            ineffective.append(item)
+        item["rounds"] += 1
+        item["hits_total"] += int(hits or 0)
+        if first_seen and (item["_first"] is None or first_seen < item["_first"]):
+            item["_first"] = first_seen
+        if last_seen and (item["_last"] is None or last_seen > item["_last"]):
+            item["_last"] = last_seen
+
+    # 封禁提交时间：同值不合并的流水表里取最近一条，说明「最后一次是什么时候
+    # 下发的」；展示上界用于和 first_seen 对比，判断到底是不是封了还在打。
+    # 不限定 active：7/30 天窗口里封禁可能已到期，复盘仍需要看到当时的提交时间
+    # （排序把 active 排前面，有生效记录时优先用它）。
+    ban_map: dict[str, tuple[str | None, Any]] = {}
+    if by_ip:
+        for value, source, created in db.execute(
+            select(IocIndicator.normalized_value, IocIndicator.source_type,
+                   IocIndicator.created_at)
+            .where(
+                IocIndicator.ioc_type == "IP",
+                IocIndicator.normalized_value.in_(list(by_ip)),
+            )
+            .order_by(
+                case((IocIndicator.status == "active", 0), else_=1),
+                IocIndicator.created_at.desc(), IocIndicator.id.desc(),
+            )
+        ).all():
+            ban_map.setdefault(value, (source, created))
+
+    for item in ineffective:
+        ban_source, ban_at = ban_map.get(item["ip"], (None, None))
+        item["first_seen"] = _iso(item["_first"])
+        item["last_seen"] = _iso(item["_last"])
+        item["ban_at"] = _iso(ban_at)
+        item["ban_source"] = (ban_source or "").upper() or None
+        item["ban_source_label"] = (
+            SOURCE_LABELS.get(item["ban_source"], item["ban_source"])
+            if item["ban_source"] else None
+        )
+        # 差值用分钟：5 分钟一轮的窗口里，"封后 3 分钟又出现"比绝对时间更直观；
+        # 负值表示本轮首条日志早于最后一次下发（封禁前就在打，不是没生效）。
+        item["after_ban_minutes"] = (
+            round((item["_first"] - ban_at).total_seconds() / 60)
+            if item["_first"] is not None and ban_at is not None else None
+        )
+        item.pop("_first", None)
+        item.pop("_last", None)
 
     others = [b for k, b in buckets.items()
               if k not in FIRST_LAYER_SOURCES and k not in SECOND_LAYER_SOURCES]
@@ -135,7 +196,7 @@ def collect(db: Session, days: int = 7) -> dict[str, Any]:
         "decisions": decisions,
         "ineffective_count": decisions.get("ban_ineffective", 0),
         "ineffective_ip_count": len(ineffective),
-        "ineffective_ips": ineffective[:10],
+        "ineffective_ips": ineffective[:50],
         "note": "第一层=Graylog 告警通道自动封禁（IPS/WAF/ZTNA/NTA 等来源）；"
                 "第二层=AI 巡检补封（PATROL）；占比以两层去重 IP 并集为分母",
     }
