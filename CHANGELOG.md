@@ -5,6 +5,9 @@
 ## [Unreleased]
 
 ### 新增
+- **「AI 接入」页面**（`/ai`，菜单 AI 分析 → AI 接入）：只读展示接入状态、当前档位、
+  24h 调用分布与字符量、外发字段范围、最近外发记录（含被拦截项）；配套只读接口
+  `GET /ai/status`、`GET /ai/calls`，权限沿用 `inspection:read`，密钥不回传。
 - **AI 外发边界层**（`services/ai/`）：接任何 OpenAI 兼容接口（豆包/方舟、OpenAI）
   统一走 `guard.send()`，三档字段白名单（A 可直接发 / B 脱敏后发 / C 永不出网），
   出网前敏感模式复检命中即拒发，每次调用落 `ai_call_log` 审计。

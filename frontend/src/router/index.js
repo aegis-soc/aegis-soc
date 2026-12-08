@@ -15,6 +15,7 @@ const routes = [
       { path: 'inspections', name: 'inspections', component: () => import('../views/Inspection.vue'), meta: { titleKey: 'menu.inspections', icon: 'Search' } },
       { path: 'patrol', name: 'patrol', component: () => import('../views/Patrol.vue'), meta: { titleKey: 'menu.patrol', icon: 'Aim' } },
       { path: 'chat', name: 'chat', component: () => import('../views/Chat.vue'), meta: { titleKey: 'menu.chat', icon: 'ChatDotRound' } },
+      { path: 'ai', name: 'ai-access', component: () => import('../views/AiAnalysis.vue'), meta: { titleKey: 'menu.aiGateway', icon: 'Cpu' } },
       { path: 'alerts', name: 'alerts', component: () => import('../views/Alerts.vue'), meta: { titleKey: 'menu.alerts', icon: 'Bell' } },
       { path: 'lba/login', name: 'lba-login', component: () => import('../views/lba/LoginBehavior.vue'), meta: { titleKey: 'menu.loginCenter', icon: 'User' } },
       { path: 'lba/user/:username', name: 'lba-user', component: () => import('../views/lba/UserDetail.vue'), meta: { titleKey: 'lba.detail.title' } },

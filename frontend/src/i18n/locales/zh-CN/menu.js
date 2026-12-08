@@ -15,6 +15,7 @@ export default {
   patrol: '日志巡检',
   inspections: 'AI 巡检',
   chat: 'AI 助手',
+  aiGateway: 'AI 接入',
   // 封禁处置
   blocking: '封禁处置',
   blacklist: '黑名单',

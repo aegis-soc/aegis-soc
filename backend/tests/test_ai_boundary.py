@@ -268,3 +268,47 @@ def test_inspection_summary_survives_whitelist_cidr(client, monkeypatch):
 def test_inspection_summary_without_db_returns_none():
     from app.services import inspector
     assert inspector._llm_summary([], 100, {}, None) is None
+
+
+# ---------------------------------------------------------------- 只读接口
+
+def test_ai_status_reports_configuration(client, auth_headers, monkeypatch):
+    """页面要靠这里解释「为什么总结没有 AI 标签」，所以提示必须能自解释。"""
+    _patch_off(monkeypatch)
+    payload = client.get("/api/v1/ai/status", headers=auth_headers).json()["data"]
+
+    assert payload["configured"] is False
+    assert payload["level"] in payload["levels"]
+    assert payload["stats"]["ok"] == 0
+    assert payload["last_call"] is None
+    assert any("AI_LLM_BASE_URL" in note["text"] for note in payload["notes"])
+    # 字段范围要能给前端渲染，且不能把 C 档字段名当"可发字段"暴露出去
+    assert "rule" in payload["field_scope"]["safe"]
+    assert payload["field_scope"]["forbidden_count"] > 0
+
+
+def test_ai_status_never_leaks_api_key(client, auth_headers):
+    payload = client.get("/api/v1/ai/status", headers=auth_headers).json()["data"]
+    body = str(payload)
+    assert "api_key" not in payload
+    assert "sk-" not in body
+
+
+def test_ai_calls_returns_audit_rows(client, auth_headers, monkeypatch):
+    _patch_ok(monkeypatch)
+    with SessionLocal() as db:
+        ai.send(db=db, purpose="p_ui", instruction="x", payload={"a": 1},
+                fields=["score"], level="summary")
+
+    payload = client.get("/api/v1/ai/calls?limit=10", headers=auth_headers).json()["data"]
+    assert payload["items"][0]["purpose"] == "p_ui"
+    assert payload["items"][0]["fields"] == ["score"]
+
+    status = client.get("/api/v1/ai/status", headers=auth_headers).json()["data"]
+    assert status["stats"]["ok"] == 1
+    assert status["chars_in"] > 0
+    assert status["last_call"]["purpose"] == "p_ui"
+
+
+def test_ai_calls_requires_auth(client):
+    assert client.get("/api/v1/ai/calls").status_code == 401

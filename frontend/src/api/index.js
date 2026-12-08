@@ -52,6 +52,8 @@ export const api = {
   inspectionRun: () => http.post('/inspections/run', null, { timeout: 90000 }),
   inspectionReports: (params) => http.get('/inspections/reports', { params }),
   inspectionReport: (id) => http.get(`/inspections/reports/${id}`),
+  aiStatus: () => http.get('/ai/status'),
+  aiCalls: (params) => http.get('/ai/calls', { params }),
 
   patrolRun: () => http.post('/patrols/run', null, { timeout: 120000 }),
   patrolLatest: () => http.get('/patrols/latest'),

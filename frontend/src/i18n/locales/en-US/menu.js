@@ -15,6 +15,7 @@ export default {
   patrol: 'Log inspection',
   inspections: 'AI inspection',
   chat: 'AI assistant',
+  aiGateway: 'AI access',
   // Blocking
   blocking: 'Blocking',
   blacklist: 'Blocklists',

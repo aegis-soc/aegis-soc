@@ -4,8 +4,8 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.api.v1 import (
-    alerts, audit, auth, chat, dashboard, devices, edge, inspections, ioc, lba,
-    log_sources, patrols, policies, system, tasks,
+    ai, alerts, audit, auth, chat, dashboard, devices, edge, inspections, ioc,
+    lba, log_sources, patrols, policies, system, tasks,
 )
 
 api_router = APIRouter(prefix="/api/v1")
@@ -19,6 +19,7 @@ api_router.include_router(tasks.router)
 api_router.include_router(audit.router)
 api_router.include_router(dashboard.router)
 api_router.include_router(inspections.router)
+api_router.include_router(ai.router)
 api_router.include_router(patrols.router)
 api_router.include_router(log_sources.router)
 api_router.include_router(lba.router)
