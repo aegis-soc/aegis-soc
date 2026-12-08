@@ -8,6 +8,7 @@ from typing import Any
 
 from app.cache import cache
 from app.config import settings
+from app.runtime import runtime
 from app.database import SessionLocal, utcnow
 from app.engines.policy import expire_iocs_and_unblock
 from app.engines.validation import resolve_device_config
@@ -103,7 +104,7 @@ def execute_task(task_id: int) -> dict[str, Any]:
             task.finished_at = utcnow()
         elif (task.retry_count or 0) < (task.max_retry or 0) and not settings.task_eager:
             task.retry_count = (task.retry_count or 0) + 1
-            delay = settings.task_retry_backoff * (2 ** (task.retry_count - 1))
+            delay = runtime.task_retry_backoff * (2 ** (task.retry_count - 1))
             task.task_status = "RETRY"
             task.next_retry_at = utcnow() + timedelta(seconds=delay)
             task.result_msg = f"第 {task.retry_count} 次失败，{delay}s 后重试: {result.message}"[:1000]

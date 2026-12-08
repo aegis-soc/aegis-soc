@@ -17,7 +17,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.common import ok
-from app.config import settings
+from app.runtime import runtime
 from app.database import get_db, utcnow
 from app.deps import require_perms
 from app.models import AiCallLog
@@ -42,7 +42,7 @@ def _notes(configured: bool, level: str) -> list[dict[str, str]]:
             "level": "warning",
             "text": "AI_EXTERNAL_LEVEL=none：已完全关闭外发。即使配了接口也不会有任何调用。",
         })
-    if not (settings.ai_redact_salt or "").strip():
+    if not (runtime.ai_redact_salt or "").strip():
         items.append({
             "level": "warning",
             "text": "未设置 AI_REDACT_SALT：账号别名用内置常量做 HMAC，工号空间小、可被穷举。"
@@ -91,7 +91,7 @@ def ai_status(
         "model": ai_client.model_name(),
         "base_url": ai_client.base_url(),
         "key_set": bool(ai_client.api_key()),
-        "redact_salt_set": bool((settings.ai_redact_salt or "").strip()),
+        "redact_salt_set": bool((runtime.ai_redact_salt or "").strip()),
         "window_hours": 24,
         "stats": stats,
         "chars_in": chars_in,

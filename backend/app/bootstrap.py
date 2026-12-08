@@ -352,6 +352,25 @@ def _seed_ip_verdict(db: Session) -> None:
         logger.warning("IP 判定配置已从 .env 导入 %d 项，后续请改「系统设置 → IP 真伪研判」", count)
 
 
+def _seed_runtime_config(db: Session) -> None:
+    """把 ``.env`` 里已有的运行期配置导入库（只补缺失 key，仅首次）。
+
+    与 IP 研判同样的过渡逻辑：之后配置以页面为准，``.env`` 只作启动默认值。
+    secret 在主密钥未配置时跳过——宁可让运维先把 ``AEGIS_MASTER_KEY`` 配上，
+    也不把凭据写成明文。导入失败不阻断启动，页面里重配即可。
+    """
+    from app.services import sysconf
+
+    try:
+        count = sysconf.seed_runtime(db, settings, operator="system")
+    except Exception as exc:  # pragma: no cover - 迁移失败不能挡住启动
+        logger.warning("运行期配置从 .env 导入失败（可在系统设置页重配）：%s", exc)
+        return
+    if count:
+        logger.warning(
+            "运行期配置已从 .env 导入 %d 项，后续请改「系统设置 → 运行配置」", count)
+
+
 def run_bootstrap() -> None:
     if settings.is_sqlite:
         init_db()
@@ -380,5 +399,6 @@ def run_bootstrap() -> None:
             _seed_lba_whitelist(db)
             _seed_admin(db)
             _seed_ip_verdict(db)
+            _seed_runtime_config(db)
             db.commit()
     logger.info("bootstrap 完成（环境：%s）", settings.app_env)

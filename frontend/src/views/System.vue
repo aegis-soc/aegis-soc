@@ -11,6 +11,9 @@
       <el-button :icon="Refresh" @click="load">{{ t('common.action.refresh') }}</el-button>
     </div>
 
+    <el-tabs v-model="activeTab" class="system-tabs">
+      <el-tab-pane :label="t('system.tabs.status')" name="status">
+
     <div class="table-card" style="margin-bottom: 16px">
       <h3 style="margin: 0 0 14px; font-size: 14px">{{ t('system.status.title') }}</h3>
       <el-descriptions :column="3" border size="small">
@@ -184,6 +187,84 @@
         </el-table-column>
       </el-table>
     </div>
+      </el-tab-pane>
+
+      <el-tab-pane :label="t('system.tabs.config')" name="config">
+        <div class="table-card">
+          <div class="config-head">
+            <div>
+              <h3 style="margin: 0 0 6px; font-size: 14px">{{ t('system.config.title') }}</h3>
+              <p class="text-muted" style="margin: 0; font-size: 12px">{{ t('system.config.desc') }}</p>
+            </div>
+            <div class="config-actions">
+              <el-button :disabled="!isAdmin" @click="reloadConfig">{{ t('system.config.reset') }}</el-button>
+              <el-button type="primary" :loading="cfgSaving" :disabled="!isAdmin" @click="saveConfig">
+                {{ cfgSaving ? t('system.config.saving') : t('system.config.save') }}
+              </el-button>
+            </div>
+          </div>
+
+          <el-alert
+            :type="cfg.master_key ? 'success' : 'warning'" :closable="false" show-icon
+            style="margin: 14px 0"
+            :title="cfg.master_key ? t('system.config.masterKeyOk') : t('system.config.masterKeyMissing')"
+          />
+
+          <div v-if="!isAdmin" class="text-muted" style="font-size: 12px; margin-bottom: 12px">
+            {{ t('system.config.adminOnly') }}
+          </div>
+
+          <div v-for="group in cfgGroups" :key="group.key" class="config-group">
+            <div class="config-group-title">{{ t(`system.config.group.${group.key}`) }}</div>
+            <el-form label-width="210px" style="max-width: 820px">
+              <el-form-item v-for="item in group.items" :key="item.key" :label="t(`system.config.field.${item.key}`)">
+                <div class="config-row">
+                  <el-switch
+                    v-if="item.kind === 'bool'" v-model="cfgValues[item.key]" :disabled="!isAdmin"
+                  />
+                  <el-input-number
+                    v-else-if="item.kind === 'int' || item.kind === 'float'"
+                    v-model="cfgValues[item.key]" :min="item.min ?? undefined" :max="item.max ?? undefined"
+                    :step="item.kind === 'float' ? 0.5 : 1" :disabled="!isAdmin"
+                    controls-position="right" style="width: 190px"
+                  />
+                  <el-select
+                    v-else-if="item.kind === 'select'" v-model="cfgValues[item.key]"
+                    :disabled="!isAdmin" style="width: 280px"
+                  >
+                    <el-option
+                      v-for="choice in item.choices" :key="choice"
+                      :label="t(`system.config.choice.${choice}`)" :value="choice"
+                    />
+                  </el-select>
+                  <el-input
+                    v-else-if="item.kind === 'secret'" v-model="cfgSecret[item.key]"
+                    type="password" show-password :disabled="!isAdmin"
+                    :placeholder="t('system.config.secretPlaceholder')" style="max-width: 380px"
+                  />
+                  <el-input v-else v-model="cfgValues[item.key]" :disabled="!isAdmin" style="max-width: 380px" />
+
+                  <div v-if="item.kind === 'secret'" class="config-state">
+                    <el-tag v-if="item.broken" size="small" type="danger">{{ t('system.config.secretBroken') }}</el-tag>
+                    <template v-else-if="item.set">
+                      <el-tag size="small" type="success" effect="plain">{{ t('system.config.secretSet', { tail: item.tail }) }}</el-tag>
+                      <span class="text-muted">{{ item.source === 'env' ? t('system.config.secretFromEnv') : t('system.config.secretFromDb') }}</span>
+                      <el-button link type="danger" size="small" :disabled="!isAdmin" @click="clearSecret(item)">{{ t('system.config.clear') }}</el-button>
+                    </template>
+                    <el-tag v-else size="small" type="info" effect="plain">{{ t('system.config.secretEmpty') }}</el-tag>
+                  </div>
+
+                  <div class="config-hint">
+                    <el-tag v-if="item.restart" size="small" type="warning" effect="plain">{{ t('system.config.needRestart') }}</el-tag>
+                    <span v-if="hasHint(item.key)" class="text-muted">{{ t(`system.config.hint.${item.key}`) }}</span>
+                  </div>
+                </div>
+              </el-form-item>
+            </el-form>
+          </div>
+        </div>
+      </el-tab-pane>
+    </el-tabs>
   </div>
 </template>
 
@@ -213,6 +294,23 @@ const verdict = reactive({
   on_unresolved: 'observe_only',
   recalculating: false,
 })
+
+const activeTab = ref('status')
+const cfg = reactive({ items: [], groups: [], master_key: true })
+const cfgValues = reactive({})
+const cfgSecret = reactive({})
+const cfgSaving = ref(false)
+
+// 分组渲染：后端只给 group 名与顺序，字段由 items 过滤，免得前后端各维护一份清单
+const cfgGroups = computed(() =>
+  (cfg.groups || [])
+    .map((key) => ({ key, items: cfg.items.filter((item) => item.group === key) }))
+    .filter((group) => group.items.length),
+)
+
+function hasHint(key) {
+  return te(`system.config.hint.${key}`)
+}
 
 // 输入框里的有效条目数（实时），用于告诉用户「实际会生效几条」
 function countEntries(text) {
@@ -364,7 +462,62 @@ async function changePwd() {
     ElMessage.success(t('system.pwd.updated'))
   } catch (e) { /* 拦截器已提示 */ }
 }
-onMounted(load)
+function fillConfig(data) {
+  cfg.items = data.items || []
+  cfg.groups = data.groups || []
+  cfg.master_key = Boolean(data.master_key)
+  for (const item of cfg.items) {
+    if (item.kind === 'secret') {
+      // secret 输入框永远留空：回填掩码会让「保存=清空」变成一个随时会踩的坑
+      cfgSecret[item.key] = ''
+      continue
+    }
+    cfgValues[item.key] = item.value
+  }
+}
+
+async function reloadConfig() {
+  try {
+    fillConfig(await api.systemConfig())
+  } catch (e) { /* 拦截器已提示 */ }
+}
+
+async function saveConfig() {
+  const values = {}
+  for (const item of cfg.items) {
+    if (item.kind === 'secret') {
+      const typed = (cfgSecret[item.key] || '').trim()
+      if (typed) values[item.key] = typed        // 留空 = 不修改
+    } else {
+      values[item.key] = cfgValues[item.key]
+    }
+  }
+  cfgSaving.value = true
+  try {
+    fillConfig(await api.saveSystemConfig(values))
+    ElMessage.success(t('system.config.saved'))
+  } catch (e) { /* 拦截器已提示 */ } finally { cfgSaving.value = false }
+}
+
+async function clearSecret(item) {
+  try {
+    await ElMessageBox.confirm(
+      t('system.config.clearConfirm', { key: t(`system.config.field.${item.key}`) }),
+      t('system.config.clear'),
+      { type: 'warning', confirmButtonText: t('common.action.confirm'), cancelButtonText: t('common.action.cancel') },
+    )
+  } catch (e) { return }
+  try {
+    fillConfig(await api.saveSystemConfig({ [item.key]: '__clear__' }))
+    ElMessage.success(t('system.config.cleared'))
+  } catch (e) { /* 拦截器已提示 */ }
+}
+
+onMounted(async () => {
+  await load()
+  // 非管理员没有 system:* 权限，跳过以免刷一个 403 提示
+  if (isAdmin.value) await reloadConfig()
+})
 </script>
 
 <style scoped>
@@ -384,4 +537,19 @@ onMounted(load)
   white-space: pre-wrap;
   word-break: break-word;
 }
+.system-tabs { margin-top: 4px; }
+.config-head {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 16px; flex-wrap: wrap;
+}
+.config-actions { display: flex; gap: 8px; }
+.config-group { margin-top: 18px; }
+.config-group-title {
+  font-size: 13px; font-weight: 600; color: #303133;
+  padding-left: 8px; border-left: 3px solid var(--el-color-primary);
+  margin-bottom: 10px;
+}
+.config-row { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+.config-state { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.config-hint { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 </style>

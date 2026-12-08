@@ -19,7 +19,7 @@ import json
 import urllib.error
 import urllib.request
 
-from app.config import settings
+from app.runtime import runtime
 
 # 只用于审计日志里标"发给了谁"，不影响调用（任何 OpenAI 兼容端点都能用）
 PROVIDER_HOSTS = (
@@ -32,11 +32,11 @@ PROVIDER_HOSTS = (
 
 
 def base_url() -> str:
-    return (settings.ai_llm_base_url or "").strip().rstrip("/")
+    return (runtime.ai_llm_base_url or "").strip().rstrip("/")
 
 
 def api_key() -> str:
-    return (settings.ai_llm_api_key or "").strip()
+    return (runtime.ai_llm_api_key or "").strip()
 
 
 def configured() -> bool:
@@ -53,7 +53,7 @@ def provider_of(url: str | None = None) -> str:
 
 
 def model_name(model: str | None = None) -> str:
-    return (model or settings.ai_llm_model or "gpt-4o-mini").strip()
+    return (model or runtime.ai_llm_model or "gpt-4o-mini").strip()
 
 
 def complete(messages: list[dict], *, model: str | None = None,

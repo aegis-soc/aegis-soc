@@ -6,6 +6,8 @@ redis>=5.0.0
 celery>=5.4.0
 pydantic>=2.8.0,<3.0.0
 PyJWT>=2.8.0
+# 配置中心的密文信封（AES-256-GCM）：不能只依赖 pymysql 的传递安装
+cryptography>=42.0.0
 bcrypt>=4.1.0
 python-multipart>=0.0.9
 httpx>=0.27.0

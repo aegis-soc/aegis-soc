@@ -19,7 +19,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.config import settings
+from app.runtime import runtime
 from app.database import utcnow
 from app.models import EdgeEventHourly, LbaUserHourly, PatrolIpRound
 
@@ -35,9 +35,9 @@ def cleanup_hourly(
 ) -> dict[str, Any]:
     """按保留天数删除过期桶/快照；返回各表删除行数（便于任务日志/巡检）。"""
     moment = now or utcnow()
-    edge_keep = settings.edge_retention_days if edge_days is None else edge_days
-    lba_keep = settings.lba_retention_days if lba_days is None else lba_days
-    patrol_keep = (settings.patrol_round_retention_days
+    edge_keep = runtime.edge_retention_days if edge_days is None else edge_days
+    lba_keep = runtime.lba_retention_days if lba_days is None else lba_days
+    patrol_keep = (runtime.patrol_round_retention_days
                    if patrol_days is None else patrol_days)
 
     result: dict[str, Any] = {

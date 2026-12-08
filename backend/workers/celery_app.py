@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 
 from celery import Celery
-from celery.signals import beat_init, worker_ready
+from celery.signals import beat_init, task_prerun, worker_ready
 
 from app.config import settings
 from workers.beat_schedule import build_beat_schedule
@@ -58,3 +58,20 @@ def _on_worker_ready(sender=None, **kwargs) -> None:  # pragma: no cover - 信�
 @beat_init.connect
 def _on_beat_init(sender=None, **kwargs) -> None:  # pragma: no cover - 信号回调
     _ensure_schema_safe()
+
+@task_prerun.connect
+def _refresh_runtime(sender=None, **kwargs) -> None:  # pragma: no cover - 信号回调
+    """每个任务执行前刷一次运行期配置。
+
+    worker 是独立进程，不走 ``get_db``；不在这里刷，页面改的封禁时长、保留期
+    要等 worker 重启才生效——那正是这次改造要消灭的体验。TTL 5 秒，连续任务
+    不会反复查库。
+    """
+    try:
+        from app.database import SessionLocal
+        from app.runtime import runtime
+
+        with SessionLocal() as db:
+            runtime.maybe_refresh(db)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("任务前刷新运行期配置失败（沿用上一版）: %s", exc.__class__.__name__)

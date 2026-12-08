@@ -5,6 +5,20 @@
 ## [Unreleased]
 
 ### 新增
+- **运行配置页面**（系统 → 运行配置）：把原先只能改 `.env` 重启的二十来项搬到
+  页面，覆盖 AI 接入凭据、Graylog 回调密钥、封禁口径、告警去重、三类保留期、
+  版本更新与需重启的高级项。保存即生效（标 `restart` 的项除外）；密钥类用
+  AES-256-GCM 加密落库、接口只回尾号，审计只记改了哪几个 key 不记值。
+- **配置加密信封**（`services/crypto.py`）：主密钥仅从 `AEGIS_MASTER_KEY` 读，
+  缺失时**拒绝保存密钥而不是退回明文**；信封带 `enc:v1:` 前缀，兼容历史明文行
+  与将来的主密钥轮换。
+- **运行期配置镜像**（`app/runtime.py`）：在 frozen 的 `settings` 之上叠一层
+  可写视图，业务代码读 `runtime.xxx`；API 保存后立即生效，worker/Celery 靠
+  每任务前的 5 秒 TTL 刷新。新配置项只需在 `SPECS` 加一行，不再写接口。
+- `.env.example` 与 `install.sh` 增加 `AEGIS_MASTER_KEY`（安装脚本自动生成，
+  老部署重跑脚本会补齐缺失项，不覆盖已有值）。
+- 文档 `docs/configuration.md`：能改/不能改的边界、主密钥三条边界、生效时机、
+  扩展姿势与排障表。
 - **「AI 接入」页面**（`/ai`，菜单 AI 分析 → AI 接入）：只读展示接入状态、当前档位、
   24h 调用分布与字符量、外发字段范围、最近外发记录（含被拦截项）；配套只读接口
   `GET /ai/status`、`GET /ai/calls`，权限沿用 `inspection:read`，密钥不回传。

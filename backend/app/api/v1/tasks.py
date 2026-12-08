@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.common import BizError, client_ip, ok, paginate
-from app.config import settings
+from app.runtime import runtime
 from app.database import get_db, utcnow
 from app.deps import require_perms
 from app.engines.policy import dispatch_tasks
@@ -156,4 +156,4 @@ def task_metrics(
     summary: dict[str, int] = {}
     for status, _ in rows:
         summary[status] = summary.get(status, 0) + 1
-    return ok({"summary": summary, "max_retry": settings.task_max_retry})
+    return ok({"summary": summary, "max_retry": runtime.task_max_retry})

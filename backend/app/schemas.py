@@ -375,6 +375,18 @@ class SystemSettingsIn(BaseModel):
     alert_ip_allowlist: str = Field(default="", max_length=4000)
 
 
+class RuntimeConfigIn(BaseModel):
+    """运行配置保存：只提交改动项，未提交的保持原值。
+
+    ``values`` 的 key 必须在后端注册表里登记过（后端会再校验一次类型与范围，
+    不信任前端）。secret 类字段三种语义：``********`` 或空串 = 不修改，
+    ``__clear__`` = 清空，其它 = 新值（加密后落库）——这样页面回填掩码后
+    直接保存不会把密钥冲掉。
+    """
+
+    values: dict[str, Any] = Field(default_factory=dict)
+
+
 class IpVerdictSettingsIn(BaseModel):
     """IP 真伪研判配置（系统设置页）。
 

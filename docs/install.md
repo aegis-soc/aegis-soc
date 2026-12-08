@@ -56,6 +56,13 @@ cp .env.example .env
 | `MYSQL_ROOT_PASSWORD` / `MYSQL_PASSWORD` | 数据库口令，两者都要改 |
 | `BOOTSTRAP_ADMIN_PASSWORD` | 初始管理员口令 |
 
+> 用 `scripts/install.sh` 安装时以上全部随机生成，并额外生成 `AEGIS_MASTER_KEY`
+> （运行配置页加密 AI Key / Token 用）。手动安装请自己补一行：
+> `AEGIS_MASTER_KEY=$(openssl rand -hex 32)`。
+> 它一旦丢失，已加密的值需要重填，请与数据库备份分开保管。
+> 其余业务参数（封禁时长、保留期、AI 接入等）都不必改 `.env`——
+> 启动后到「系统 → 运行配置」里改，见 [configuration.md](configuration.md)。
+
 ```bash
 docker compose up -d
 docker compose ps          # 7 个容器应全部 running / healthy

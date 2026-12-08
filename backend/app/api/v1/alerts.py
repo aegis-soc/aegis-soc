@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.common import BizError, client_ip, ok, paginate, source_ip
-from app.config import settings
+from app.runtime import runtime
 from app.database import get_db
 from app.deps import require_perms
 from app.engines.alert_parser import parse_generic, parse_graylog
@@ -43,11 +43,11 @@ def _verify_source(request: Request, db: Session) -> str:
 def _verify_webhook(request: Request, db: Session) -> None:
     _verify_source(request, db)
     secret = request.query_params.get("secret") or request.headers.get("x-graylog-secret", "")
-    if not secret or not hmac.compare_digest(secret, settings.graylog_webhook_secret):
+    if not secret or not hmac.compare_digest(secret, runtime.graylog_webhook_secret):
         raise BizError("Webhook Secret 校验失败", 403, 403)
 
-    if settings.graylog_bearer_token:
-        expected = f"Bearer {settings.graylog_bearer_token}"
+    if runtime.graylog_bearer_token:
+        expected = f"Bearer {runtime.graylog_bearer_token}"
         if not hmac.compare_digest(request.headers.get("authorization", ""), expected):
             raise BizError("Bearer Token 校验失败", 403, 403)
 
@@ -57,7 +57,7 @@ def _verify_webhook(request: Request, db: Session) -> None:
             drift = abs(time.time() - float(timestamp))
         except ValueError:
             raise BizError("时间戳格式非法", 403, 403)
-        if drift > settings.alert_replay_tolerance:
+        if drift > runtime.alert_replay_tolerance:
             raise BizError("告警时间戳超出防重放窗口", 403, 403)
 
 

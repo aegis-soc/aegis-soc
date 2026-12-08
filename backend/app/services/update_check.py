@@ -22,7 +22,7 @@ import urllib.request
 from datetime import datetime, timezone
 
 from app import __version__
-from app.config import settings
+from app.runtime import runtime
 from app.services.version_info import get_version_info
 
 logger = logging.getLogger("aegis")
@@ -58,7 +58,7 @@ def parse_version(text: str) -> tuple[int, int, int] | None:
 
 def _fetch_latest(timeout: float) -> dict:
     """拉 GitHub 最新 release。任何网络/解析异常由调用方兜底。"""
-    url = f"{settings.github_api_base}/repos/{settings.github_repo}/releases/latest"
+    url = f"{runtime.github_api_base}/repos/{runtime.github_repo}/releases/latest"
     request = urllib.request.Request(
         url,
         headers={
@@ -76,7 +76,7 @@ def _empty_payload() -> dict:
         "current_version": info["version"],
         "current_commit": info["commit"],
         "build_time": info["build_time"],
-        "enabled": settings.update_check_enabled,
+        "enabled": runtime.update_check_enabled,
         "latest_version": "",
         "published_at": "",
         "html_url": "",
@@ -99,7 +99,7 @@ def _store(payload: dict) -> dict:
 def check(force: bool = False) -> dict:
     """返回检查结果。force=True 跳缓存（页面上的「检查更新」按钮）。"""
     payload = _empty_payload()
-    if not settings.update_check_enabled:
+    if not runtime.update_check_enabled:
         payload["error"] = "更新检查已关闭（AEGIS_UPDATE_CHECK=false）"
         return payload
 
@@ -107,13 +107,13 @@ def check(force: bool = False) -> dict:
     with _cache_lock:
         cached = _cache["data"]
         cached_at = float(_cache["at"])
-    if not force and isinstance(cached, dict) and now - cached_at < settings.update_cache_ttl:
+    if not force and isinstance(cached, dict) and now - cached_at < runtime.update_cache_ttl:
         hit = dict(cached)
         hit["cached"] = True
         return hit
 
     try:
-        release = _fetch_latest(settings.update_check_timeout)
+        release = _fetch_latest(runtime.update_check_timeout)
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             payload["error"] = "仓库还没有发布任何 Release"

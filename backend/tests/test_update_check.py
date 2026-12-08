@@ -45,7 +45,16 @@ def online(monkeypatch):
         update_cache_ttl=600,
         update_check_timeout=3,
     )
-    monkeypatch.setattr(update_check, "settings", patched)
+    # 业务代码已改读运行期镜像（app.runtime），等价于「页面保存后立刻生效」；
+    # 直接改镜像值即可，不需要再替换 settings 单例（它是 frozen 的启动快照）。
+    monkeypatch.setattr(update_check.runtime, "_values", {
+        **update_check.runtime.snapshot(),
+        "update_check_enabled": True,
+        "github_api_base": "https://api.example.test",
+        "update_cache_ttl": 600,
+        "update_check_timeout": 3.0,
+        "github_repo": settings.github_repo,
+    })
     return patched
 
 
@@ -152,7 +161,9 @@ def test_long_notes_are_truncated(online, monkeypatch):
 
 
 def test_disabled_check_does_not_touch_network(online, monkeypatch):
-    monkeypatch.setattr(update_check, "settings", replace(online, update_check_enabled=False))
+    monkeypatch.setattr(update_check.runtime, "_values", {
+        **update_check.runtime.snapshot(), "update_check_enabled": False,
+    })
 
     def should_not_run(timeout):  # pragma: no cover - 被调用即失败
         raise AssertionError("关闭后不应发起网络请求")

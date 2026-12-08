@@ -26,7 +26,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.config import settings
+from app.runtime import runtime
 from app.models import AiCallLog
 from app.services.ai import client, redact
 
@@ -47,7 +47,7 @@ class AiReply:
 
 
 def current_level() -> str:
-    level = (settings.ai_external_level or "summary").strip().lower()
+    level = (runtime.ai_external_level or "summary").strip().lower()
     return level if level in redact.LEVELS else "summary"
 
 

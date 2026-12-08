@@ -46,9 +46,16 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False
 
 
 def get_db() -> Generator[Session, None, None]:
-    """FastAPI 依赖：每请求一个会话，异常自动回滚。"""
+    """FastAPI 依赖：每请求一个会话，异常自动回滚。
+
+    顺带刷新运行期配置（带 5 秒 TTL，绝大多数请求不产生查询）：页面改完阈值
+    不必重启就生效，见 ``app.runtime``。延迟导入是为了避开
+    database → runtime → sysconf → models → database 的循环。
+    """
     db = SessionLocal()
     try:
+        from app.runtime import runtime
+        runtime.maybe_refresh(db)
         yield db
     except Exception:
         db.rollback()

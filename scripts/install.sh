@@ -216,6 +216,13 @@ else
   ok ".env 已生成（权限 600，密钥全部随机）"
 fi
 
+# 主密钥：配置中心加密凭据用。缺失时补一行（不覆盖已有值）——
+# 换掉或丢失后，已加密的 Key 需要重填，所以要跟数据库备份分开保管。
+if ! grep -q '^AEGIS_MASTER_KEY=' .env; then
+  printf 'AEGIS_MASTER_KEY=%s\n' "$(rand_hex 32)" >> .env
+  ok "已生成 AEGIS_MASTER_KEY（运行配置页保存 AI Key / Token 需要它）"
+fi
+
 # 已有 .env 时以文件里的端口/口令为准，保证后面提示与实际一致
 read_env() { grep -E "^$1=" .env | tail -1 | cut -d= -f2- | tr -d '\r' ; }
 PORT="$(read_env FRONTEND_PORT || true)"; PORT="${PORT:-8080}"

@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.cache import cache
 from app.common import BizError
 from app.config import settings
+from app.runtime import runtime
 from app.database import utcnow
 from app.engines.validation import check_whitelist, match_devices, validate_ioc
 from app.models import (
@@ -296,7 +297,7 @@ def create_task(
         plugin_code=device.plugin_code,
         operation=operation,
         task_status="APPROVING" if require_approval else "PENDING",
-        max_retry=settings.task_max_retry,
+        max_retry=runtime.task_max_retry,
         request_id=request_id,
         expire_at=expire_at,
     )
@@ -366,7 +367,7 @@ def process_alert(
             "status": "accepted", "alert_id": parsed.alert_id, "duplicated": True,
             "ioc_count": 0, "task_count": 0, "message": "重复告警已忽略",
         }
-    if not cache.set_nx(f"aegis:alert:{parsed.alert_id}", ex=settings.alert_dedupe_ttl):
+    if not cache.set_nx(f"aegis:alert:{parsed.alert_id}", ex=runtime.alert_dedupe_ttl):
         return {
             "status": "accepted", "alert_id": parsed.alert_id, "duplicated": True,
             "ioc_count": 0, "task_count": 0, "message": "重复告警已忽略（去重窗口内）",
@@ -507,7 +508,7 @@ def process_alert(
             "ioc_count": 0, "task_count": 0, "message": alert.process_msg,
         }
 
-    duration = policy.block_duration or settings.default_block_duration
+    duration = policy.block_duration or runtime.default_block_duration
     expire_at = utcnow() + timedelta(seconds=duration) if duration > 0 else None
     target_plugins = _as_list(policy.target_plugins) or []
     request_id = _new_request_id()

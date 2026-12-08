@@ -11,9 +11,11 @@ from app.config import settings
 from app.database import get_db
 from app.deps import require_perms
 from app.models import SystemUser
+from app.runtime import runtime
 from app.schemas import (
     IpVerdictSettingsIn,
     KillSwitchIn,
+    RuntimeConfigIn,
     SystemSettingsIn,
     SystemStatusOut,
     UpdateCheckOut,
@@ -208,3 +210,47 @@ def list_users(
 ):
     rows = db.query(SystemUser).order_by(SystemUser.id.asc()).all()
     return ok({"items": [UserOut.model_validate(r).model_dump(mode="json") for r in rows]})
+
+@router.get("/config")
+def get_runtime_config(
+    db: Session = Depends(get_db),
+    _=Depends(require_perms("system:*")),
+):
+    """运行期可改配置：分组、类型、范围与当前值。
+
+    secret 只回掩码与尾号，任何情况下不回明文。``master_key`` 表示能不能
+    加密保存——不带这个字段的话，页面上「存不了密钥」会变成一个没有原因的报错。
+    """
+    return ok(sysconf.describe(db))
+
+
+@router.put("/config")
+def update_runtime_config(
+    body: RuntimeConfigIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: SystemUser = Depends(require_perms("system:*")),
+):
+    """保存运行期配置：校验 → 加密 → 落库 → 本进程立即生效。
+
+    审计只记改了哪几个 key，**不记值**：secret 的明文一旦进审计表，等于给
+    泄露多开一个出口。其它进程靠 5 秒 TTL 刷新（见 ``app.runtime``）。
+    """
+    keys = sorted(body.values or {})
+    try:
+        data = sysconf.write(db, body.values, user.username)
+    except ValueError as exc:
+        raise BizError(str(exc), 400, 400) from None
+    write_audit(
+        db, "RUNTIME_CONFIG_UPDATE", operator=user.username, role_code=user.role_code,
+        target_type="system", target_id="runtime_config",
+        content={
+            "keys": keys,
+            "secret_keys": [k for k in keys
+                            if k in sysconf.BY_KEY and sysconf.BY_KEY[k].kind == "secret"],
+        },
+        client_ip=client_ip(request),
+    )
+    db.commit()
+    runtime.refresh(db)          # 本进程立即生效，其余进程 ≤5 秒
+    return ok(data)

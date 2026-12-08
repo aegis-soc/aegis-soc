@@ -187,6 +187,11 @@ RBAC 角色：
 | GET | `/system/status` | 版本、环境、缓存、熔断、插件数 |
 | GET / POST | `/system/kill-switch` | 读取 / 设置全局自动封禁熔断 |
 | GET | `/system/users` | 用户列表（仅 admin） |
+| GET | `/system/settings` | 告警接口来源 IP 限制 |
+| PUT | `/system/settings` | 保存来源 IP 限制 |
+| GET / PUT | `/system/ip-verdict` | IP 真伪研判（可信代理 / 取链策略） |
+| **GET** | **`/system/config`** | **运行配置：分组、类型、范围、当前值；secret 只回掩码与尾号，另回 `master_key` 表示能否加密保存** |
+| **PUT** | **`/system/config`** | **保存 `{values: {...}}`：只提交改动项；secret 留空/`********` = 不修改，`__clear__` = 清空。保存即生效（标 `restart` 的除外）** |
 | GET | `/api/healthz` | 健康检查（非 `/api/v1` 前缀） |
 
 ### AI 接入（只读）
