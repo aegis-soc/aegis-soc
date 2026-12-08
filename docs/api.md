@@ -192,6 +192,7 @@ RBAC 角色：
 | GET / PUT | `/system/ip-verdict` | IP 真伪研判（可信代理 / 取链策略） |
 | **GET** | **`/system/config`** | **运行配置：分组、类型、范围、当前值；secret 只回掩码与尾号，另回 `master_key` 表示能否加密保存** |
 | **PUT** | **`/system/config`** | **保存 `{values: {...}}`：只提交改动项；secret 留空/`********` = 不修改，`__clear__` = 清空。保存即生效（标 `restart` 的除外）** |
+| **POST** | **`/system/config/ai/test`** | **测试 AI 接口连通性：`{base_url?, api_key?, model?}` 可传页面上未保存的值，空则用已保存配置。只发一句固定握手语、不带业务数据；返回 `status`（ok/invalid/failed）、`reason`/`advice`、`endpoint`（去 query）、`key_tail`、`reply_preview`、`hints`。失败也写 `ai_call_log` 与审计 `AI_CONNECTION_TEST`，不记 Key** |
 | GET | `/api/healthz` | 健康检查（非 `/api/v1` 前缀） |
 
 ### AI 接入（只读）
@@ -201,7 +202,7 @@ RBAC 角色：
 | GET | `/ai/status` | `inspection:read` | 是否已接、当前档位、模型/提供方、24h 调用分布、最近一次调用与诊断提示；**不返回密钥** |
 | GET | `/ai/calls?limit=` | `inspection:read` | 最近外发记录（`limit` 1–200，默认 20），含 `blocked` / `failed`，字段清单只记逻辑名 |
 
-配置不落库：改模型或档位仍改 `.env` 重启。口径见 `ai-data-boundary.md`。
+口径见 `ai-data-boundary.md`；配置本身在 `/system/config`（页面管理、加密落库）。
 
 ## 4. 关键业务规则（调用方需知）
 

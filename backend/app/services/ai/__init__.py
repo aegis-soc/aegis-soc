@@ -10,7 +10,7 @@
 口径详见 ``docs/ai-data-boundary.md``。
 """
 from app.services.ai import client, guard, redact
-from app.services.ai.guard import AiReply, current_level, recent_calls, send
+from app.services.ai.guard import AiReply, current_level, probe, recent_calls, send
 
-__all__ = ["AiReply", "client", "current_level", "guard", "recent_calls",
+__all__ = ["AiReply", "client", "current_level", "guard", "probe", "recent_calls",
            "redact", "send"]

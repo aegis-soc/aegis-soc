@@ -13,6 +13,7 @@ from app.deps import require_perms
 from app.models import SystemUser
 from app.runtime import runtime
 from app.schemas import (
+    AiConnTestIn,
     IpVerdictSettingsIn,
     KillSwitchIn,
     RuntimeConfigIn,
@@ -21,7 +22,7 @@ from app.schemas import (
     UpdateCheckOut,
     UserOut,
 )
-from app.services import sysconf, update_check
+from app.services import ai, sysconf, update_check
 from app.services.audit import write_audit
 from app.services.version_info import get_version_info
 from plugins import registry
@@ -254,3 +255,46 @@ def update_runtime_config(
     db.commit()
     runtime.refresh(db)          # 本进程立即生效，其余进程 ≤5 秒
     return ok(data)
+
+
+@router.post("/config/ai/test")
+def test_ai_connection(
+    body: AiConnTestIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: SystemUser = Depends(require_perms("system:*")),
+):
+    """测一次 AI 接口连通性（地址通 / 密钥认 / 模型在）。
+
+    发的是固定的一句话，**不带任何业务数据**，所以它既不受外发档位限制、
+    也没有脱敏负担——档位为 none 时也允许测，页面会额外提示"测通了也不会被调用"。
+
+    输入校验失败返回 200 + ``status=invalid`` 而不是 4xx：这个接口的产出就是
+    一份诊断面板，前端只有一条渲染路径更不容易漏。真正出错（无权限、DB 挂了）
+    仍然由框架返回错误码。
+    """
+    typed_key = (body.api_key or "").strip()
+    # 掩码/清除标记不是密钥本身：误传进来当凭据用会得到一个误导性的 401
+    if typed_key in (sysconf.MASK, sysconf.CLEAR):
+        typed_key = ""
+
+    result = ai.probe(
+        db=db,        base_url=(body.base_url or "").strip() or None,
+        api_key=typed_key or None,
+        model=(body.model or "").strip() or None,
+        source="form" if (body.base_url or typed_key or body.model) else "saved",
+    )
+
+    write_audit(
+        db, "AI_CONNECTION_TEST", operator=user.username, role_code=user.role_code,
+        target_type="system", target_id="ai_endpoint",
+        # 只记结论与端点身份：地址留给 result 回显，密钥一个字都不进审计
+        content={
+            "ok": result["ok"], "status": result["status"],
+            "provider": result["provider"], "model": result["model"],
+            "duration_ms": result["duration_ms"], "source": result["source"],
+        },
+        client_ip=client_ip(request),
+    )
+    db.commit()
+    return ok(result)

@@ -215,7 +215,56 @@
           </div>
 
           <div v-for="group in cfgGroups" :key="group.key" class="config-group">
-            <div class="config-group-title">{{ t(`system.config.group.${group.key}`) }}</div>
+            <div class="config-group-title">
+              <span>{{ t(`system.config.group.${group.key}`) }}</span>
+              <el-button
+                v-if="group.key === 'ai'" size="small" :loading="aiTesting"
+                :disabled="!isAdmin" @click="testAi"
+              >
+                {{ aiTesting ? t('system.config.test.running') : t('system.config.test.button') }}
+              </el-button>
+            </div>
+
+            <el-alert
+              v-if="group.key === 'ai' && aiResult" :closable="true" show-icon
+              :type="aiResult.ok ? 'success' : (aiResult.status === 'invalid' ? 'warning' : 'error')"
+              style="margin: 0 0 14px; max-width: 820px"
+              @close="dismissAiResult"
+            >
+              <template #title>
+                <span v-if="aiResult.ok">
+                  {{ t('system.config.test.okTitle', { ms: aiResult.duration_ms, model: aiResult.model }) }}
+                </span>
+                <span v-else-if="aiResult.status === 'invalid'">
+                  {{ t('system.config.test.invalidTitle', { reason: aiResult.reason }) }}
+                </span>
+                <span v-else>{{ t('system.config.test.failTitle', { reason: aiResult.reason }) }}</span>
+              </template>
+              <div class="ai-test-body">
+                <div v-if="aiResult.ok && aiResult.reply_preview" class="ai-test-reply">
+                  {{ t('system.config.test.reply', { reply: aiResult.reply_preview }) }}
+                </div>
+                <div v-if="aiResult.advice">{{ aiResult.advice }}</div>
+                <div class="text-muted ai-test-target" v-if="aiResult.endpoint">
+                  {{ t('system.config.test.target', {
+                    endpoint: aiResult.endpoint,
+                    tail: aiResult.key_tail || '-',
+                    model: aiResult.model || '-',
+                  }) }}
+                </div>
+                <div
+                  v-if="aiResult.source === 'form' && aiResult.status !== 'invalid'"
+                  class="text-muted ai-test-target"
+                >
+                  {{ t('system.config.test.unsaved') }}
+                </div>
+                <div v-for="(hint, i) in aiResult.hints || []" :key="i" class="ai-test-hint">
+                  · {{ hint }}
+                </div>
+                <div v-if="!aiResult.ok && aiResult.raw_error" class="ai-test-raw">{{ aiResult.raw_error }}</div>
+              </div>
+            </el-alert>
+
             <el-form label-width="210px" style="max-width: 820px">
               <el-form-item v-for="item in group.items" :key="item.key" :label="t(`system.config.field.${item.key}`)">
                 <div class="config-row">
@@ -245,7 +294,10 @@
                   <el-input v-else v-model="cfgValues[item.key]" :disabled="!isAdmin" style="max-width: 380px" />
 
                   <div v-if="item.kind === 'secret'" class="config-state">
-                    <el-tag v-if="item.broken" size="small" type="danger">{{ t('system.config.secretBroken') }}</el-tag>
+                    <el-tag v-if="cfgSecret[item.key]" size="small" type="warning" effect="plain">
+                      {{ t('system.config.secretPending') }}
+                    </el-tag>
+                    <el-tag v-else-if="item.broken" size="small" type="danger">{{ t('system.config.secretBroken') }}</el-tag>
                     <template v-else-if="item.set">
                       <el-tag size="small" type="success" effect="plain">{{ t('system.config.secretSet', { tail: item.tail }) }}</el-tag>
                       <span class="text-muted">{{ item.source === 'env' ? t('system.config.secretFromEnv') : t('system.config.secretFromDb') }}</span>
@@ -269,7 +321,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { fmtDateTime as fmt } from '../utils/time'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -300,6 +352,8 @@ const cfg = reactive({ items: [], groups: [], master_key: true })
 const cfgValues = reactive({})
 const cfgSecret = reactive({})
 const cfgSaving = ref(false)
+const aiTesting = ref(false)
+const aiResult = ref(null)
 
 // 分组渲染：后端只给 group 名与顺序，字段由 items 过滤，免得前后端各维护一份清单
 const cfgGroups = computed(() =>
@@ -499,6 +553,30 @@ async function saveConfig() {
   } catch (e) { /* 拦截器已提示 */ } finally { cfgSaving.value = false }
 }
 
+async function testAi() {
+  aiTesting.value = true
+  aiResult.value = null
+  try {
+    // 输入框里的内容一起带上：改完地址/密钥想先验证再保存，比「先存一个可能是错的」自然
+    aiResult.value = await api.testAiConnection({
+      base_url: (cfgValues.ai_llm_base_url || '').trim() || null,
+      model: (cfgValues.ai_llm_model || '').trim() || null,
+      api_key: (cfgSecret.ai_llm_api_key || '').trim() || null,
+    })
+    if (aiResult.value.ok) ElMessage.success(t('system.config.test.okToast'))
+  } catch (e) { /* 拦截器已提示 */ } finally { aiTesting.value = false }
+}
+
+function dismissAiResult() {
+  aiResult.value = null
+}
+
+// 改了地址/模型/密钥，上一次的结论就过期了——留着会变成「明明改错了却显示成功」
+watch(
+  () => [cfgValues.ai_llm_base_url, cfgValues.ai_llm_model, cfgSecret.ai_llm_api_key],
+  () => { aiResult.value = null },
+)
+
 async function clearSecret(item) {
   try {
     await ElMessageBox.confirm(
@@ -545,9 +623,21 @@ onMounted(async () => {
 .config-actions { display: flex; gap: 8px; }
 .config-group { margin-top: 18px; }
 .config-group-title {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
   font-size: 13px; font-weight: 600; color: #303133;
   padding-left: 8px; border-left: 3px solid var(--el-color-primary);
   margin-bottom: 10px;
+  /* 和下面表单同宽，按钮才会落在表单右边缘而不是飘到卡片最右边 */
+  max-width: 820px;
+}
+.ai-test-body { display: flex; flex-direction: column; gap: 4px; font-size: 12px; line-height: 1.6; }
+.ai-test-reply { word-break: break-word; }
+.ai-test-target { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.ai-test-hint { color: var(--el-color-warning-dark-2, #b88230); }
+.ai-test-raw {
+  margin-top: 2px; padding: 6px 8px; border-radius: 4px; word-break: break-all;
+  background: var(--el-fill-color-light); color: var(--el-text-color-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 .config-row { display: flex; flex-direction: column; gap: 4px; width: 100%; }
 .config-state { display: flex; align-items: center; gap: 8px; font-size: 12px; }

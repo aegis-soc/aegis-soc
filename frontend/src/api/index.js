@@ -137,6 +137,7 @@ export const api = {
   saveSystemSettings: (data) => http.put('/system/settings', data),
   systemConfig: () => http.get('/system/config'),
   saveSystemConfig: (values) => http.put('/system/config', { values }),
+  testAiConnection: (data) => http.post('/system/config/ai/test', data),
   ipVerdictSettings: () => http.get('/system/ip-verdict'),
   saveIpVerdictSettings: (data) => http.put('/system/ip-verdict', data),
   recalcIpVerdict: () => http.post('/system/ip-verdict/recalc'),

@@ -58,11 +58,17 @@ def _hash(text: str) -> str:
 def _record(db: Session, *, purpose: str, level: str, status: str,
             fields: list[str], chars_in: int, chars_out: int, redactions: int,
             sensitive: list[str], duration_ms: int, prompt_hash: str,
-            reply_hash: str, error: str) -> None:
-    """审计写失败不能反噬业务：记应用日志后继续。"""
+            reply_hash: str, error: str,
+            provider: str | None = None, model: str | None = None) -> None:
+    """审计写失败不能反噬业务：记应用日志后继续。
+
+    ``provider`` / ``model`` 默认取运行期配置；「测试连接」测的可能是页面上还没
+    保存的地址，得由调用方把实际打的那个标进来，否则审计会指向错误的端点。
+    """
     row = AiCallLog(
         purpose=purpose[:64], level=level,
-        provider=client.provider_of(), model=client.model_name()[:64],
+        provider=provider or client.provider_of(),
+        model=(model or client.model_name())[:64],
         status=status, fields=list(fields or []),
         chars_in=int(chars_in), chars_out=int(chars_out),
         redactions=int(redactions), sensitive=list(sensitive or []),
@@ -126,6 +132,156 @@ def send(*, db: Session, purpose: str, instruction: str, payload: dict[str, Any]
             redactions=redactions, sensitive=[], duration_ms=elapsed,
             prompt_hash=_hash(content), reply_hash=_hash(text), error="")
     return AiReply(text, "ok", "")
+
+
+# --------------------------------------------------------------- 连通性测试
+
+# 测试请求用的固定消息：**不含任何业务数据、不含任何可脱敏字段**。
+# 它是一次单向握手，唯一目的是证明「地址通、密钥认、模型在」。
+PROBE_MESSAGES: tuple[dict[str, str], ...] = (
+    {"role": "user", "content": "Reply with exactly: pong"},
+)
+# 审计里记的字符数就是这句握手语的长度：测试流量也是外发，量不大但不该记成 0
+HANDSHAKE_LEN = len(PROBE_MESSAGES[0]["content"])
+
+# 失败翻译表：(匹配片段, 原因, 建议)，**顺序有意义**——先具体后笼统。
+# 光回一句 "HTTP 401" 等于让运维去猜，而配错的地方就那几种，能直接指出来就没必要猜。
+_DIAGNOSES: tuple[tuple[str, str, str], ...] = (
+    ("HTTP 401", "接口拒绝了这个密钥（401）",
+     "确认 Key 复制完整（前后别带空格换行）、属于该平台；刚换过 Key 的话先保存再测。"),
+    ("HTTP 403", "密钥没有调用权限（403）",
+     "确认该 Key 已开通此模型：方舟需在控制台给推理接入点授权，OpenAI 需项目权限。"),
+    ("HTTP 404", "接口地址路径不对（404）",
+     "地址只填到版本号为止：火山方舟 /api/v3、OpenAI /v1，不要带 /chat/completions。"),
+    ("HTTP 429", "被限流或额度不足（429）",
+     "稍后重试；持续如此请查账户余额与模型的 QPS 配额。"),
+    ("HTTP 400", "请求被拒绝（400）",
+     "多半是模型名不对：方舟填 Model ID 或 ep- 开头的接入点 ID，其它平台填官方模型名。"),
+    ("HTTP 5", "对方服务异常（5xx）", "上游故障，本地配置没问题；过几分钟再测。"),
+    ("返回空内容", "接口通了但没有回复",
+     "端点可能不是 chat/completions 兼容接口，或该模型被内容策略拦下。"),
+    ("timed out", "连接超时",
+     "先确认这台机器能出网（curl 同一地址）；要走代理得在后端进程的环境变量里配 http_proxy/https_proxy。"),
+    ("getaddrinfo", "域名解析失败", "检查地址拼写；DNS 解析不了外部域名时换 IP 或在系统层补 DNS。"),
+    ("Name or service not known", "域名解析失败", "检查地址拼写，或该主机没有可用 DNS。"),
+    ("10061", "端口拒绝连接",
+     "地址能解析但端口没开：确认是不是内网代理、端口号是否写错、对方是否需要走 https。"),
+    ("Connection refused", "端口拒绝连接", "端口没开或服务没起：确认地址与端口，以及是否该用 https。"),
+    ("WRONG_VERSION_NUMBER", "协议不匹配（https 打到了 http 端口）",
+     "把地址的 http:// 改成 https://，或反过来。"),
+    ("certificate verify failed", "TLS 证书校验失败",
+     "对方用的是自签证书或中间有代理拦截；换官方地址，别用 HTTPS 代理的 MITM 证书。"),
+    ("地址不合法", "接口地址里有空格或非法字符",
+     "去掉地址里的空格、换行或中文标点；复制粘贴时最容易带进来。"),
+    ("control characters", "接口地址里有空格或非法字符",
+     "去掉地址里的空格、换行或中文标点；复制粘贴时最容易带进来。"),
+)
+
+
+def _diagnose(error: str) -> tuple[str, str]:
+    """把底层错误翻成「原因 + 下一步」。认不出来就原样给出，不编。"""
+    text = error or ""
+    for fragment, reason, advice in _DIAGNOSES:
+        if fragment.lower() in text.lower():
+            return reason, advice
+    if not text:
+        return "调用失败但没有错误信息", "看后端日志（aegis 日志里会有完整堆栈）。"
+    return "调用失败", "对照下面的原始错误排查；看不出原因时先确认网络能通到该地址。"
+
+
+def _key_tail(key: str) -> str:
+    """只回尾号 4 位，用来确认「测的是哪把钥匙」。太短的 key 直接不回。"""
+    key = (key or "").strip()
+    return key[-4:] if len(key) >= 12 else ""
+
+
+def probe(*, db: Session, base_url: str | None = None, api_key: str | None = None,
+          model: str | None = None, timeout: int = 15,
+          source: str = "saved") -> dict[str, Any]:
+    """测一次连通性：地址对不对、密钥认不认、模型在不在。
+
+    三个刻意的设计：
+
+    1. **不带业务数据**。消息是固定的 "Reply with exactly: pong"，既没有日志
+       字段也没有脱敏负担，所以它不走 :func:`send` 的字段白名单——那里是为了
+       拦住业务数据，而这里本来就没有业务数据；
+    2. **可以测还没保存的配置**。``base_url`` / ``api_key`` / ``model`` 传空就
+       用当前生效值，传了就用传的（页面把输入框里的内容一起带过来）。运维改完
+       想先验证再落库，不该被迫「先保存一个可能是错的配置」；
+    3. **失败也记审计**。测不通往往比测通更值得留痕——那是配置改坏的第一个证据。
+    """
+    if db is None:
+        raise ValueError("连通性测试必须带审计会话（db）")
+
+    current = client.current_endpoint()
+    override_url = (base_url or "").strip()
+    override_key = (api_key or "").strip()
+    target = client.Endpoint(
+        base_url=(override_url.rstrip("/") or current.base_url),
+        api_key=(override_key or current.api_key),
+    )
+    used_model = client.model_name(model)
+    level = current_level()
+    hints: list[str] = []
+
+    def result(status: str, reason: str = "", advice: str = "",
+               reply: str = "", raw: str = "", ms: int = 0) -> dict[str, Any]:
+        if target.api_key and len(target.api_key) < 12:
+            hints.append(f"密钥只有 {len(target.api_key)} 位，多数平台的 Key 在 30 位以上，"
+                         "确认没有漏复制。")
+        if level == "none":
+            hints.append("外发档位是「不外发」：连通性正常也不会产生任何 AI 调用，"
+                         "改成「仅摘要」或「摘要 + 脱敏特征」后才生效。")
+        return {
+            "ok": status == "ok", "status": status,
+            "duration_ms": int(ms),
+            "provider": client.provider_of(target.base_url) if target.base_url else "",
+            "model": used_model,
+            "endpoint": target.display,
+            "key_tail": _key_tail(target.api_key),
+            "level": level,
+            "source": source,
+            "reply_preview": reply[:120].replace("\n", " ").strip(),
+            "reason": reason, "advice": advice,
+            "raw_error": raw[:200],
+            "hints": hints,
+        }
+
+    if not target.base_url:
+        return result("invalid", "还没有填接口地址",
+                      "填到版本号为止，例如 https://ark.cn-beijing.volces.com/api/v3")
+    if not target.base_url.lower().startswith(("http://", "https://")):
+        return result("invalid", "接口地址必须以 http:// 或 https:// 开头",
+                      "补上协议头；只填域名会当成相对路径，发不出去。")
+    if not target.display:
+        return result("invalid", "接口地址解析不出主机名", "检查地址是否写错，例如多余的冒号或空格。")
+    if not target.api_key:
+        return result("invalid", "还没有填 API Key",
+                      "填 Key 后可直接测试；不想改现有 Key 就留空，会用已保存的那把。")
+
+    started = time.monotonic()
+    try:
+        text = client.complete(list(PROBE_MESSAGES), model=model, temperature=0,
+                               timeout=timeout, max_tokens=16, endpoint=target)
+    except RuntimeError as exc:
+        elapsed = int((time.monotonic() - started) * 1000)
+        reason, advice = _diagnose(str(exc))
+        _record(db, purpose="connectivity_test", level=level, status="failed",
+                fields=[], chars_in=HANDSHAKE_LEN, chars_out=0, redactions=0, sensitive=[],
+                duration_ms=elapsed, prompt_hash=_hash(PROBE_MESSAGES[0]["content"]),
+                reply_hash="", error=str(exc),
+                provider=client.provider_of(target.base_url), model=used_model)
+        logger.warning("AI 连通性测试失败（%s）：%s", target.display, exc)
+        return result("failed", reason, advice, raw=str(exc), ms=elapsed)
+
+    elapsed = int((time.monotonic() - started) * 1000)
+    _record(db, purpose="connectivity_test", level=level, status="ok",
+            fields=[], chars_in=HANDSHAKE_LEN, chars_out=len(text), redactions=0,
+            sensitive=[],
+            duration_ms=elapsed, prompt_hash=_hash(PROBE_MESSAGES[0]["content"]),
+            reply_hash=_hash(text), error="",
+            provider=client.provider_of(target.base_url), model=used_model)
+    return result("ok", reply=text, ms=elapsed)
 
 
 def recent_calls(db: Session, limit: int = 20) -> list[dict[str, Any]]:

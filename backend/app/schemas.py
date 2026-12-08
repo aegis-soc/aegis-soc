@@ -387,6 +387,18 @@ class RuntimeConfigIn(BaseModel):
     values: dict[str, Any] = Field(default_factory=dict)
 
 
+class AiConnTestIn(BaseModel):
+    """AI 连通性测试：可以直接测页面上还没保存的值。
+
+    三项都为空时按已保存配置测；只填 Key 则沿用已保存的地址与模型。密钥不会
+    落库、不进审计、不回显——它只用于这一次请求。
+    """
+
+    base_url: str | None = Field(default=None, max_length=500)
+    api_key: str | None = Field(default=None, max_length=500)
+    model: str | None = Field(default=None, max_length=120)
+
+
 class IpVerdictSettingsIn(BaseModel):
     """IP 真伪研判配置（系统设置页）。
 
