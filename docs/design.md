@@ -346,7 +346,7 @@ Graylog 原始列 → ① field_mapping(平台字段→厂商列, 页面可配)
 
 ## 10. 版本机制
 
-版本信息单源（version_info.py）：构建注入 → 本地 git → 文件时间回退；`GET /system/update/check` 只读检查 GitHub Releases（超时 5s 降级、缓存 10 分钟、可换镜像 `AEGIS_GITHUB_API_BASE`）。
+版本信息单源（version_info.py）：构建注入 → 本地 git → 文件时间回退；`GET /system/update/check` 按**提交**判定是否有新版（远端分支 head vs 正在跑的 `AEGIS_GIT_COMMIT`，落后列出提交标题；超时 5s 降级、缓存 10 分钟、可换镜像 `AEGIS_GITHUB_API_BASE`、分支可配 `AEGIS_UPDATE_BRANCH`）。比版本号没意义——本项目不发 Release，`__version__` 长期不变。
 
 ## 11. Roadmap
 

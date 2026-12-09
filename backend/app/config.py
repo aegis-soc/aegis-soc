@@ -109,6 +109,7 @@ class Settings:
     update_check_enabled: bool
     github_repo: str
     github_api_base: str              # 可换镜像，如 https://ghfast.top/https://api.github.com
+    update_branch: str                # 比对哪个分支的 head（默认 main；发版分支改这里）
     update_check_timeout: float
     update_cache_ttl: int
 
@@ -178,6 +179,7 @@ class Settings:
             github_repo=_get("AEGIS_GITHUB_REPO", "aegis-soc/aegis-soc"),
             # 国内网络可用镜像前缀覆盖，例如 https://ghfast.top/https://api.github.com
             github_api_base=_get("AEGIS_GITHUB_API_BASE", "https://api.github.com").rstrip("/"),
+            update_branch=_get("AEGIS_UPDATE_BRANCH", "main"),
             update_check_timeout=float(_get("AEGIS_UPDATE_CHECK_TIMEOUT", "5")),
             update_cache_ttl=_int("AEGIS_UPDATE_CACHE_TTL", 600),
         )

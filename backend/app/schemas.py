@@ -430,18 +430,32 @@ class SystemStatusOut(BaseModel):
     plugin_count: int
 
 
+class UpdateCommitOut(BaseModel):
+    """远端多出来的那条提交（页面只展示标题，正文太长没用）。"""
+
+    short: str
+    message: str
+    date: str
+    url: str
+
+
 class UpdateCheckOut(BaseModel):
-    """检查更新结果。只读：不含任何升级动作，也不代表系统会自己去下载。"""
+    """检查更新结果。只读：不含任何升级动作，也不代表系统会自己去下载。
+
+    判定按提交而不是版本号：本项目用 ``git pull`` 升级，``__version__`` 长期不变，
+    比版本号永远得出「已是最新」。``behind`` 是远端分支比你正在跑的构建多出的提交数。
+    """
 
     current_version: str
     current_commit: str
     build_time: str
     enabled: bool
-    latest_version: str
-    published_at: str
-    html_url: str
-    notes: str
-    notes_truncated: bool
+    branch: str
+    remote_commit: str
+    remote_commit_at: str
+    behind: int
+    behind_unknown: bool
+    commits: list[UpdateCommitOut]
     has_update: bool
     cached: bool
     checked_at: str

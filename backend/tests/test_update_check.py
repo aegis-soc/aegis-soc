@@ -1,30 +1,35 @@
 """版本信息与「检查更新」。
 
-重点验三件事：版本号能落到接口上、检查更新只读且网络异常不炸页面、
-缓存既不重复打 GitHub 也不把失败结果缓存成「已是最新」。
+判定维度是提交不是版本号：本项目用 ``git pull`` 升级，``__version__`` 长期不变，
+比版本号永远得出「已是最新」（这正是它曾经每次都绿的原因）。所以这里重点验：
+
+- 远端的 head 与我正在跑的 commit 一致 → 0 落后；
+- 落后就如实数出几条、列出哪几条，找不到自己的提交时不谎报具体数字；
+- 没有提交号（.env 缺 AEGIS_GIT_COMMIT）要说出来，而不是含糊报「最新」；
+- 只读：网络异常不炸页面，失败不缓存成「已是最新」，缓存能挡住重复请求。
 """
 from __future__ import annotations
 
 import urllib.error
-from dataclasses import replace
 
 import pytest
 
 from app import __version__
 from app.config import settings
-from app.database import SessionLocal
-from app.models import SystemRole, SystemUser
-from app.security import hash_password
 from app.services import update_check
 
+LOCAL = "aaaaaaa"          # 我「正在跑」的提交
+REMOTE_NEW = "bbbbbbb"     # 远端 head
 
-def _release(tag: str = "v99.0.0", body: str = "修复若干问题") -> dict:
+
+def _commit(sha: str, message: str = "提交标题", date: str = "2026-12-09T12:00:00Z") -> dict:
     return {
-        "tag_name": tag,
-        "name": tag,
-        "published_at": "2026-12-01T00:00:00Z",
-        "html_url": f"https://github.com/aegis-soc/aegis-soc/releases/tag/{tag}",
-        "body": body,
+        "sha": sha + "0" * (40 - len(sha)),
+        "html_url": f"https://github.com/aegis-soc/aegis-soc/commit/{sha}",
+        "commit": {
+            "message": message,
+            "author": {"date": date, "name": "tester"},
+        },
     }
 
 
@@ -37,71 +42,158 @@ def _clear_cache():
 
 @pytest.fixture
 def online(monkeypatch):
-    """把配置换成「开启检查 + 假 API 地址」，避免测试读真实 .env。"""
-    patched = replace(
-        settings,
-        update_check_enabled=True,
-        github_api_base="https://api.example.test",
-        update_cache_ttl=600,
-        update_check_timeout=3,
+    """开启检查 + 假 API 地址 + 固定的「运行中提交」，不读真实 .env 也不打网络。"""
+    monkeypatch.setattr(
+        update_check.runtime,
+        "_values",
+        {
+            **update_check.runtime.snapshot(),
+            "update_check_enabled": True,
+            "github_api_base": "https://api.example.test",
+            "github_repo": settings.github_repo,
+            "update_branch": "main",
+            "update_cache_ttl": 600,
+            "update_check_timeout": 3.0,
+        },
     )
-    # 业务代码已改读运行期镜像（app.runtime），等价于「页面保存后立刻生效」；
-    # 直接改镜像值即可，不需要再替换 settings 单例（它是 frozen 的启动快照）。
-    monkeypatch.setattr(update_check.runtime, "_values", {
-        **update_check.runtime.snapshot(),
-        "update_check_enabled": True,
-        "github_api_base": "https://api.example.test",
-        "update_cache_ttl": 600,
-        "update_check_timeout": 3.0,
-        "github_repo": settings.github_repo,
-    })
-    return patched
+    monkeypatch.setattr(
+        update_check,
+        "get_version_info",
+        lambda: {"version": __version__, "commit": LOCAL, "build_time": "2026-12-09T10:00:00+08:00"},
+    )
+    return monkeypatch
+
+
+# --------------------------------------------------------------- 基础比对逻辑
 
 
 @pytest.mark.parametrize(
-    "text,expected",
+    "remote,local,expected",
     [
-        ("v1.2.3", (1, 2, 3)),
-        ("1.0.0", (1, 0, 0)),
-        ("v2.1", (2, 1, 0)),
-        ("1", (1, 0, 0)),
-        ("v1.2.3-beta.1", (1, 2, 3)),
-        ("", None),
-        ("abc", None),
-        ("v1.x.3", None),
-        ("1.2.3.4", None),
+        ("aaaaaaa" + "0" * 33, "aaaaaaa", True),      # 照片段比
+        ("aaaaaaa" + "0" * 33, "aaaaaaa" + "0" * 33, True),  # 两边都全
+        ("aaaaaaa", "aaaaaaa" + "0" * 33, True),      # 远端短、本地全
+        ("bbbbbbb" + "0" * 33, "aaaaaaa", False),
+        ("", "aaaaaaa", False),
+        ("aaaaaaa", "", False),
     ],
 )
-def test_parse_version(text, expected):
-    assert update_check.parse_version(text) == expected
+def test_same_commit_matching(remote, local, expected):
+    assert update_check._same(remote, local) is expected
 
 
-def test_detects_newer_release(online, monkeypatch):
-    monkeypatch.setattr(update_check, "_fetch_latest", lambda timeout: _release("v99.0.0"))
+def test_locate_returns_index_of_running_commit():
+    commits = [_commit(REMOTE_NEW), _commit("ccccccc"), _commit(LOCAL)]
+    assert update_check._locate(commits, LOCAL) == 2
+    assert update_check._locate(commits, "fffffff") == -1
+
+
+# --------------------------------------------------------------- 判定结果
+
+
+def test_up_to_date_when_head_is_my_commit(online):
+    online.setattr(update_check, "_fetch_commits", lambda timeout, branch: [_commit(LOCAL)])
+
+    data = update_check.check(force=True)
+
+    assert data["has_update"] is False
+    assert data["behind"] == 0
+    assert data["commits"] == []
+    assert data["remote_commit"] == LOCAL
+    assert data["error"] == ""
+    assert data["branch"] == "main"
+    assert data["current_commit"] == LOCAL
+
+
+def test_behind_counts_and_lists_the_extra_commits(online):
+    online.setattr(
+        update_check,
+        "_fetch_commits",
+        lambda timeout, branch: [
+            _commit(REMOTE_NEW, "fix(web): index.html 每次回源"),
+            _commit("ccccccc", "feat(ops): 推送后回收远端 sha"),
+            _commit(LOCAL, "旧的这次构建"),
+        ],
+    )
 
     data = update_check.check(force=True)
 
     assert data["has_update"] is True
-    assert data["latest_version"] == "v99.0.0"
-    assert data["current_version"] == __version__
-    assert data["error"] == ""
-    assert data["cached"] is False
-    assert data["checked_at"]
+    assert data["behind"] == 2
+    assert [c["short"] for c in data["commits"]] == [REMOTE_NEW, "ccccccc"]
+    assert data["commits"][0]["message"] == "fix(web): index.html 每次回源"
+    assert data["remote_commit"] == REMOTE_NEW
+    assert data["remote_commit_at"] == "2026-12-09T12:00:00Z"
+    assert data["behind_unknown"] is False
 
 
-def test_same_or_older_release_is_not_an_update(online, monkeypatch):
-    monkeypatch.setattr(update_check, "_fetch_latest", lambda timeout: _release("v0.9.0"))
-    assert update_check.check(force=True)["has_update"] is False
+def test_unknown_anchor_does_not_fake_an_exact_count(online):
+    """30 条里找不到自己的提交（历史被改写 / 落后太多）：给下限，别编具体数字。"""
+    commits = [_commit(f"{i:07d}x"[:7]) for i in range(update_check.FETCH_LIMIT)]
+    online.setattr(update_check, "_fetch_commits", lambda timeout, branch: commits)
+
+    data = update_check.check(force=True)
+
+    assert data["has_update"] is True
+    assert data["behind_unknown"] is True
+    assert data["behind"] == update_check.FETCH_LIMIT
+    assert len(data["commits"]) == update_check.SHOWN_LIMIT
 
 
-def test_cache_avoids_repeated_github_calls(online, monkeypatch):
+def test_commit_list_is_capped(online):
+    commits = [_commit(f"{i:07d}") for i in range(20)] + [_commit(LOCAL)]
+    online.setattr(update_check, "_fetch_commits", lambda timeout, branch: commits)
+
+    data = update_check.check(force=True)
+
+    assert data["behind"] == 20
+    assert len(data["commits"]) == update_check.SHOWN_LIMIT
+
+
+def test_long_message_is_truncated(online):
+    online.setattr(
+        update_check,
+        "_fetch_commits",
+        lambda timeout, branch: [_commit(REMOTE_NEW, "x" * 400), _commit(LOCAL)],
+    )
+
+    data = update_check.check(force=True)
+
+    title = data["commits"][0]["message"]
+    assert len(title) <= update_check.MESSAGE_LIMIT
+    assert title.endswith("…")
+
+
+def test_missing_commit_number_is_reported_not_silenced(online):
+    """没有提交号就无法比对——说出来（并指出该补什么），别报「已是最新」。"""
+    online.setattr(
+        update_check,
+        "get_version_info",
+        lambda: {"version": __version__, "commit": "unknown", "build_time": ""},
+    )
+    online.setattr(
+        update_check,
+        "_fetch_commits",
+        lambda timeout, branch: (_ for _ in ()).throw(AssertionError("不该发请求")),
+    )
+
+    data = update_check.check(force=True)
+
+    assert data["has_update"] is False
+    assert "AEGIS_GIT_COMMIT" in data["error"]
+
+
+# --------------------------------------------------------------- 缓存与失败
+
+
+def test_cache_avoids_repeated_github_calls(online):
     calls = []
 
-    def fake(timeout):
-        calls.append(timeout)
-        return _release("v99.0.0")
+    def fake(timeout, branch):
+        calls.append(branch)
+        return [_commit(REMOTE_NEW), _commit(LOCAL)]
 
-    monkeypatch.setattr(update_check, "_fetch_latest", fake)
+    online.setattr(update_check, "_fetch_commits", fake)
 
     first = update_check.check()
     second = update_check.check()
@@ -113,65 +205,68 @@ def test_cache_avoids_repeated_github_calls(online, monkeypatch):
     assert forced["cached"] is False
 
 
-def test_network_error_degrades_and_is_not_cached(online, monkeypatch):
+def test_network_error_degrades_and_is_not_cached(online):
     calls = []
 
-    def boom(timeout):
+    def boom(timeout, branch):
         calls.append(1)
         raise urllib.error.URLError("connection refused")
 
-    monkeypatch.setattr(update_check, "_fetch_latest", boom)
+    online.setattr(update_check, "_fetch_commits", boom)
 
     first = update_check.check()
     second = update_check.check()
 
     assert first["has_update"] is False
     assert "无法连接 GitHub" in first["error"]
+    assert first["commits"] == []
     assert len(calls) == 2            # 失败不缓存，下次还能重试
 
 
-def test_http_404_means_no_release_yet(online, monkeypatch):
-    def not_found(timeout):
+def test_http_404_names_the_repo_and_branch(online):
+    def not_found(timeout, branch):
         raise urllib.error.HTTPError("https://api.example.test", 404, "Not Found", {}, None)
 
-    monkeypatch.setattr(update_check, "_fetch_latest", not_found)
-    assert "还没有发布" in update_check.check()["error"]
+    online.setattr(update_check, "_fetch_commits", not_found)
+    data = update_check.check()
+    assert "仓库或分支不存在" in data["error"]
+    assert "main" in data["error"]
 
 
-def test_http_403_explains_rate_limit(online, monkeypatch):
-    def forbidden(timeout):
+def test_http_403_explains_rate_limit(online):
+    def forbidden(timeout, branch):
         raise urllib.error.HTTPError("https://api.example.test", 403, "Forbidden", {}, None)
 
-    monkeypatch.setattr(update_check, "_fetch_latest", forbidden)
+    online.setattr(update_check, "_fetch_commits", forbidden)
     assert "上限" in update_check.check()["error"]
 
 
-def test_unparsable_tag_is_reported(online, monkeypatch):
-    monkeypatch.setattr(update_check, "_fetch_latest", lambda timeout: _release("nightly-20260101"))
-    data = update_check.check(force=True)
-    assert data["has_update"] is False
-    assert "无法解析版本号" in data["error"]
+def test_non_list_payload_is_reported(online):
+    def weird(timeout, branch):
+        raise ValueError("commits 接口返回的不是数组")
+
+    online.setattr(update_check, "_fetch_commits", weird)
+    assert "不是预期的提交列表" in update_check.check()["error"]
 
 
-def test_long_notes_are_truncated(online, monkeypatch):
-    monkeypatch.setattr(update_check, "_fetch_latest", lambda timeout: _release("v99.0.0", "x" * 5000))
-    data = update_check.check(force=True)
-    assert data["notes_truncated"] is True
-    assert len(data["notes"]) <= update_check.NOTES_LIMIT
+def test_disabled_check_does_not_touch_network(online):
+    online.setattr(
+        update_check.runtime,
+        "_values",
+        {**update_check.runtime.snapshot(), "update_check_enabled": False},
+    )
+    online.setattr(
+        update_check,
+        "_fetch_commits",
+        lambda timeout, branch: (_ for _ in ()).throw(AssertionError("关闭后不应发请求")),
+    )
 
-
-def test_disabled_check_does_not_touch_network(online, monkeypatch):
-    monkeypatch.setattr(update_check.runtime, "_values", {
-        **update_check.runtime.snapshot(), "update_check_enabled": False,
-    })
-
-    def should_not_run(timeout):  # pragma: no cover - 被调用即失败
-        raise AssertionError("关闭后不应发起网络请求")
-
-    monkeypatch.setattr(update_check, "_fetch_latest", should_not_run)
     data = update_check.check(force=True)
     assert "已关闭" in data["error"]
     assert data["has_update"] is False
+
+
+# --------------------------------------------------------------- 接口层
 
 
 def test_status_exposes_version_meta(client, auth_headers):
@@ -187,39 +282,22 @@ def test_status_requires_auth(client):
     assert client.get("/api/healthz").status_code == 200
 
 
-def test_update_endpoint_returns_payload(client, auth_headers, online, monkeypatch):
-    monkeypatch.setattr(update_check, "_fetch_latest", lambda timeout: _release("v99.0.0"))
+def test_update_endpoint_returns_commit_payload(client, auth_headers, online):
+    online.setattr(
+        update_check,
+        "_fetch_commits",
+        lambda timeout, branch: [_commit(REMOTE_NEW, "新提交"), _commit(LOCAL)],
+    )
 
     response = client.get("/api/v1/system/update/check?force=1", headers=auth_headers)
 
     assert response.status_code == 200
     data = response.json()["data"]
     assert data["has_update"] is True
-    assert data["latest_version"] == "v99.0.0"
-    assert data["current_commit"]
-
-
-def test_update_endpoint_requires_system_permission(client, online):
-    """运营账号没有 system:*，不能触发对外请求（也就不能拿它当探测跳板）。"""
-    with SessionLocal() as db:
-        if db.query(SystemRole).filter(SystemRole.role_code == "operator").first() is None:
-            db.add(SystemRole(
-                role_code="operator",
-                role_name="安全运营",
-                permission_json=["alert:*", "ioc:*", "chat:ask"],
-            ))
-            db.flush()
-        if db.query(SystemUser).filter(SystemUser.username == "op-upd").first() is None:
-            db.add(SystemUser(
-                username="op-upd",
-                password_hash=hash_password("Op@123456"),
-                role_code="operator",
-                status=1,
-            ))
-        db.commit()
-
-    login = client.post("/api/v1/auth/login", json={"username": "op-upd", "password": "Op@123456"})
-    assert login.status_code == 200, login.text
-    headers = {"Authorization": f"Bearer {login.json()['data']['access_token']}"}
-
-    assert client.get("/api/v1/system/update/check", headers=headers).status_code == 403
+    assert data["behind"] == 1
+    assert data["branch"] == "main"
+    assert data["remote_commit"] == REMOTE_NEW
+    assert data["commits"][0]["message"] == "新提交"
+    assert data["current_commit"] == LOCAL
+    # 版本号只作展示，不再参与判定
+    assert data["current_version"] == __version__

@@ -457,15 +457,23 @@ AEGIS_GIT_COMMIT=$(git rev-parse --short HEAD) docker compose build api
 
 **检查更新**在「系统设置 → 版本与升级」，行为边界：
 
-- 只调用一次 `https://api.github.com/repos/<repo>/releases/latest`，超时 5 秒、结果缓存 10 分钟（都可在「运行配置 → 版本更新」改）；
-- 失败（断网、403 限流、404 无 Release）只显示提示文案，不影响页面其它功能；
-- **比的是 Release 版本号（`vX.Y.Z`），不是 commit**。没打新 tag 时永远显示「已是最新版本」，
-  这时「有没有新代码」要看第 12 节的「运行中的代码 vs 磁盘上的最新代码」；
+- 只调用一次 `https://api.github.com/repos/<repo>/commits?sha=<分支>&per_page=30`，
+  分支默认 `main`（「运行配置 → 版本更新」可改），超时 5 秒、结果缓存 10 分钟（同样可改）；
+- **比的是提交，不是版本号**。本项目不走 Release 发版，升级方式是 `git pull`，
+  `__version__` 长期停在 `1.0.0`——按版本号比永远得出「已是最新」，从 11-04 到 12-09
+  几十个提交它一次都没红过。现在的判定是「远端分支 head 与你**正在跑的**这次构建差几个
+  提交」，落后就把多出来的那几条提交标题列出来；
+- 落后超过 30 条、或历史被重写（在你自己的列表里找不到你的提交）时，只报「至少 N 条」，
+  不编一个精确数字；列表最多显示 8 条；
+- 构建没有提交号（`.env` 缺 `AEGIS_GIT_COMMIT`，值为 `unknown`）时**直接提示无法比对**，
+  而不是含糊地报「已是最新」——这本身就是个要修的问题；
+- 失败（断网、403 限流、404 仓库或分支不存在、409 空仓库、422 分支名不对）只显示提示文案，
+  不影响页面其它功能；
 - 国内直连不通时，在「运行配置 → 版本更新」把「GitHub API 地址」改成镜像前缀
   （如 `https://ghfast.top/https://api.github.com`），保存后几秒生效，不必改 `.env` 重启；
-- 有新版时给出更新说明和**手工升级命令**（第一行注释提示先切到自己的部署目录），
-  按钮不会下载、不会重建容器、不写数据库；
-- 仅系统管理员（`system:*`）可触发；运营/审计角色点不动。
+- 有新版时给出**手工升级命令**（第一行注释提示先切到自己的部署目录），其中包含刷新
+  `.env` 里 `AEGIS_GIT_COMMIT` 的那两行——**不刷新，页面会继续显示旧提交号，看着像没升级**；
+- 按钮不会下载、不会重建容器、不写数据库；仅系统管理员（`system:*`）可触发。
 
 ## 12. 怎么确认「现在跑的是最新版本」
 
@@ -547,7 +555,7 @@ hash 资源保持 `immutable`——正确的组合是「入口每次回源，资
 填镜像前缀（如 `https://ghfast.top/https://api.github.com`），保存后几秒生效。
 
 相关开关：`AEGIS_UPDATE_CHECK`（默认 true，设 false 彻底关闭）、`AEGIS_GITHUB_REPO`、
-`AEGIS_UPDATE_CHECK_TIMEOUT`、`AEGIS_UPDATE_CACHE_TTL`。
+`AEGIS_UPDATE_BRANCH`（默认 main）、`AEGIS_UPDATE_CHECK_TIMEOUT`、`AEGIS_UPDATE_CACHE_TTL`。
 
 > **为什么没有「一键升级」按钮**：要由 web 进程执行 `docker compose build && up -d`，
 > 就得把 `/var/run/docker.sock` 挂进容器——那是宿主机 root 等价权限，一旦接口被绕过，

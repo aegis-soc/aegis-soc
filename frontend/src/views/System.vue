@@ -78,26 +78,43 @@
           :title="update.error"
           :description="t('system.update.errorDesc')"
         />
+        <!-- 判定维度是提交，不是版本号：本项目用 git pull 升级，__version__ 长期不变，
+             比版本号只会永远给出「已是最新」 -->
         <el-alert
-          v-else-if="update.has_update" type="success" show-icon :closable="false"
-          :title="t('system.update.found', { latest: update.latest_version })"
-          :description="t('system.update.foundDesc', { current: status.version, published: update.published_at || t('system.update.unknown') })"
+          v-else-if="update.has_update" type="warning" show-icon :closable="false"
+          :title="update.behind_unknown
+            ? t('system.update.behindMore', { branch: update.branch, n: update.behind })
+            : t('system.update.behind', { n: update.behind, branch: update.branch })"
+          :description="t('system.update.behindDesc', {
+            local: update.current_commit,
+            remote: update.remote_commit,
+            time: (update.remote_commit_at || '').slice(0, 10),
+          })"
         />
         <el-alert
-          v-else type="info" show-icon :closable="false"
-          :title="t('system.update.upToDate')" :description="t('system.update.checkedAt', { time: update.checked_at })"
+          v-else type="success" show-icon :closable="false"
+          :title="t('system.update.upToDate', { commit: update.remote_commit })"
+          :description="t('system.update.upToDateDesc', { checked: update.checked_at })"
         />
 
-        <div v-if="update.has_update && update.notes" class="release-block">
-          <div class="release-title">{{ t('system.update.notes') }}{{ update.notes_truncated ? t('system.update.notesTruncated') : '' }}</div>
-          <pre class="release-notes">{{ update.notes }}</pre>
+        <div v-if="update.has_update && update.commits.length" class="release-block">
+          <div class="release-title">
+            {{ t('system.update.commitsTitle') }}
+            <span v-if="update.behind_unknown" class="text-muted"> · {{ t('system.update.behindUnknown') }}</span>
+          </div>
+          <ul class="commit-list">
+            <li v-for="c in update.commits" :key="c.short">
+              <code>{{ c.short }}</code>
+              <span class="commit-msg">{{ c.message }}</span>
+              <span class="commit-date">{{ (c.date || '').slice(0, 10) }}</span>
+            </li>
+          </ul>
         </div>
 
         <div v-if="update.has_update" class="release-block">
           <div class="release-title">{{ t('system.update.upgradeTitle') }}</div>
           <pre class="release-notes">{{ upgradeCmd }}</pre>
           <el-button size="small" @click="copyCmd">{{ t('system.update.copy') }}</el-button>
-          <el-button v-if="update.html_url" size="small" link type="primary" @click="openRelease">{{ t('system.update.viewRelease') }}</el-button>
         </div>
       </div>
     </div>
@@ -424,8 +441,9 @@ const uiStale = computed(() => {
 })
 const update = reactive({
   loading: false, checked: false, has_update: false,
-  latest_version: '', published_at: '', notes: '', notes_truncated: false,
-  html_url: '', checked_at: '', error: '',
+  branch: 'main', current_commit: '', remote_commit: '', remote_commit_at: '',
+  behind: 0, behind_unknown: false, commits: [],
+  checked_at: '', error: '',
 })
 
 function roleLabel(code) {
@@ -436,12 +454,18 @@ function roleLabel(code) {
 
 // 手工升级命令：只给「有新版」时展示，复制即用。刻意不显示一键按钮——
 // 让 api 容器去重建自己，等于把 docker.sock 交给 web 进程，风险不对等。
+// 里面那两行 sed 是踩过坑的：.env 的 AEGIS_GIT_COMMIT 是安装时写死的，pull 之后
+// 不刷新它，页面「运行中的代码」还显示旧提交号，人就会以为没升级成功。
 const upgradeCmd = computed(() => [
-  '# 先确认目录：cd 到你的部署目录（下例假设 ~/aegis-soc）',
+  '# 先 cd 到部署目录（下例假设 ~/aegis-soc）',
   'cd ~/aegis-soc',
   'git pull --ff-only',
+  '# 刷新构建戳：不写这一步，页面显示的仍是旧提交号（看着像没升级）',
+  'SHA=$(git rev-parse --short HEAD)',
+  'grep -q "^AEGIS_GIT_COMMIT=" .env && sed -i "s|^AEGIS_GIT_COMMIT=.*|AEGIS_GIT_COMMIT=$SHA|" .env || echo "AEGIS_GIT_COMMIT=$SHA" >> .env',
   "for f in sql/migrate_*.sql; do docker compose exec -T mysql sh -c 'mysql -uroot -p\"$MYSQL_ROOT_PASSWORD\" aegis_soc' < \"$f\"; done",
   'docker compose build api frontend && docker compose up -d',
+  '# 建完在浏览器按一次 Ctrl+Shift+R（只有升级后第一次需要）',
 ].join('\n'))
 
 async function load() {
@@ -524,16 +548,18 @@ async function runCheck(force = false) {
     Object.assign(update, {
       checked: true,
       has_update: Boolean(data.has_update),
-      latest_version: data.latest_version || '',
-      published_at: data.published_at || '',
-      notes: data.notes || '',
-      notes_truncated: Boolean(data.notes_truncated),
-      html_url: data.html_url || '',
+      branch: data.branch || 'main',
+      current_commit: data.current_commit || '',
+      remote_commit: data.remote_commit || '',
+      remote_commit_at: data.remote_commit_at || '',
+      behind: Number(data.behind || 0),
+      behind_unknown: Boolean(data.behind_unknown),
+      commits: Array.isArray(data.commits) ? data.commits : [],
       checked_at: data.checked_at || '',
       // 后端返回的错误文案保持原样（多数来自 GitHub 状态码，属技术信息）
       error: data.error || '',
     })
-    if (!data.error && !data.has_update) ElMessage.success(t('system.update.upToDate'))
+    if (!data.error && !data.has_update) ElMessage.success(t('system.update.upToDateToast'))
     if (data.cached) ElMessage.info(t('system.update.cached'))
   } catch (e) { /* 拦截器已提示 */ } finally { update.loading = false }
 }
@@ -544,9 +570,6 @@ async function copyCmd() {
   } catch (e) {
     ElMessage.warning(t('system.clipboardDenied'))
   }
-}
-function openRelease() {
-  window.open(update.html_url, '_blank', 'noopener')
 }
 async function changeKill(value) {
   try {
@@ -649,6 +672,20 @@ onMounted(async () => {
 <style scoped>
 .release-block { margin-top: 12px; }
 .release-title { font-size: 12px; color: #606266; margin-bottom: 6px; }
+/* 远端多出来的提交：短哈希 + 标题 + 日期，标题占满剩余宽度并折行 */
+.commit-list { margin: 0 0 8px; padding: 0; list-style: none; }
+.commit-list li {
+  display: flex; align-items: baseline; gap: 8px;
+  padding: 4px 0; border-bottom: 1px dashed var(--el-border-color-lighter);
+  font-size: 12px; line-height: 1.5;
+}
+.commit-list li:last-child { border-bottom: none; }
+.commit-list code {
+  flex: none; color: var(--el-text-color-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.commit-msg { flex: 1; color: var(--el-text-color-primary); word-break: break-word; }
+.commit-date { flex: none; color: var(--el-text-color-secondary); }
 .release-notes {
   margin: 0 0 8px;
   padding: 10px 12px;

@@ -358,6 +358,7 @@ SPECS: tuple[Spec, ...] = (
     Spec("update_check_enabled", "update", "bool", "1"),
     Spec("github_repo", "update", "str", "aegis-soc/aegis-soc"),
     Spec("github_api_base", "update", "str", "https://api.github.com"),
+    Spec("update_branch", "update", "str", "main", max_length=120),
     Spec("update_check_timeout", "update", "float", "5", min=1, max=60),
     Spec("update_cache_ttl", "update", "int", "600", min=60, max=86400),
     # ---- 需重启才生效 ----
