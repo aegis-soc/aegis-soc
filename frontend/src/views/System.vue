@@ -408,6 +408,7 @@ function roleLabel(code) {
 // 手工升级命令：只给「有新版」时展示，复制即用。刻意不显示一键按钮——
 // 让 api 容器去重建自己，等于把 docker.sock 交给 web 进程，风险不对等。
 const upgradeCmd = computed(() => [
+  '# 先确认目录：cd 到你的部署目录（下例假设 ~/aegis-soc）',
   'cd ~/aegis-soc',
   'git pull --ff-only',
   "for f in sql/migrate_*.sql; do docker compose exec -T mysql sh -c 'mysql -uroot -p\"$MYSQL_ROOT_PASSWORD\" aegis_soc' < \"$f\"; done",

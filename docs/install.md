@@ -457,9 +457,14 @@ AEGIS_GIT_COMMIT=$(git rev-parse --short HEAD) docker compose build api
 
 **检查更新**在「系统设置 → 版本与升级」，行为边界：
 
-- 只调用一次 `https://api.github.com/repos/<repo>/releases/latest`，超时 5 秒，结果缓存 10 分钟；
+- 只调用一次 `https://api.github.com/repos/<repo>/releases/latest`，超时 5 秒、结果缓存 10 分钟（都可在「运行配置 → 版本更新」改）；
 - 失败（断网、403 限流、404 无 Release）只显示提示文案，不影响页面其它功能；
-- 有新版时给出更新说明和**手工升级命令**（复制即用），按钮不会下载、不会重建容器、不写数据库；
+- **比的是 Release 版本号（`vX.Y.Z`），不是 commit**。没打新 tag 时永远显示「已是最新版本」，
+  这时「有没有新代码」要看第 12 节的「运行中的代码 vs 磁盘上的最新代码」；
+- 国内直连不通时，在「运行配置 → 版本更新」把「GitHub API 地址」改成镜像前缀
+  （如 `https://ghfast.top/https://api.github.com`），保存后几秒生效，不必改 `.env` 重启；
+- 有新版时给出更新说明和**手工升级命令**（第一行注释提示先切到自己的部署目录），
+  按钮不会下载、不会重建容器、不写数据库；
 - 仅系统管理员（`system:*`）可触发；运营/审计角色点不动。
 
 ## 12. 怎么确认「现在跑的是最新版本」

@@ -28,7 +28,7 @@ export default {
     needsRestartDesc: 'The process loaded {running} while the disk is at {disk}. Restart the api service (docker compose restart api) for the new version to take effect.',
     check: 'Check for updates',
     adminOnly: 'Administrators only',
-    errorDesc: 'Try again later. If GitHub is unreachable, point AEGIS_GITHUB_API_BASE in .env at a mirror (e.g. https://ghfast.top/https://api.github.com) and recreate the api container.',
+    errorDesc: 'Try again later. If GitHub is unreachable, set "GitHub API base" under Runtime config → Version update to a mirror prefix (e.g. https://ghfast.top/https://api.github.com). It takes effect within seconds, no restart needed.',
     found: 'Version {latest} is available',
     foundDesc: 'Currently v{current}, released {published}',
     unknown: 'unknown',

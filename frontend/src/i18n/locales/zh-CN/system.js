@@ -28,7 +28,7 @@ export default {
     needsRestartDesc: '进程加载的是 {running}，磁盘上已经是 {disk}。拉完代码必须重启 api（compose 下 docker compose restart api），新版本才会生效；未重启时页面上的判定与文案都还是旧逻辑。',
     check: '检查更新',
     adminOnly: '仅系统管理员可检查',
-    errorDesc: '可稍后重试。国内网络连不上 GitHub 时，在 .env 里把 AEGIS_GITHUB_API_BASE 指到镜像地址（例如 https://ghfast.top/https://api.github.com）后重建 api。',
+    errorDesc: '可稍后重试。国内网络连不上 GitHub 时，到「运行配置 → 版本更新」把「GitHub API 地址」改成镜像前缀（例如 https://ghfast.top/https://api.github.com），保存后几秒内生效，不用重启。',
     found: '发现新版本 {latest}',
     foundDesc: '当前 v{current}，发布时间 {published}',
     unknown: '未知',
