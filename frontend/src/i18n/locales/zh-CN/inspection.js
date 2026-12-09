@@ -29,6 +29,12 @@ export default {
     deltaPrev: '上次 {score} 分',
     deltaFirst: '首次巡检，无对比',
   },
+  src: {
+    logs: '条日志',
+    ioc: '条指标',
+    lastLog: '最近投递 {at}',
+    blocked: '已封 {n} 个',
+  },
   empty: '还没有巡检报告，点右上角「立即巡检」做第一次体检',
   check: {
     exempt: '设计内豁免',

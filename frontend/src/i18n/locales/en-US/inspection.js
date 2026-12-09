@@ -29,6 +29,12 @@ export default {
     deltaPrev: 'previous score {score}',
     deltaFirst: 'First run, nothing to compare',
   },
+  src: {
+    logs: ' logs',
+    ioc: ' indicators',
+    lastLog: 'last delivered {at}',
+    blocked: '{n} blocked',
+  },
   empty: 'No inspection report yet — click "Run now" to do the first check',
   check: {
     exempt: 'Exempt by design',

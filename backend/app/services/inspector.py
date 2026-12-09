@@ -96,6 +96,18 @@ def _pct(value: float | None) -> str:
     return "—" if value is None else f"{value:.0%}"
 
 
+def _count_text(value: int | None) -> str:
+    """条数的可读写法：万级换成「万」，避免一行里挤五六个数字。"""
+    if value is None:
+        return "—"
+    if value >= 10000:
+        wan = value / 10000
+        # 「1.3万」而不是「1.3 万」：后面还要接「条日志」，中间再插空格会变成
+        # 「1.3 万 条日志」，中文数量词不该这么断
+        return f"{wan:.1f}万".replace(".0万", "万")
+    return f"{value:,}"
+
+
 def _invoke(fn: Callable[..., CheckResult], db: Session,
             ctx: dict[str, Any]) -> CheckResult:
     """兼容只接受 db 的检查函数（自定义检查项/测试替身）。"""
@@ -138,33 +150,88 @@ def check_devices(db: Session, ctx: dict[str, Any] | None = None) -> CheckResult
     )
 
 
+# 三流缺失时说清是哪一种：四种情况的处置完全不同，一句「无记录」等于让人猜
+_STATE_MISSING = {
+    "disabled": "{source} 巡检流已禁用",
+    "unconfigured": "{source} 未配置 stream_id / query",
+    "error": "{source} 取数报错",
+    "silent": "{source} 24 小时没取到日志",
+    "none": "{source} 没有任何记录",
+}
+
+_STATE_ADVICE = {
+    "disabled": "被禁用的源在「日志巡检 → 数据源」重新启用——日志仍进 Graylog，"
+                "但平台不看，这一路攻击就不会被判",
+    "unconfigured": "补上该源的 stream_id 或 query；两样都空时巡检会整轮跳过这一路",
+    "error": "看巡检轮次的 coverage.missed_streams 里的报错：多半是 MCP 抖动或 stream_id 写错",
+    "silent": "stream 配了却取不到：确认设备仍在向该 stream 投递、query 的过滤条件是否过严、"
+              "Graylog 与平台时区是否一致",
+    "none": "确认 Graylog MCP 正在运行、该源在巡检数据源里且已启用",
+}
+
+
 def check_sources(db: Session, ctx: dict[str, Any] | None = None) -> CheckResult:
-    """三流覆盖：IPS / WAF / ZTNA 哪几路真正在投递，哪一路断了。
+    """三流覆盖：IPS / WAF / ZTNA 哪几路日志真正在投递，哪一路断了。
 
     断流的隐蔽性很强——平台一切正常、任务全部成功，只是那一类攻击再也没进来。
+
+    **判据是巡检实际抓到的日志量**，不是黑名单指标数：零信任属于访问类日志，
+    按账号研判、从不产生 IOC；拿 IOC 判它的覆盖会每天固定误报一次。
+    只有在完全没有巡检证据时（未配 MCP / 巡检没跑），才退回指标记录并说明依据。
     """
     coverage = _shared(ctx, "sources", lambda: metrics.source_coverage(db))
     items = coverage["items"]
-    detail = "、".join(f"{item['source']} {item['alerts']} 条" for item in items[:5])
-    missing = coverage["missing_core"]
-    if not items:
+    core = [item for item in items if item["source"] in metrics.CORE_SOURCES]
+    delivering = [item for item in core if item["delivering"]]
+    missing_items = [item for item in core if not item["delivering"]]
+    use_logs = coverage["basis"] == "logs"
+
+    def amount(item: dict[str, Any]) -> str:
+        if use_logs and item.get("logs") is not None:
+            return f"{_count_text(item['logs'])}条日志"
+        return f"{_count_text(item.get('ioc'))}条指标"
+
+    detail = "、".join(f"{item['source']} {amount(item)}" for item in delivering)
+
+    if not delivering:
+        if not any(item["ioc"] for item in core):
+            return CheckResult(
+                "sources", "三流覆盖", "warn",
+                "24 小时内三流都没有日志或指标记录，日志与告警链路可能整体中断", coverage,
+                advice="先看「日志巡检」最近一轮的 streams 是否全部报错/跳过，"
+                       "再确认 Graylog Notification 是否投递到平台 webhook",
+            )
         return CheckResult(
             "sources", "三流覆盖", "warn",
-            "24 小时内没有任何来源记录，告警链路可能整体中断", coverage,
-            advice="检查 Graylog Notification 是否投递到平台 webhook、后端是否收到告警",
+            "三流都没有日志证据，只有历史指标记录：巡检可能没在跑", coverage,
+            advice="确认 Graylog MCP 地址可用、巡检定时任务在运行；"
+                   "没有巡检日志时，这里只能看到「封过什么」，看不到「进来了什么」",
         )
-    if len(items) == 1:
+
+    if len(delivering) == 1:
         return CheckResult(
             "sources", "三流覆盖", "warn",
-            f"仅 {items[0]['source']} 一路有记录（{items[0]['alerts']} 条），跨流关联失效", coverage,
-            advice="确认另外两路是否接入 Graylog stream 并配置 Notification 投递",
+            f"仅 {delivering[0]['source']} 一路在投递（{amount(delivering[0])}），"
+            f"另外两路无日志，跨流关联失效",
+            coverage,
+            advice="按下方每一路的状态逐项处理；两路同时缺失时优先查 Graylog 实例与 MCP 连通性",
         )
-    if missing:
+
+    if missing_items:
+        parts = [_STATE_MISSING.get(item["state"], "{source} 无记录").format(source=item["source"])
+                 for item in missing_items]
+        advices: list[str] = []
+        for state in ("error", "unconfigured", "disabled", "silent", "none"):
+            hit = [item for item in missing_items if item["state"] == state]
+            if hit:
+                advices.append(f"{'、'.join(i['source'] for i in hit)}：{_STATE_ADVICE[state]}")
         return CheckResult(
             "sources", "三流覆盖", "warn",
-            f"{len(items)} 路在投递（{detail}），但 {'、'.join(missing)} 24 小时无记录", coverage,
-            advice=f"优先确认 {'、'.join(missing)} 的 stream 与 Notification：断流时这一类攻击完全不可见",
+            f"{len(delivering)} 路在投递（{detail}），但{'；'.join(parts)}",
+            coverage,
+            advice="；".join(advices),
         )
+
     return CheckResult("sources", "三流覆盖", "ok", f"三流齐全：{detail}", coverage)
 
 

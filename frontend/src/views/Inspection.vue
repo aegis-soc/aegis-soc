@@ -99,10 +99,15 @@
           </div>
         </div>
 
-        <!-- 三流覆盖 -->
+        <!-- 三流覆盖：显示的是日志条数（巡检真读到的），不是黑名单指标数 -->
         <div v-if="c.key === 'sources' && (c.data.items || []).length" class="src-chips">
-          <span v-for="s in c.data.items" :key="s.source" class="src-chip">
-            <b>{{ s.source }}</b> {{ s.alerts }}<span class="text-muted"> / {{ s.blocked }}</span>
+          <span
+            v-for="s in c.data.items" :key="s.source" class="src-chip"
+            :class="{ 'src-chip-off': !s.delivering }" :title="srcTip(s)"
+          >
+            <b>{{ s.source }}</b>
+            <span v-if="s.logs != null">{{ fmtCount(s.logs) }}{{ t('inspection.src.logs') }}</span>
+            <span v-else class="text-muted">{{ fmtCount(s.ioc) }}{{ t('inspection.src.ioc') }}</span>
           </span>
         </div>
 
@@ -246,6 +251,24 @@ function pct(value) {
   return `${Math.round(value * 100)}%`
 }
 
+function fmtCount(value) {
+  const n = Number(value || 0)
+  if (n >= 10000) {
+    const wan = (n / 10000).toFixed(1).replace(/\.0$/, '')
+    return `${wan}万`
+  }
+  return n.toLocaleString('en-US')
+}
+
+// 悬停给出「这一路为什么是这个状态」，比让人盯着灰块猜要快
+function srcTip(s) {
+  if (!s) return ''
+  const parts = [s.reason || '']
+  if (s.last_log_at) parts.push(t('inspection.src.lastLog', { at: s.last_log_at }))
+  if (s.blocked) parts.push(t('inspection.src.blocked', { n: s.blocked }))
+  return parts.filter(Boolean).join(' · ')
+}
+
 function rateColor(value) {
   if (value === null || value === undefined) return 'var(--el-text-color-secondary)'
   if (value >= 0.85) return 'var(--el-color-success)'
@@ -355,6 +378,8 @@ onMounted(() => { loadLatest(); loadHistory() })
 
 .src-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .src-chip { font-size: 12px; background: var(--el-fill-color-light); border-radius: 4px; padding: 3px 8px; }
+/* 没有日志的源压暗：扫一眼就知道哪一路是空的 */
+.src-chip-off { opacity: .55; }
 
 .spark { display: flex; align-items: flex-end; gap: 6px; margin-top: 10px; height: 74px; }
 .spark-col { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 3px; }

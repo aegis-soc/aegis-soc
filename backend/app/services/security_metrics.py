@@ -25,7 +25,7 @@ from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from app.database import utcnow
-from app.models import AlertEvent, IocIndicator
+from app.models import AlertEvent, IocIndicator, PatrolRun
 
 # graylog 设计文档里的三条核心日志流
 CORE_SOURCES = ("IPS", "WAF", "ZTNA")
@@ -296,10 +296,104 @@ def persistent_attackers(db: Session, days: int = 7, min_days: int = 3,
     }
 
 
+def _core_source(status: dict[str, Any]) -> str:
+    """把巡检的一路 stream 归到核心三流名（IPS / WAF / ZTNA），归不上返回空。"""
+    code = str(status.get("source_code") or "").strip().upper()
+    if code in CORE_SOURCES:
+        return code
+    name = str(status.get("name") or "").strip().upper()
+    if name in CORE_SOURCES:
+        return name
+    # 老配置/自定义命名：名字里带关键字的也算，宁可认出来也不要漏判
+    for core in CORE_SOURCES:
+        if core in name:
+            return core
+    label = str(status.get("label") or "")
+    if "零信任" in name or "零信任" in label:
+        return "ZTNA"
+    return ""
+
+
+def _patrol_delivery(db: Session, hours: int = 24) -> dict[str, dict[str, Any]]:
+    """近 N 小时各巡检轮次**实际抓到**的日志量——「日志在投递」的直接证据。
+
+    为什么不能用 ``IocIndicator`` 判覆盖：那张表记的是「生成了可处置指标」。
+    零信任是访问类日志（``log_nature=access``），按账号研判、从不建 IOC——
+    用 IOC 判它的覆盖，等于每天固定误报一次「ZTNA 无记录」。IPS/WAF 同理：
+    一天只封几十个 IP，也不代表只进来几十条日志。
+
+    巡检每 5 分钟真去 Graylog 读一次，``summary.streams[].fetched`` 就是那一轮
+    读到的条数；这是平台里唯一能证明「日志还在进来」的事实。
+    """
+    since = utcnow() - timedelta(hours=hours)
+    rows = (
+        db.query(PatrolRun.created_at, PatrolRun.summary)
+        .filter(PatrolRun.created_at >= since, PatrolRun.summary.isnot(None))
+        .order_by(PatrolRun.created_at.asc())
+        .all()
+    )
+    out: dict[str, dict[str, Any]] = {}
+    for created_at, summary in rows:
+        streams = summary.get("streams") if isinstance(summary, dict) else None
+        for status in streams or []:
+            if not isinstance(status, dict):
+                continue
+            core = _core_source(status)
+            if not core:
+                continue
+            slot = out.setdefault(core, {
+                "logs": 0, "runs": 0, "last_log_at": None,
+                "nature": status.get("log_nature") or "alert",
+                "label": status.get("label") or core,
+                "skipped": "", "error": "",
+            })
+            slot["runs"] += 1
+            fetched = int(status.get("fetched") or 0)
+            if fetched > 0:
+                slot["logs"] += fetched
+                slot["last_log_at"] = created_at       # 按时间升序遍历，最后写的就是最近一次
+            # 只看最近一轮的「跳过/报错」：中途从禁用改成启用后不该还标禁用
+            slot["skipped"] = str(status.get("skipped") or "")
+            slot["error"] = str(status.get("error") or "")[:200]
+    return out
+
+
+def _delivery_state(slot: dict[str, Any] | None) -> str:
+    """一路核心流的当前状态。顺序不能换：禁用说明用户不打算看，比"没日志"更确定。"""
+    if not slot or not slot["runs"]:
+        return "none"
+    if "禁用" in slot["skipped"]:
+        return "disabled"
+    if "未配置" in slot["skipped"]:
+        return "unconfigured"
+    if slot["logs"] > 0:
+        return "ok"
+    if slot["error"]:
+        return "error"
+    return "silent"
+
+
+SOURCE_STATE_TEXT = {
+    "ok": "近窗口内有日志",
+    "silent": "巡检在跑，但窗口内一条日志都没取到",
+    "disabled": "巡检流已禁用",
+    "unconfigured": "未配置 stream_id / query",
+    "error": "取数报错",
+    "ioc_only": "没有日志证据，只有指标记录（巡检可能未运行）",
+    "none": "没有任何记录",
+}
+
+
 def source_coverage(db: Session, hours: int = 24,
                     lookback_days: int = 30) -> dict[str, Any]:
-    """三流覆盖：哪几路日志真正在投递，哪一路断了。"""
+    """三流覆盖：哪几路日志真正在投递，哪一路断了。
+
+    **口径**：以巡检实际抓到的日志条数为准；只有在完全没有日志证据时（巡检未
+    配置或有没跑起来），才回退到「指标记录」并在 ``basis`` 里如实标出来。
+    """
     since = utcnow() - timedelta(hours=hours)
+    delivery = _patrol_delivery(db, hours=hours)
+
     rows = (
         db.query(IocIndicator.source_type,
                  func.count(IocIndicator.id).label("total"),
@@ -316,16 +410,62 @@ def source_coverage(db: Session, hours: int = 24,
         .group_by(IocIndicator.source_type)
         .all()
     )
-    items = [{
-        "source": source or "UNKNOWN",
-        "alerts": int(total or 0),
-        "blocked": int(blocked or 0),
-        "exempt": int(exempt or 0),
-        "last_seen": last_seen[source].strftime("%Y-%m-%d %H:%M")
-        if last_seen.get(source) else None,
-    } for source, total, blocked, exempt in rows]
-    items.sort(key=lambda item: item["alerts"], reverse=True)
-    seen = {item["source"] for item in items}
+    ioc_map = {
+        (source or "UNKNOWN").upper(): {
+            "alerts": int(total or 0),
+            "blocked": int(blocked or 0),
+            "exempt": int(exempt or 0),
+            "last_seen": last_seen[source].strftime("%Y-%m-%d %H:%M")
+            if last_seen.get(source) else None,
+        } for source, total, blocked, exempt in rows
+    }
+
+    items: list[dict[str, Any]] = []
+    for core in CORE_SOURCES:
+        slot = delivery.get(core)
+        stat = ioc_map.pop(core, {})
+        state = _delivery_state(slot)
+        logs = int(slot["logs"]) if slot else 0
+        ioc = int(stat.get("alerts") or 0)
+        if state == "none":
+            # 没有日志证据：退回指标记录，并明确标注依据，避免把"没配巡检"
+            # 说成"日志断了"
+            state = "ioc_only" if ioc else "none"
+        delivering = logs > 0 or (state == "ioc_only")
+        items.append({
+            "source": core,
+            "alerts": ioc,                      # 旧字段：指标条数，保留兼容
+            "logs": logs if slot and slot["runs"] else None,
+            "ioc": ioc,
+            "blocked": int(stat.get("blocked") or 0),
+            "exempt": int(stat.get("exempt") or 0),
+            "last_seen": stat.get("last_seen"),
+            "last_log_at": slot["last_log_at"].strftime("%Y-%m-%d %H:%M")
+            if slot and slot["last_log_at"] else None,
+            "nature": (slot or {}).get("nature") or "alert",
+            "state": state,
+            "reason": SOURCE_STATE_TEXT.get(state, ""),
+            "delivering": delivering,
+            "basis": "logs" if (slot and slot["runs"]) else ("ioc" if ioc else "none"),
+        })
+
+    # 非核心来源（NTA / GRAYLOG / TI / MANUAL …）照旧按指标记录列出，只是不参与分母
+    for source, stat in ioc_map.items():
+        items.append({
+            "source": source,
+            **stat,
+            "logs": None, "ioc": int(stat.get("alerts") or 0),
+            "last_log_at": None, "nature": "alert",
+            "state": "ioc_only", "reason": SOURCE_STATE_TEXT["ioc_only"],
+            "delivering": int(stat.get("alerts") or 0) > 0, "basis": "ioc",
+        })
+
+    core_items = [item for item in items if item["source"] in CORE_SOURCES]
+    others = [item for item in items if item["source"] not in CORE_SOURCES]
+    others.sort(key=lambda item: item["alerts"], reverse=True)
+    items = core_items + others
+
+    seen = {item["source"] for item in items if item["delivering"]}
     return {
         "window_hours": hours,
         "items": items,
@@ -333,6 +473,10 @@ def source_coverage(db: Session, hours: int = 24,
         # 核心三流实际覆盖几路（GRAYLOG / TI 等其他来源不计入这个分母）
         "core_active": len([s for s in CORE_SOURCES if s in seen]),
         "missing_core": [s for s in CORE_SOURCES if s not in seen],
+        # 整体依据：全都有巡检日志证据时是 logs，否则说明在拿指标记录凑
+        "basis": "logs" if all(
+            item["basis"] == "logs" for item in core_items
+        ) and core_items else "ioc",
     }
 
 
