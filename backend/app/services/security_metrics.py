@@ -443,7 +443,16 @@ def source_coverage(db: Session, hours: int = 24,
     since = utcnow() - timedelta(hours=hours)
     delivery = _patrol_delivery(db, hours=hours)
     by_source: dict[str, dict[str, Any]] = delivery["sources"]
-    unmapped: list[dict[str, Any]] = delivery["unmapped"]
+    # 这里出去的对象会被塞进巡检报告（JSON 列）与接口响应，时间必须是字符串：
+    # 留 datetime 会让「保存报告」直接 500，而不是少一个字段。
+    unmapped: list[dict[str, Any]] = [
+        {
+            **item,
+            "last_log_at": item["last_log_at"].strftime("%Y-%m-%d %H:%M")
+            if item.get("last_log_at") else None,
+        }
+        for item in delivery["unmapped"]
+    ]
 
     rows = (
         db.query(IocIndicator.source_type,

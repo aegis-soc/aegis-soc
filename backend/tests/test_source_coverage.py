@@ -274,3 +274,20 @@ def test_nta_is_not_reported_as_unmapped(db):
     coverage = metrics.source_coverage(db)
     assert coverage["unmapped"] == []
     assert coverage["missing_core"] == []
+
+
+def test_report_with_unmapped_stream_saves(db):
+    """覆盖数据要能落库：曾因为 unmapped 里留了 datetime，保存报告直接 500。
+
+    这条不是「看起来该有」的测试——它是真机点「立即巡检」时报错才补上的。
+    """
+    _add_run(db, 2, [
+        _stream("waf", 900), _stream("ips", 300),
+        _stream("", 4200, name="接入日志"),
+    ])
+    db.commit()
+
+    report = inspector.run_inspection(db, trigger="manual", created_by="admin")
+    db.commit()
+    assert report.score >= 0
+    assert report.checks  # JSON 列能序列化才存得下
