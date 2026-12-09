@@ -15,8 +15,9 @@ from app.bootstrap import run_bootstrap
 from app.cache import cache
 from app.common import ok, register_exception_handlers
 from app.config import enforce_secret_policy, settings
-from app.database import get_db
+from app.database import get_db, utcnow
 from app.services import geoip
+from app.services.version_info import boot_commit, started_at_local
 
 logging.basicConfig(
     level=getattr(logging, settings.log_level.upper(), logging.INFO),
@@ -64,6 +65,9 @@ def healthz(db: Session = Depends(get_db)):
         {
             "status": "healthy",
             "version": __version__,
+            # 不带鉴权也能回答「这次部署生效了没有」，容器编排的健康检查也能用
+            "commit": boot_commit(),
+            "started_at": started_at_local(),
             "database": "sqlite" if settings.is_sqlite else "mysql",
             "cache": cache.mode,
             "kill_switch": cache.kill_switch,

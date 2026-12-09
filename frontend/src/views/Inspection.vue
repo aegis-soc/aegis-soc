@@ -24,6 +24,11 @@
             <el-tag :type="overallTag(report.overall)" effect="dark" size="small">{{ overallLabel(report.overall) }}</el-tag>
             <el-tag v-if="report.ai_enhanced" type="warning" size="small" effect="plain">{{ t('inspection.aiSummary') }}</el-tag>
             <el-tag v-else size="small" type="info" effect="plain">{{ t('inspection.ruleSummary') }}</el-tag>
+            <!-- 报告由哪一版代码生成：历史报告混着看时，这是唯一的判断依据 -->
+            <el-tag v-if="m.commit" size="small" effect="plain" type="info">{{ m.version }} · {{ m.commit }}</el-tag>
+            <el-tag v-else size="small" effect="plain" type="warning" :title="t('inspection.meta.oldBuildTip')">
+              {{ t('inspection.meta.oldBuild') }}
+            </el-tag>
             <span class="text-muted">{{ t('inspection.meta.line', { ms: report.duration_ms, time: fmt(report.created_at), trigger: triggerLabel(report.trigger) }) }}</span>
           </div>
           <div class="summary">{{ report.summary }}</div>
@@ -108,6 +113,16 @@
             <b>{{ s.source }}</b>
             <span v-if="s.logs != null">{{ fmtCount(s.logs) }}{{ t('inspection.src.logs') }}</span>
             <span v-else class="text-muted">{{ fmtCount(s.ioc) }}{{ t('inspection.src.ioc') }}</span>
+          </span>
+          <!-- 有日志在进却没归到三流：这条最容易被读成「某路无记录」，单独列出来 -->
+          <span
+            v-for="u in (c.data.unmapped || [])" :key="'u-' + u.label"
+            class="src-chip src-chip-unmapped"
+            :title="t('inspection.src.unmappedTip', { code: u.code })"
+          >
+            <b>{{ u.label }}</b>
+            {{ fmtCount(u.logs) }}{{ t('inspection.src.logs') }}
+            <span class="text-muted">{{ t('inspection.src.unmappedTag') }}</span>
           </span>
         </div>
 
@@ -380,6 +395,8 @@ onMounted(() => { loadLatest(); loadHistory() })
 .src-chip { font-size: 12px; background: var(--el-fill-color-light); border-radius: 4px; padding: 3px 8px; }
 /* 没有日志的源压暗：扫一眼就知道哪一路是空的 */
 .src-chip-off { opacity: .55; }
+/* 有日志在进、却没归入三流：虚线描边，避免被当成普通的一路 */
+.src-chip-unmapped { border: 1px dashed var(--el-color-warning); background: transparent; }
 
 .spark { display: flex; align-items: flex-end; gap: 6px; margin-top: 10px; height: 74px; }
 .spark-col { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 3px; }

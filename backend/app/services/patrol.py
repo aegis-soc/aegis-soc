@@ -36,7 +36,7 @@ from app.engines.validation import check_whitelist, validate_ioc
 from app.models import IocIndicator, PatrolCandidate, PatrolIpRound, PatrolRun
 from app.services import ip_verdict, patrol_settings, url_probe
 from app.services.mcp_client import McpError, McpHttpClient, mask_url, parse_tool_result
-from app.services.patrol_settings import PatrolConfig
+from app.services.patrol_settings import PatrolConfig, SOURCE_HINTS
 
 logger = logging.getLogger("aegis")
 
@@ -1631,11 +1631,9 @@ def _tool_schema(client: McpHttpClient, name: str) -> dict[str, Any]:
 
 
 # 流标题里出现这些关键词，就建议把它配成对应角色（只做提示，不自动改配置）
-STREAM_HINTS: dict[str, tuple[str, ...]] = {
-    "IPS": ("ips", "入侵", "intrusion", "ids", "threat"),
-    "WAF": ("waf", "web", "应用防火墙", "http"),
-    "ZTNA": ("ztna", "零信任", "zero", "vpn", "sase", "接入"),
-}
+# 与三流覆盖共用一张表：这里多出来的只是"建议"用途，覆盖判定只认严格子集，
+# 两处各写一份迟早会漂成两套口径。
+STREAM_HINTS: dict[str, tuple[str, ...]] = SOURCE_HINTS
 
 
 # GRN = Graylog Resource Name，流资源的形如 `grn:graylog:stream:<stream_id>`

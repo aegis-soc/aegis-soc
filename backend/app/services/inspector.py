@@ -29,7 +29,9 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.cache import cache
+from app import __version__
 from app.database import utcnow
+from app.services.version_info import boot_commit
 from app.models import (
     AlertEvent,
     AutomationPolicy,
@@ -170,6 +172,20 @@ _STATE_ADVICE = {
 }
 
 
+def _unmapped_text(unmapped: list[dict[str, Any]]) -> str:
+    """有日志在进、却没归到三流的那几条流：给出名字、条数与它当前的类型。
+
+    这类情况的结论绝不能写成「某路无记录」——日志明明进来了，只是平台没
+    把它算进三流。以前的实现会把它们直接丢掉，于是永远只有一句「无记录」，
+    查的人只能去翻配置。
+    """
+    rows = sorted(unmapped, key=lambda item: -int(item.get("logs") or 0))[:3]
+    return "、".join(
+        f"{item['label']}（{_count_text(item['logs'])}条日志，当前类型 {item['code']}）"
+        for item in rows
+    )
+
+
 def check_sources(db: Session, ctx: dict[str, Any] | None = None) -> CheckResult:
     """三流覆盖：IPS / WAF / ZTNA 哪几路日志真正在投递，哪一路断了。
 
@@ -185,6 +201,8 @@ def check_sources(db: Session, ctx: dict[str, Any] | None = None) -> CheckResult
     delivering = [item for item in core if item["delivering"]]
     missing_items = [item for item in core if not item["delivering"]]
     use_logs = coverage["basis"] == "logs"
+    unmapped = coverage.get("unmapped") or []
+    unmapped_text = _unmapped_text(unmapped) if unmapped else ""
 
     def amount(item: dict[str, Any]) -> str:
         if use_logs and item.get("logs") is not None:
@@ -195,6 +213,15 @@ def check_sources(db: Session, ctx: dict[str, Any] | None = None) -> CheckResult
 
     if not delivering:
         if not any(item["ioc"] for item in core):
+            if unmapped_text:
+                # 日志确实在进，只是没归到三流：这不是断流，是配置里的类型没对上
+                return CheckResult(
+                    "sources", "三流覆盖", "warn",
+                    f"三流都没有日志记录，但有日志在进：{unmapped_text}",
+                    coverage,
+                    advice="到「日志巡检 → 数据源」把这条流的类型改成 IPS / WAF / 零信任："
+                           "认名字容易错，类型才是判定依据",
+                )
             return CheckResult(
                 "sources", "三流覆盖", "warn",
                 "24 小时内三流都没有日志或指标记录，日志与告警链路可能整体中断", coverage,
@@ -227,9 +254,11 @@ def check_sources(db: Session, ctx: dict[str, Any] | None = None) -> CheckResult
                 advices.append(f"{'、'.join(i['source'] for i in hit)}：{_STATE_ADVICE[state]}")
         return CheckResult(
             "sources", "三流覆盖", "warn",
-            f"{len(delivering)} 路在投递（{detail}），但{'；'.join(parts)}",
+            f"{len(delivering)} 路在投递（{detail}），但{'；'.join(parts)}"
+            + (f"；另有 {unmapped_text} 在进但没归到三流" if unmapped_text else ""),
             coverage,
-            advice="；".join(advices),
+            advice="；".join(advices)
+            + ("；" + "到「日志巡检 → 数据源」把没归到三流的流类型改对" if unmapped_text else ""),
         )
 
     return CheckResult("sources", "三流覆盖", "ok", f"三流齐全：{detail}", coverage)
@@ -643,6 +672,10 @@ def _collect_metrics(db: Session, ctx: dict[str, Any]) -> dict[str, Any]:
     sources = _shared(ctx, "sources", lambda: metrics.source_coverage(db))
     rhythm = _shared(ctx, "rhythm", lambda: metrics.block_rhythm(db))
     return {
+        # 这份报告是哪一版代码生成的：历史报告混在一起看时，这是唯一的依据。
+        # 缺这两个字段 = 旧版本生成的报告，页面会标出来，避免拿旧结论当现状。
+        "version": __version__,
+        "commit": boot_commit(),
         "detection_rate_24h": gap["block_rate"],
         "detection_rate_7d": trend["avg_rate"],
         "detected_ips_24h": gap["detected_ips"],

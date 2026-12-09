@@ -9,6 +9,8 @@ export default {
     line: 'took {ms} ms · {time} · triggered {trigger}',
     cron: 'by schedule',
     manual: 'manually',
+    oldBuild: 'From an older build',
+    oldBuildTip: 'This report was produced by an older backend; the verdict rules may have changed. Click "Run now" to re-run with the current build.',
   },
   kpi: {
     detection: '24h handling rate',
@@ -34,6 +36,8 @@ export default {
     ioc: ' indicators',
     lastLog: 'last delivered {at}',
     blocked: '{n} blocked',
+    unmappedTag: 'not counted as one of the three feeds',
+    unmappedTip: 'This stream is delivering logs but its type is "{code}", so it is not counted as IPS / WAF / ZTNA. Fix the type under Log patrol → Data sources.',
   },
   empty: 'No inspection report yet — click "Run now" to do the first check',
   check: {

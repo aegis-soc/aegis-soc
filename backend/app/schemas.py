@@ -416,8 +416,13 @@ class IpVerdictSettingsIn(BaseModel):
 
 class SystemStatusOut(BaseModel):
     version: str
-    commit: str
+    commit: str                      # 进程启动时加载的 commit，即真正在跑的代码
     build_time: str
+    # 磁盘上最新的 commit 与进程启动时间：两者不一致 = 代码换了但服务没重启
+    head_commit: str = "unknown"
+    started_at: str = ""
+    uptime_hours: float = 0.0
+    needs_restart: bool = False
     app_env: str
     kill_switch: bool
     task_eager: bool

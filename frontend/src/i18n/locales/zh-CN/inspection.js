@@ -9,6 +9,8 @@ export default {
     line: '耗时 {ms} ms · {time} · 触发方式 {trigger}',
     cron: '定时',
     manual: '手动',
+    oldBuild: '旧版本生成',
+    oldBuildTip: '这份报告由旧版后端生成，判定口径可能已变；点「立即巡检」用当前版本重跑一次',
   },
   kpi: {
     detection: '24h 处置率',
@@ -34,6 +36,8 @@ export default {
     ioc: '条指标',
     lastLog: '最近投递 {at}',
     blocked: '已封 {n} 个',
+    unmappedTag: '未归入三流',
+    unmappedTip: '这条流有日志在进，但当前类型是「{code}」，没被算作 IPS / WAF / 零信任；到「日志巡检 → 数据源」改对类型即可',
   },
   empty: '还没有巡检报告，点右上角「立即巡检」做第一次体检',
   check: {

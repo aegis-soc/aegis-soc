@@ -93,6 +93,16 @@ SOURCE_CODE_BY_NAME = {
     "零信任": "ztna", "态感": "nta", "态势感知": "nta",
 }
 SOURCE_CODES = {"ips", "waf", "ztna", "nta"}
+
+# 流名字里的关键词 → 归属的源。只放**不会误伤**的词：数据源页拿它给配置建议，
+# 三流覆盖拿它把没写 source_code 的老配置/自定义命名认出来。
+# 「http」「web」「接入」这类通用词故意不放——一条叫「接入层WAF」的流会同时
+# 像两路，宁可判成未识别让人去确认类型，也不要悄悄归错源。
+SOURCE_HINTS: dict[str, tuple[str, ...]] = {
+    "IPS": ("ips", "入侵", "intrusion", "ids"),
+    "WAF": ("waf", "应用防火墙"),
+    "ZTNA": ("ztna", "零信任", "vpn", "sase"),
+}
 # 未声明 required_fields 时按源给默认值，避免页面出现空契约
 DEFAULT_REQUIRED = {
     "ips": ["ts", "src_ip", "action", "severity"],

@@ -189,6 +189,11 @@ def test_nothing_at_all_warns_about_broken_pipeline(db):
     ({"name": "ZT", "label": "零信任网关"}, "ZTNA"),
     ({"source_code": "waf", "name": "WAF"}, "WAF"),
     ({"source_code": "nta", "name": "NTA"}, ""),
+    # 名字自定义、类型没填：靠关键词认出来（VPN / SASE 都是零信任的常见叫法）
+    ({"name": "VPN-接入日志"}, "ZTNA"),
+    ({"name": "sase-access", "source_code": ""}, "ZTNA"),
+    # 同时像两路时不猜，留给页面提示去改类型
+    ({"name": "WAF-零信任边界"}, "WAF"),
 ])
 def test_core_source_mapping(status, expected):
     assert metrics._core_source(status) == expected
@@ -204,3 +209,68 @@ def test_latest_run_decides_disabled_state(db):
     ztna = next(i for i in coverage["items"] if i["source"] == "ZTNA")
     assert ztna["state"] == "ok"
     assert ztna["logs"] == 6400
+
+
+def test_one_source_split_into_two_streams_counts_as_covered(db):
+    """一路源拆成多条流：其中一条禁用，另一条在读——这路就是通的。
+
+    早期实现用「最后一条流的状态」覆盖整路，一条禁用就能把通的另一条盖掉，
+    结果日志明明在进，页面却说这一路没有记录。
+    """
+    _add_run(db, 2, [
+        _stream("waf", 900), _stream("ips", 300),
+        _stream("ztna", 0, skipped="数据源已禁用", name="ZTNA-旧网关"),
+        _stream("ztna", 5200, name="ZTNA-新网关"),
+    ])
+    db.commit()
+
+    coverage = metrics.source_coverage(db)
+    ztna = next(i for i in coverage["items"] if i["source"] == "ZTNA")
+    assert ztna["state"] == "ok"
+    assert ztna["delivering"] is True
+    assert ztna["logs"] == 5200
+    # 逐条流也要能看见，否则「哪条在跑、哪条没跑」只能靠翻日志
+    names = {s["name"] for s in ztna["patrol_streams"]}
+    assert names == {"ZTNA-旧网关", "ZTNA-新网关"}
+    assert coverage["missing_core"] == []
+
+
+def test_unknown_stream_with_logs_is_reported_not_silently_dropped(db):
+    """有日志在进、但没归到三流：必须说出来，不能只留一句「某路无记录」。"""
+    _add_run(db, 2, [
+        _stream("waf", 900), _stream("ips", 300),
+        # 名字里既没有类型码也没有关键词：只能靠「页面上把类型改对」解决
+        _stream("", 4200, name="接入日志"),
+    ])
+    db.commit()
+
+    coverage = metrics.source_coverage(db)
+    assert [u["label"] for u in coverage["unmapped"]] == ["接入日志"]
+    check = inspector.check_sources(db)
+    assert check["status"] == "warn"
+    assert "接入日志" in check["summary"]
+    assert "没归到三流" in check["summary"]
+    assert "类型" in check["advice"]
+
+
+def test_only_unmapped_streams_never_reads_as_total_outage(db):
+    """所有日志都进了一条没识别类型的流：不是断流，是类型没配。"""
+    _add_run(db, 2, [_stream("", 8000, name="接入日志")])
+    db.commit()
+
+    check = inspector.check_sources(db)
+    assert "整体中断" not in check["summary"]
+    assert "接入日志" in check["summary"]
+
+
+def test_nta_is_not_reported_as_unmapped(db):
+    """NTA 本来就不属三流，不该被当成「零信任没认出来」。"""
+    _add_run(db, 2, [
+        _stream("waf", 900), _stream("ips", 300), _stream("ztna", 800),
+        _stream("nta", 4600),
+    ])
+    db.commit()
+
+    coverage = metrics.source_coverage(db)
+    assert coverage["unmapped"] == []
+    assert coverage["missing_core"] == []

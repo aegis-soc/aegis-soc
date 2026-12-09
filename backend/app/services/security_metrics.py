@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 
 from app.database import utcnow
 from app.models import AlertEvent, IocIndicator, PatrolRun
+from app.services.patrol_settings import SOURCE_HINTS
 
 # graylog 设计文档里的三条核心日志流
 CORE_SOURCES = ("IPS", "WAF", "ZTNA")
@@ -296,25 +297,40 @@ def persistent_attackers(db: Session, days: int = 7, min_days: int = 3,
     }
 
 
+# 合法的「非三流」来源：识别成它们不是问题，不该报「未识别成 ZTNA」
+NON_CORE_CODES = {"NTA", "GRAYLOG", "TI", "MANUAL", "UNKNOWN"}
+
+
 def _core_source(status: dict[str, Any]) -> str:
-    """把巡检的一路 stream 归到核心三流名（IPS / WAF / ZTNA），归不上返回空。"""
+    """把巡检的一路 stream 归到核心三流名（IPS / WAF / ZTNA），归不上返回空。
+
+    判定顺序是有讲究的：**先认类型，再认名字**。类型是用户在「数据源」页
+    下拉选的，是唯一权威；名字只是历史遗留/自定义命名的兜底。反过来先认
+    名字，就会出现「流叫 VPN 接入、类型明明选了零信任，却被判成无记录」。
+    """
     code = str(status.get("source_code") or "").strip().upper()
     if code in CORE_SOURCES:
         return code
-    name = str(status.get("name") or "").strip().upper()
-    if name in CORE_SOURCES:
-        return name
-    # 老配置/自定义命名：名字里带关键字的也算，宁可认出来也不要漏判
-    for core in CORE_SOURCES:
-        if core in name:
-            return core
-    label = str(status.get("label") or "")
-    if "零信任" in name or "零信任" in label:
-        return "ZTNA"
-    return ""
+    text = " ".join(
+        str(status.get(key) or "") for key in ("name", "label")
+    ).strip().upper()
+    if not text:
+        return ""
+    if text in CORE_SOURCES:
+        return text
+    # 名字里的关键词与「数据源」页的配置建议共用一张表，口径不会漂
+    hits = {
+        core for core, words in SOURCE_HINTS.items()
+        if core in CORE_SOURCES and any(word.upper() in text for word in words)
+    }
+    if len(hits) == 1:
+        return hits.pop()
+    # 同时像两路（「WAF-零信任接入」这种）：退一步只认核心名本身
+    legacy = [core for core in CORE_SOURCES if core in text]
+    return legacy[0] if len(legacy) == 1 else ""
 
 
-def _patrol_delivery(db: Session, hours: int = 24) -> dict[str, dict[str, Any]]:
+def _patrol_delivery(db: Session, hours: int = 24) -> dict[str, Any]:
     """近 N 小时各巡检轮次**实际抓到**的日志量——「日志在投递」的直接证据。
 
     为什么不能用 ``IocIndicator`` 判覆盖：那张表记的是「生成了可处置指标」。
@@ -324,6 +340,10 @@ def _patrol_delivery(db: Session, hours: int = 24) -> dict[str, dict[str, Any]]:
 
     巡检每 5 分钟真去 Graylog 读一次，``summary.streams[].fetched`` 就是那一轮
     读到的条数；这是平台里唯一能证明「日志还在进来」的事实。
+
+    一路源可以有多条巡检流（比如零信任拆成「接入」和「应用访问」两路），
+    所以要按流转状态聚合：**任一条读到日志就算这路是通的**，全部禁用才算禁用。
+    早期版本用「最后一条流的状态」覆盖整路，一条禁用就能把通的另一条盖掉。
     """
     since = utcnow() - timedelta(hours=hours)
     rows = (
@@ -333,42 +353,71 @@ def _patrol_delivery(db: Session, hours: int = 24) -> dict[str, dict[str, Any]]:
         .all()
     )
     out: dict[str, dict[str, Any]] = {}
+    unmapped: dict[str, dict[str, Any]] = {}
     for created_at, summary in rows:
         streams = summary.get("streams") if isinstance(summary, dict) else None
         for status in streams or []:
             if not isinstance(status, dict):
                 continue
+            fetched = int(status.get("fetched") or 0)
             core = _core_source(status)
             if not core:
+                code = str(status.get("source_code") or "").strip().upper()
+                # NTA / 手工导入这些本来就不属三流，不该被当成「零信任没认出来」
+                if fetched > 0 and code not in NON_CORE_CODES:
+                    label = str(status.get("label") or status.get("name") or "未命名")
+                    slot = unmapped.setdefault(label, {
+                        "label": label, "code": code or "未知",
+                        "logs": 0, "runs": 0, "last_log_at": None,
+                    })
+                    slot["logs"] += fetched
+                    slot["runs"] += 1
+                    slot["last_log_at"] = created_at
+                    slot["code"] = code or "未知"
                 continue
             slot = out.setdefault(core, {
                 "logs": 0, "runs": 0, "last_log_at": None,
                 "nature": status.get("log_nature") or "alert",
                 "label": status.get("label") or core,
+                "streams": {},
+            })
+            name = str(status.get("name") or status.get("label") or core)
+            item = slot["streams"].setdefault(name, {
+                "name": name, "label": str(status.get("label") or name),
+                "logs": 0, "runs": 0, "last_log_at": None,
                 "skipped": "", "error": "",
             })
             slot["runs"] += 1
-            fetched = int(status.get("fetched") or 0)
+            item["runs"] += 1
             if fetched > 0:
                 slot["logs"] += fetched
-                slot["last_log_at"] = created_at       # 按时间升序遍历，最后写的就是最近一次
+                slot["last_log_at"] = created_at   # 按时间升序遍历，最后写的就是最近一次
+                item["logs"] += fetched
+                item["last_log_at"] = created_at
             # 只看最近一轮的「跳过/报错」：中途从禁用改成启用后不该还标禁用
-            slot["skipped"] = str(status.get("skipped") or "")
-            slot["error"] = str(status.get("error") or "")[:200]
-    return out
+            item["skipped"] = str(status.get("skipped") or "")
+            item["error"] = str(status.get("error") or "")[:200]
+    return {"sources": out, "unmapped": list(unmapped.values())}
 
 
 def _delivery_state(slot: dict[str, Any] | None) -> str:
-    """一路核心流的当前状态。顺序不能换：禁用说明用户不打算看，比"没日志"更确定。"""
+    """一路核心流的当前状态（按这一路名下所有巡检流聚合）。
+
+    顺序不能换：**有任何一条读到日志就是通的**——一路源拆成多条流时，
+    其中一条禁用不代表这路日志断了。其次禁用说明用户不打算看，比「没日志」
+    更确定，所以要排在 silent 前面。
+    """
     if not slot or not slot["runs"]:
         return "none"
-    if "禁用" in slot["skipped"]:
-        return "disabled"
-    if "未配置" in slot["skipped"]:
-        return "unconfigured"
-    if slot["logs"] > 0:
+    streams = list((slot.get("streams") or {}).values()) or [slot]
+    if slot["logs"] > 0 or any(int(s.get("logs") or 0) > 0 for s in streams):
         return "ok"
-    if slot["error"]:
+    skipped = [str(s.get("skipped") or "") for s in streams]
+    if skipped and all("禁用" in text for text in skipped):
+        return "disabled"
+    if any("未配置" in text for text in skipped):
+        return "unconfigured"
+    if any(s.get("error") for s in streams):
         return "error"
     return "silent"
 
@@ -393,6 +442,8 @@ def source_coverage(db: Session, hours: int = 24,
     """
     since = utcnow() - timedelta(hours=hours)
     delivery = _patrol_delivery(db, hours=hours)
+    by_source: dict[str, dict[str, Any]] = delivery["sources"]
+    unmapped: list[dict[str, Any]] = delivery["unmapped"]
 
     rows = (
         db.query(IocIndicator.source_type,
@@ -422,7 +473,7 @@ def source_coverage(db: Session, hours: int = 24,
 
     items: list[dict[str, Any]] = []
     for core in CORE_SOURCES:
-        slot = delivery.get(core)
+        slot = by_source.get(core)
         stat = ioc_map.pop(core, {})
         state = _delivery_state(slot)
         logs = int(slot["logs"]) if slot else 0
@@ -447,6 +498,21 @@ def source_coverage(db: Session, hours: int = 24,
             "reason": SOURCE_STATE_TEXT.get(state, ""),
             "delivering": delivering,
             "basis": "logs" if (slot and slot["runs"]) else ("ioc" if ioc else "none"),
+            # 这一路名下每条巡检流各自的取数量与状态：页面据此回答
+            # 「到底哪条流在跑、跑出多少条」，而不是只给一个汇总数字
+            "patrol_streams": [
+                {
+                    "name": s["name"],
+                    "label": s.get("label") or s["name"],
+                    "logs": int(s.get("logs") or 0),
+                    "skipped": s.get("skipped") or "",
+                    "error": s.get("error") or "",
+                }
+                for s in sorted(
+                    (slot or {}).get("streams", {}).values(),
+                    key=lambda s: int(s.get("logs") or 0), reverse=True,
+                )
+            ],
         })
 
     # 非核心来源（NTA / GRAYLOG / TI / MANUAL …）照旧按指标记录列出，只是不参与分母
@@ -473,6 +539,8 @@ def source_coverage(db: Session, hours: int = 24,
         # 核心三流实际覆盖几路（GRAYLOG / TI 等其他来源不计入这个分母）
         "core_active": len([s for s in CORE_SOURCES if s in seen]),
         "missing_core": [s for s in CORE_SOURCES if s not in seen],
+        # 有日志但没被归到三流的巡检流：结论要能说「没识别」而不是「没日志」
+        "unmapped": unmapped,
         # 整体依据：全都有巡检日志证据时是 logs，否则说明在拿指标记录凑
         "basis": "logs" if all(
             item["basis"] == "logs" for item in core_items

@@ -8,7 +8,7 @@ from app import __version__
 from app.cache import cache
 from app.common import BizError, client_ip, ok
 from app.config import settings
-from app.database import get_db
+from app.database import get_db, utcnow
 from app.deps import require_perms
 from app.models import SystemUser
 from app.runtime import runtime
@@ -24,7 +24,13 @@ from app.schemas import (
 )
 from app.services import ai, sysconf, update_check
 from app.services.audit import write_audit
-from app.services.version_info import get_version_info
+from app.services.version_info import (
+    boot_commit,
+    get_version_info,
+    live_commit,
+    started_at_local,
+    uptime_hours,
+)
 from plugins import registry
 
 router = APIRouter(prefix="/system", tags=["系统"])
@@ -39,11 +45,21 @@ def system_status(_db: Session = Depends(get_db),
     容器健康检查走 /api/healthz，不受影响。
     """
     info = get_version_info()
+    head = live_commit()
+    # 只比 commit：容器里没有 git 时两边都是 unknown，不误报「需要重启」
+    needs_restart = bool(
+        head and head != "unknown" and info["commit"] != "unknown"
+        and head != info["commit"]
+    )
     return ok(
         SystemStatusOut(
             version=__version__,
-            commit=info["commit"],
+            commit=boot_commit(),
             build_time=info["build_time"],
+            head_commit=head,
+            started_at=started_at_local(),
+            uptime_hours=uptime_hours(),
+            needs_restart=needs_restart,
             app_env=settings.app_env,
             kill_switch=cache.kill_switch,
             task_eager=settings.task_eager,

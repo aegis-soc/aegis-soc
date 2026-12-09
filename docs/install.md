@@ -462,6 +462,49 @@ AEGIS_GIT_COMMIT=$(git rev-parse --short HEAD) docker compose build api
 - 有新版时给出更新说明和**手工升级命令**（复制即用），按钮不会下载、不会重建容器、不写数据库；
 - 仅系统管理员（`system:*`）可触发；运营/审计角色点不动。
 
+## 12. 怎么确认「现在跑的是最新版本」
+
+最常见的坑不是升级失败，而是**升级了但服务没重启**：`git pull` 拉下了新代码，
+uvicorn / gunicorn 进程里还是旧模块，于是页面上的判定、文案、接口全是旧的，看着像「bug 没修好」。
+
+平台把这件事做成可见的两个值，不用再靠猜：
+
+| 值 | 含义 | 在哪看 |
+|---|---|---|
+| **运行中的代码** | 进程启动那一刻读到的 commit，也就是**真正在跑**的东西 | 系统设置 → 运行状态「运行中的代码」；`curl /api/healthz` 的 `commit` |
+| **磁盘上的最新代码** | 仓库目录此刻的 commit | 系统设置 → 版本与升级「磁盘上的最新代码」 |
+| **进程启动于 / 已运行** | 进程启动时间与运行时长。重启过，这个时间就会变 | 系统设置 → 运行状态 |
+
+两者不一致时，「版本与升级」卡片会直接弹出黄色提示「代码已更新，但服务还在跑旧版本」，
+把两个 commit 并排列出来——看到它，重启 api 即可：
+
+```bash
+docker compose restart api     # 改了代码/环境变量后的最小动作
+# 或者整栈重启
+docker compose up -d
+```
+
+命令行确认（不登录、不需要前端）：
+
+```bash
+curl -s http://127.0.0.1:8000/api/healthz | python3 -m json.tool
+# {"status": "healthy", "version": "1.0.0", "commit": "a398d0d",
+#  "started_at": "2026-12-09T21:43:09+08:00", ...}
+
+git -C /opt/aegis-soc rev-parse --short HEAD   # 磁盘上的
+ps -o lstart= -p $(pgrep -f 'uvicorn app.main:app')   # 进程启动时间
+```
+
+三件事对齐了才算「部署到位」：`commit` = 磁盘 HEAD、`started_at` 晚于最近一次 `git pull`／`docker compose build`、
+日志里有对应时刻的「宙斯盾 AegisSoc v1.0.0 启动」。
+
+> 容器里没有 `.git` 时两个 commit 都显示 `unknown`（不误报「需要重启」）。想让容器也能报版本，
+> 按上一节用 `AEGIS_GIT_COMMIT` 注入构建号。
+
+**巡检报告也带版本**：报告标题旁标 `1.0.0 · a398d0d`，说明这份结论是哪一版代码算出来的；
+历史报告若没有这个标记（旧版生成），会显示「旧版本生成」——判定口径可能已经变了，
+点「立即巡检」用当前版本重跑一次，比对着旧结论排查更省事。
+
 国内直连不通时，改 `.env` 后重建 api 即可走镜像：
 
 ```bash

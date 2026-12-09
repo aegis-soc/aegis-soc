@@ -23,6 +23,13 @@
         <el-descriptions-item :label="t('system.status.taskMode')">{{ status.task_eager ? t('system.status.taskModeSync') : t('system.status.taskModeCelery') }}</el-descriptions-item>
         <el-descriptions-item :label="t('system.status.cache')">{{ cacheMode }}</el-descriptions-item>
         <el-descriptions-item :label="t('system.status.plugins')">{{ status.plugin_count }}</el-descriptions-item>
+        <!-- 这三个值是「部署到底生效了没有」的直接证据：进程启动时间 +
+            进程加载的 commit。重启过，启动时间就会变。 -->
+        <el-descriptions-item :label="t('system.status.startedAt')">{{ status.started_at || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="t('system.status.uptime')">{{ t('system.status.uptimeValue', { h: status.uptime_hours }) }}</el-descriptions-item>
+        <el-descriptions-item :label="t('system.status.runningCommit')">
+          {{ !status.commit || status.commit === 'unknown' ? t('system.update.commitUnknown') : status.commit }}
+        </el-descriptions-item>
       </el-descriptions>
     </div>
 
@@ -34,8 +41,19 @@
         <el-descriptions-item :label="t('system.update.commit')">
           {{ !status.commit || status.commit === 'unknown' ? t('system.update.commitUnknown') : status.commit }}
         </el-descriptions-item>
-        <el-descriptions-item :label="t('system.update.buildTime')">{{ status.build_time || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="t('system.update.headCommit')">
+          {{ !status.head_commit || status.head_commit === 'unknown' ? t('system.update.commitUnknown') : status.head_commit }}
+        </el-descriptions-item>
+        <el-descriptions-item :label="t('system.update.buildTime')" :span="3">{{ status.build_time || '-' }}</el-descriptions-item>
       </el-descriptions>
+
+      <!-- 拉完代码没重启是最常见的「明明更新了却没生效」：直接把差异指出来 -->
+      <el-alert
+        v-if="status.needs_restart"
+        type="warning" show-icon :closable="false" style="margin-bottom: 12px"
+        :title="t('system.update.needsRestart')"
+        :description="t('system.update.needsRestartDesc', { running: status.commit, disk: status.head_commit })"
+      />
 
       <el-button :loading="update.loading" :disabled="!isAdmin" @click="runCheck(true)">{{ t('system.update.check') }}</el-button>
       <span v-if="!isAdmin" class="text-muted" style="margin-left: 12px; font-size: 12px">{{ t('system.update.adminOnly') }}</span>
@@ -330,7 +348,7 @@ import { api } from '../api'
 import { clearMustChange, store } from '../store'
 
 const { t, te } = useI18n()
-const status = reactive({ version: '-', commit: '', build_time: '', app_env: '-', database: '-', task_eager: false, plugin_count: 0, kill_switch: false })
+const status = reactive({ version: '-', commit: '', head_commit: '', build_time: '', started_at: '', uptime_hours: 0, needs_restart: false, app_env: '-', database: '-', task_eager: false, plugin_count: 0, kill_switch: false })
 const cacheMode = ref('-')
 const killSwitch = ref(false)
 const users = ref([])
