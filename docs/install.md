@@ -441,7 +441,7 @@ docker compose exec -T mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" aegis_
 
 | 位置 | 显示内容 |
 |---|---|
-| 左侧栏底部 | `v1.0.0 · fdaa1eb`（悬停看构建时间） |
+| 左侧栏底部 | `v1.1.0 · 87222d6`（悬停看构建时间） |
 | 系统设置 → 标题旁 / 版本与升级卡片 | 版本、代码提交、构建时间 |
 
 **提交号从哪来**：镜像里没有 `.git`，所以由构建参数注入。`scripts/install.sh` 每次执行会读
@@ -509,7 +509,7 @@ ps -o lstart= -p $(pgrep -f 'uvicorn app.main:app')   # 进程启动时间
 ```
 
 三件事对齐了才算「部署到位」：`commit` = 磁盘 HEAD、`started_at` 晚于最近一次 `git pull`／`docker compose build`、
-日志里有对应时刻的「宙斯盾 AegisSoc v1.0.0 启动」。
+日志里有对应时刻的「宙斯盾 AegisSoc v1.1.0 启动」。
 
 > 容器里没有 `.git` 时两个 commit 都显示 `unknown`（不误报「需要重启」）。想让容器也能报版本，
 > 按上一节用 `AEGIS_GIT_COMMIT` 注入构建号。

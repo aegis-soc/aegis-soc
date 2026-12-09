@@ -5,7 +5,7 @@ English | [简体中文](README.zh-CN.md)
 > **Universal AI-driven Security Operations & Automation platform** — integrates with Graylog and other log platforms to receive alerts, manage IOC blacklists/whitelists in one place, and dispatch blocks/unblocks to WAFs, firewalls and IPS via pluggable device gateways.
 
 [![CI](https://github.com/aegis-soc/aegis-soc/actions/workflows/ci.yml/badge.svg)](https://github.com/aegis-soc/aegis-soc/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/release-v1.0.0-blue)](https://github.com/aegis-soc/aegis-soc/releases)
+[![Version](https://img.shields.io/badge/release-v1.1.0-blue)](https://github.com/aegis-soc/aegis-soc/releases)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Backend](https://img.shields.io/badge/backend-FastAPI%20%2F%20Python%203.12-orange)]()
 [![Frontend](https://img.shields.io/badge/frontend-Vue3%20%2F%20Element%20Plus-brightgreen)]()
@@ -295,7 +295,7 @@ ghcr.io/aegis-soc/aegis-soc-frontend:1.0.0
 ```
 
 ```bash
-git tag v1.0.0 && git push origin v1.0.0   # tagging triggers a release
+git tag v1.1.0 && git push origin v1.1.0   # tagging triggers a release
 ```
 
 ---

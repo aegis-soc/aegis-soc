@@ -1,6 +1,6 @@
 {
   "name": "aegis-soc-frontend",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "宙斯盾 AegisSoc 管理后台",

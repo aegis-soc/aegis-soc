@@ -2,7 +2,7 @@
 
 > 面向**云服务器（Linux，2 vCPU / 4 GB 及以上）**的生产部署与日常运维补充。
 > 基础安装步骤见 [install.md](install.md)，Graylog 对接见 [graylog-config-guide.md](graylog-config-guide.md)。
-> 适用版本：v1.0.0（宙斯盾 AegisSoc）
+> 适用版本：v1.1.0（宙斯盾 AegisSoc）
 
 ---
 

@@ -5,7 +5,7 @@
 > **通用安全运营自动化 AI+SOC 平台**（Universal AI-driven Security Operations & Automation）—— 对接 Graylog 等日志平台，接收告警、统一管理 IOC 黑名单/白名单、插件化向 WAF / 防火墙 / IPS 下发封禁与解封。
 
 [![CI](https://github.com/aegis-soc/aegis-soc/actions/workflows/ci.yml/badge.svg)](https://github.com/aegis-soc/aegis-soc/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/release-v1.0.0-blue)](https://github.com/aegis-soc/aegis-soc/releases)
+[![Version](https://img.shields.io/badge/release-v1.1.0-blue)](https://github.com/aegis-soc/aegis-soc/releases)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Backend](https://img.shields.io/badge/backend-FastAPI%20%2F%20Python%203.12-orange)]()
 [![Frontend](https://img.shields.io/badge/frontend-Vue3%20%2F%20Element%20Plus-brightgreen)]()
@@ -296,7 +296,7 @@ ghcr.io/aegis-soc/aegis-soc-frontend:1.0.0
 ```
 
 ```bash
-git tag v1.0.0 && git push origin v1.0.0   # 打 tag 即触发发布
+git tag v1.1.0 && git push origin v1.1.0   # 打 tag 即触发发布
 ```
 
 ---
