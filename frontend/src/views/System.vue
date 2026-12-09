@@ -30,7 +30,21 @@
         <el-descriptions-item :label="t('system.status.runningCommit')">
           {{ !status.commit || status.commit === 'unknown' ? t('system.update.commitUnknown') : status.commit }}
         </el-descriptions-item>
+        <!-- 界面构建戳：与「运行中的代码」（后端）并排，两者不一致就是「界面没跟上」 -->
+        <el-descriptions-item :label="t('system.status.uiBuild')" :span="3">
+          {{ uiCommit }}
+          <span v-if="uiBuiltAtText" class="text-muted" style="font-size: 12px"> · {{ uiBuiltAtText }}</span>
+        </el-descriptions-item>
       </el-descriptions>
+
+      <!-- 界面与后端不是同一次构建时，页面上的判定/文案可能对不上。把它说出来，
+           不必再靠「感觉没生效」去猜，也不用反复重建 -->
+      <el-alert
+        v-if="uiStale"
+        type="warning" show-icon :closable="false" style="margin-top: 12px"
+        :title="t('system.status.uiStale')"
+        :description="t('system.status.uiStaleDesc', { ui: uiCommit, api: status.commit })"
+      />
     </div>
 
     <div class="table-card" style="margin-bottom: 16px">
@@ -393,6 +407,21 @@ function countEntries(text) {
 }
 const trustedCount = computed(() => countEntries(verdict.trusted_proxies))
 const isAdmin = computed(() => store.role === 'admin')
+
+// 构建戳由 vite define 注入（见 vite.config.ts）。前端镜像里没有 .git，
+// 只有这个值能回答「浏览器里跑的到底是哪一次构建」——页面上的后端 commit
+// 只能证明 api 是新的，证明不了界面。
+const uiCommit = typeof __AEGIS_UI_COMMIT__ !== 'undefined' ? __AEGIS_UI_COMMIT__ : 'dev'
+const uiBuiltAtText = (() => {
+  const raw = typeof __AEGIS_UI_BUILT_AT__ !== 'undefined' ? __AEGIS_UI_BUILT_AT__ : ''
+  return raw ? raw.slice(0, 19).replace('T', ' ') : ''
+})()
+const uiStale = computed(() => {
+  const api = status.commit
+  if (!api || api === 'unknown' || !uiCommit || uiCommit === 'dev') return false
+  // 后端给的是 7 位短哈希，构建戳可能更长：互相包含即视为同一次构建
+  return !api.startsWith(uiCommit.slice(0, 7)) && !uiCommit.startsWith(api)
+})
 const update = reactive({
   loading: false, checked: false, has_update: false,
   latest_version: '', published_at: '', notes: '', notes_truncated: false,

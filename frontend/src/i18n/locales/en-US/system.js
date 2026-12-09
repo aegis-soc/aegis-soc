@@ -15,6 +15,9 @@ export default {
     uptime: 'Uptime',
     uptimeValue: '{h} h',
     runningCommit: 'Running code',
+    uiBuild: 'UI build',
+    uiStale: 'UI and API come from different builds',
+    uiStaleDesc: 'The bundle in your browser is from {ui} while the API runs {api}. Either the frontend was not rebuilt or the browser cached the old assets — hard-reload (Ctrl+Shift+R) first; if it stays old, run docker compose build frontend.',
   },
   update: {
     title: 'Version and upgrade',

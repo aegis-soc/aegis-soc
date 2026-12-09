@@ -115,6 +115,9 @@ services:
       dockerfile: Dockerfile
       args:
         NPM_REGISTRY: ${AEGIS_NPM_REGISTRY:-}
+        # 界面构建戳：与后端用同一个 commit，页面才能比对「界面/后端是否同一次构建」
+        GIT_COMMIT: ${AEGIS_GIT_COMMIT:-}
+        BUILD_TIME: ${AEGIS_BUILD_TIME:-}
     expose:
       - "80"
     depends_on:

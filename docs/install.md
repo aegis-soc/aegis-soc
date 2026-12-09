@@ -506,16 +506,45 @@ ps -o lstart= -p $(pgrep -f 'uvicorn app.main:app')   # 进程启动时间
 > 容器里没有 `.git` 时两个 commit 都显示 `unknown`（不误报「需要重启」）。想让容器也能报版本，
 > 按上一节用 `AEGIS_GIT_COMMIT` 注入构建号。
 
+### 12.1 前端「build 了还是旧界面」怎么定位
+
+前端和后端是两条独立的更新链路，出问题的地方不一样。**页面上的「运行中的代码」证明的是
+api 是新版，证明不了界面**——所以另有一个「界面构建」值（构建时的提交短哈希 + 构建时间），
+写在 `index.html` 的 `<meta name="aegis-ui-build">` 里，也显示在「系统设置 → 运行状态」。
+两者不一致时页面会直接弹黄条「界面与后端不是同一次构建」。
+
+链路有四层，任意一层断掉都表现为「看到的还是旧界面」：
+
+```bash
+bash scripts/diagnose_ui.sh      # 在部署目录执行，一次把四层摆出来
+```
+
+| 层 | 怎么看 | 断了说明 |
+|---|---|---|
+| ① 磁盘代码 | `git rev-parse --short HEAD`、`git status` | `git pull` 没成功（有本地改动 / 分支不对 / 提示需指定合并策略） |
+| ② 镜像产物 | `docker compose exec frontend grep -l '运行中的代码' /usr/share/nginx/html/assets/*.js` | 镜像没重建：`docker compose build frontend` |
+| ③ 容器 | `docker ps --filter name=frontend` | 跑了不止一套 stack，或旧容器还在（`docker compose down` 后重来） |
+| ④ 服务端返回 | `curl -s http://127.0.0.1:8080/ \| grep aegis-ui-build` | 你访问的不是这套 stack（端口、另装的 nginx） |
+| ⑤ 浏览器 | 无痕窗口打开同一地址 | 浏览器缓存 —— 强刷 `Ctrl+Shift+R` |
+
+**为什么浏览器会一直拿到旧的**（这是历史版本的真 bug，已修）：`index.html` 文件名不变，
+原来没有发任何 `Cache-Control`，浏览器会按「启发式」把它缓存几分钟到几天；里面引用的
+hash 资源又带着 `immutable` 7 天，浏览器连请求都不发。于是旧 HTML + 旧 JS 一起从缓存里
+完整渲染出来，看起来和「部署没生效」一模一样。现在 `index.html` 明确 `no-store`，
+hash 资源保持 `immutable`——正确的组合是「入口每次回源，资源永久缓存」。
+
+> 升级到这个版本后**需要强刷一次**（旧的 `index.html` 还在浏览器缓存里）；之后每次
+> `build frontend` 刷新即可看到新界面，不需要再清缓存。
+
+`docker compose restart frontend` 是不够的：前端镜像是 `nginx + 编译好的 dist`，
+`restart` 只是把同一个旧镜像里的 nginx 拉起来，`dist` 还是旧的。
+
 **巡检报告也带版本**：报告标题旁标 `1.0.0 · a398d0d`，说明这份结论是哪一版代码算出来的；
 历史报告若没有这个标记（旧版生成），会显示「旧版本生成」——判定口径可能已经变了，
 点「立即巡检」用当前版本重跑一次，比对着旧结论排查更省事。
 
-国内直连不通时，改 `.env` 后重建 api 即可走镜像：
-
-```bash
-echo 'AEGIS_GITHUB_API_BASE=https://ghfast.top/https://api.github.com' >> .env
-docker compose up -d api      # 环境变量变了，必须重建容器
-```
+国内直连不通时，不用改 `.env`：系统设置 → 运行配置 → 版本更新 → 「GitHub API 地址」
+填镜像前缀（如 `https://ghfast.top/https://api.github.com`），保存后几秒生效。
 
 相关开关：`AEGIS_UPDATE_CHECK`（默认 true，设 false 彻底关闭）、`AEGIS_GITHUB_REPO`、
 `AEGIS_UPDATE_CHECK_TIMEOUT`、`AEGIS_UPDATE_CACHE_TTL`。

@@ -15,6 +15,9 @@ export default {
     uptime: '已运行',
     uptimeValue: '{h} 小时',
     runningCommit: '运行中的代码',
+    uiBuild: '界面构建',
+    uiStale: '界面与后端不是同一次构建',
+    uiStaleDesc: '浏览器里的界面来自 {ui}，后端在跑 {api}。改过界面却没重建 frontend，或浏览器缓存了旧资源——先 Ctrl+Shift+R 强刷一次；仍是旧的，再 docker compose build frontend。',
   },
   update: {
     title: '版本与升级',
