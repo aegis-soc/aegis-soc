@@ -43,6 +43,10 @@ COPY data ./data
 # 构建时间落在镜像里，页面「运行状态」据此显示
 RUN date -u +%Y-%m-%dT%H:%M:%SZ > /app/.build_time && cat /app/.build_time
 
+# 主密钥目录：compose 用命名卷挂在这里（首挂会继承本节点的属主与权限）。
+# 先建好再收紧权限，避免卷被初始化成 755 之后别人还能读。
+RUN mkdir -p /app/secrets && chmod 700 /app/secrets
+
 EXPOSE 8000
 
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]

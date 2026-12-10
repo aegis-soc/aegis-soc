@@ -142,6 +142,8 @@ export const api = {
   saveIpVerdictSettings: (data) => http.put('/system/ip-verdict', data),
   recalcIpVerdict: () => http.post('/system/ip-verdict/recalc'),
   checkUpdate: (force = false) => http.get('/system/update/check', { params: { force: force ? 1 : 0 } }),
+  // 生成主密钥并写入后端密钥卷；rotate=true 表示「承认已有凭据作废」
+  generateMasterKey: (rotate = false) => http.post('/system/master-key', { rotate: Boolean(rotate) }),
 }
 
 export default api

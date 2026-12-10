@@ -57,9 +57,11 @@ cp .env.example .env
 | `BOOTSTRAP_ADMIN_PASSWORD` | 初始管理员口令 |
 
 > 用 `scripts/install.sh` 安装时以上全部随机生成，并额外生成 `AEGIS_MASTER_KEY`
-> （运行配置页加密 AI Key / Token 用）。手动安装请自己补一行：
-> `AEGIS_MASTER_KEY=$(openssl rand -hex 32)`。
-> 它一旦丢失，已加密的值需要重填，请与数据库备份分开保管。
+> （运行配置页加密 AI Key / Token 用）。手动安装可以自己补一行
+> `AEGIS_MASTER_KEY=$(openssl rand -hex 32)`，也可以留着不填——
+> 启动后到「系统 → 运行配置」点一次「生成主密钥」：它写进独立的密钥卷，
+> **立即生效，不用重启**（`.env` 里有值时以 `.env` 为准，页面不再提供该按钮）。
+> 主密钥一旦丢失，已加密的值需要重填，请与数据库备份分开保管。
 > 其余业务参数（封禁时长、保留期、AI 接入等）都不必改 `.env`——
 > 启动后到「系统 → 运行配置」里改，见 [configuration.md](configuration.md)。
 

@@ -4,7 +4,23 @@
 
 ## [Unreleased]
 
-（尚无未发版变更）
+### 新增
+- **主密钥可在页面生成，写完立即生效**。「系统 → 运行配置」顶部黄条新增
+  「生成主密钥」：后端生成 64 位十六进制随机数写入独立命名卷
+  （`aegis-secrets` → `/app/secrets/master.key`），不需要登服务器改 `.env`、
+  不需要重启。之所以能热生效：环境变量在进程启动时被读走，而密钥文件是
+  **每次调用现读**；三个后端容器挂同一个卷，一起看到。
+  - 优先级仍是「环境变量 > 文件」：`.env` 里有 `AEGIS_MASTER_KEY` 时页面不给
+    按钮，只提示去改 `.env`——否则点了会写进一个永不被读取的文件，又是一次
+    「操作成功但没变化」。
+  - 已有加密凭据时更换主密钥必须二次确认，弹窗写明「N 条凭据将作废」；
+    接口侧同样拦（`rotate` 未置位则 400），不靠前端自觉。
+  - 审计只记「生成了一次 / 来源 / 影响条数」，**不记密钥本身**。
+  - 主密钥仍不入库：文件在 `aegis-secrets` 卷，与 `mysql-data` 分开。
+    注意 `docker compose down -v` 会连它一起删。
+- 新增 `AEGIS_MASTER_KEY_FILE`（默认 `/app/secrets/master.key`）；
+  `GET /system/config` 多返回 `master_key_source` / `master_key_file` /
+  `encrypted_count`；新接口 `POST /system/master-key`。
 
 ## [1.1.0] - 2026-12-09
 

@@ -24,6 +24,10 @@ x-backend-common: &backend-common
     # 必须挂载：镜像构建不含数据文件（仅 .gitkeep），不挂载则容器内查不到库，
     # 归属地静默留空（geoip 可降级设计）。geoip 按文件 mtime 热加载，换库免重启。
     - ./backend/data:/app/data:ro
+    # 主密钥（AES-256-GCM 的「密钥的密钥」）。**单独一个卷，不进数据库**：
+    # 与 mysql 卷放一起，等于锁和钥匙同屉，备份泄露时加密就是摆设。
+    # 三个后端容器共用，写在文件里的值被每次读取，页面生成后免重启即生效。
+    - aegis-secrets:/app/secrets
   restart: unless-stopped
   depends_on:
     mysql:
@@ -79,6 +83,7 @@ services:
     volumes:
       - api-logs:/app/logs
       - ./backend/data:/app/data:ro   # 服务级 volumes 会整体覆盖锚点，这里必须重复声明
+      - aegis-secrets:/app/secrets    # 同上：不重复声明，页面生成的主密钥就只落在锚点里，api 读不到
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/healthz', timeout=3)"]
       interval: 10s
@@ -140,3 +145,6 @@ volumes:
   mysql-data:
   redis-data:
   api-logs:
+  # 主密钥卷：与 mysql-data 分开，备份请一并带上（丢了不会导致平台起不来，
+  # 但已加密的凭据全部需要重填）。注意 docker compose down -v 会删掉它。
+  aegis-secrets:

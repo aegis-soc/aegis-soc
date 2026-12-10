@@ -16,6 +16,7 @@ from app.schemas import (
     AiConnTestIn,
     IpVerdictSettingsIn,
     KillSwitchIn,
+    MasterKeyIn,
     RuntimeConfigIn,
     SystemSettingsIn,
     SystemStatusOut,
@@ -270,6 +271,39 @@ def update_runtime_config(
     )
     db.commit()
     runtime.refresh(db)          # 本进程立即生效，其余进程 ≤5 秒
+    return ok(data)
+
+
+@router.post("/master-key")
+def generate_master_key(
+    body: MasterKeyIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: SystemUser = Depends(require_perms("system:*")),
+):
+    """生成主密钥并写进密钥文件——**写完立即能加密保存凭据，不用重启**。
+
+    为什么是文件而不是数据库：主密钥入库等于把锁和钥匙塞进同一个抽屉，
+    数据库备份泄露时密文和密钥一起走，加密就白做了。文件在独立的命名卷里。
+
+    为什么不去改宿主机 ``.env``：容器能写 ``.env`` 就等于同时拿到
+    ``DATABASE_URL`` / ``JWT_SECRET`` 的写权限，为了省一条命令把爆炸半径
+    放大到「能让平台起不来」，不划算。
+
+    审计只记「生成了一次、来自文件、让 N 条旧凭据失效」，**不记密钥本身**。
+    """
+    try:
+        data = sysconf.set_master_key(db, user.username, rotate=body.rotate)
+    except ValueError as exc:
+        raise BizError(str(exc), 400, 400) from None
+    write_audit(
+        db, "MASTER_KEY_SET", operator=user.username, role_code=user.role_code,
+        target_type="system", target_id="master_key",
+        content={"source": data["source"], "affected": data["affected"],
+                 "rotated": data["rotated"]},
+        client_ip=client_ip(request),
+    )
+    db.commit()
     return ok(data)
 
 

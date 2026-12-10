@@ -534,7 +534,44 @@ def describe(db: Session) -> dict:
         "items": items,
         "groups": list(GROUPS),
         "master_key": crypto.configured(),
+        # 来源决定页面该给什么动作：env 只能改 .env，file 才能在页面里换
+        "master_key_source": crypto.source(),
+        "master_key_file": crypto.key_file() if crypto.source() == "file" else "",
+        # 页面在「更换」时要先说清代价：已有几条凭据会作废
+        "encrypted_count": encrypted_secret_count(db),
         "mask": MASK,
+    }
+
+
+def encrypted_secret_count(db: Session) -> int:
+    """已加密落库的凭据条数；换主密钥前用它算出「会让几条失效」。"""
+    keys = [spec.key for spec in SPECS if spec.kind == "secret"]
+    if not keys:
+        return 0
+    rows = db.query(SystemSetting).filter(SystemSetting.skey.in_(keys)).all()
+    return sum(1 for row in rows if crypto.is_encrypted(row.svalue))
+
+
+def set_master_key(db: Session, operator: str, rotate: bool = False) -> dict:
+    """生成主密钥并写入文件，**不重启即生效**。
+
+    为什么默认拒绝轮换：换主密钥不是升级，是**作废**——旧密文永久解不开，
+    页面上所有已存凭据都变成「需重填」。误点一下的代价是把运维拽回来重配一遍，
+    所以有密文时必须让调用方再确认一次（``rotate=True``）。
+    """
+    affected = encrypted_secret_count(db)
+    if affected and not rotate:
+        raise ValueError(
+            f"已有 {affected} 条加密凭据，更换主密钥会让它们全部解不开（只能重填）。"
+            "确认要换，请勾选「确认更换」后再提交。"
+        )
+    path = crypto.write_key()          # 内部自己生成 64 位十六进制
+    return {
+        "master_key": True,
+        "source": crypto.source(),
+        "file": path,
+        "affected": affected,
+        "rotated": bool(affected),
     }
 
 
@@ -560,8 +597,9 @@ def write(db: Session, changes: dict[str, Any], operator: str) -> dict:
         else:
             if not crypto.configured():
                 raise ValueError(
-                    "未配置 AEGIS_MASTER_KEY，无法加密保存密钥。"
-                    "先生成：openssl rand -hex 32，写入 .env 后重启后端"
+                    "未配置主密钥，无法加密保存密钥。"
+                    "在本页顶部点「生成主密钥」即可（写入密钥卷，立即生效，无需重启）；"
+                    "或在 .env 写 AEGIS_MASTER_KEY 后重启后端。"
                 )
             if len(text) > spec.max_length:
                 raise ValueError(f"{key} 超长（上限 {spec.max_length} 字符）")

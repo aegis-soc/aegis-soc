@@ -387,6 +387,16 @@ class RuntimeConfigIn(BaseModel):
     values: dict[str, Any] = Field(default_factory=dict)
 
 
+class MasterKeyIn(BaseModel):
+    """页面「生成主密钥」。
+
+    ``rotate`` 不是「换一个更好的」，而是「承认已有凭据全部作废」：主密钥
+    一旦变化，旧密文永久解不开。所以有密文时默认拒绝，必须显式带 true。
+    """
+
+    rotate: bool = False
+
+
 class AiConnTestIn(BaseModel):
     """AI 连通性测试：可以直接测页面上还没保存的值。
 

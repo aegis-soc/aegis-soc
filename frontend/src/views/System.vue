@@ -256,8 +256,30 @@
           <el-alert
             :type="cfg.master_key ? 'success' : 'warning'" :closable="false" show-icon
             style="margin: 14px 0"
-            :title="cfg.master_key ? t('system.config.masterKeyOk') : t('system.config.masterKeyMissing')"
-          />
+            :title="masterKeyTitle"
+          >
+            <div style="font-size: 12px; line-height: 1.7">
+              {{ cfg.master_key ? t('system.config.masterKeyOk') : t('system.config.masterKeyMissing') }}
+            </div>
+            <!-- 来源是 .env 时不给按钮：环境变量优先级更高，写文件也不会生效 -->
+            <div v-if="isAdmin && cfg.master_key_source !== 'env'" style="margin-top: 10px">
+              <el-button
+                size="small" :type="cfg.master_key ? 'default' : 'primary'"
+                :loading="mkLoading" @click="generateMasterKey"
+              >
+                {{ cfg.master_key ? t('system.config.masterKeyRotate') : t('system.config.masterKeyGen') }}
+              </el-button>
+              <span class="text-muted" style="font-size: 12px; margin-left: 8px">
+                {{ t('system.config.masterKeyGenHint') }}
+              </span>
+            </div>
+            <div
+              v-else-if="cfg.master_key_source === 'env'"
+              class="text-muted" style="font-size: 12px; margin-top: 8px"
+            >
+              {{ t('system.config.masterKeyFromEnv') }}
+            </div>
+          </el-alert>
 
           <div v-if="!isAdmin" class="text-muted" style="font-size: 12px; margin-bottom: 12px">
             {{ t('system.config.adminOnly') }}
@@ -397,10 +419,15 @@ const verdict = reactive({
 })
 
 const activeTab = ref('status')
-const cfg = reactive({ items: [], groups: [], master_key: true })
+const cfg = reactive({
+  items: [], groups: [], master_key: true,
+  // 来源决定页面给不给「生成」按钮：env 只能改 .env，file 才能在页面里换
+  master_key_source: '', master_key_file: '', encrypted_count: 0,
+})
 const cfgValues = reactive({})
 const cfgSecret = reactive({})
 const cfgSaving = ref(false)
+const mkLoading = ref(false)
 const aiTesting = ref(false)
 const aiResult = ref(null)
 
@@ -424,6 +451,15 @@ function countEntries(text) {
 }
 const trustedCount = computed(() => countEntries(verdict.trusted_proxies))
 const isAdmin = computed(() => store.role === 'admin')
+
+// 主密钥的三个状态要分开说：没有 / 来自 .env（只能改 .env） / 来自密钥文件
+// （页面可换）。混成一句「已配置」，运维就不知道下一步该改哪儿。
+const masterKeyTitle = computed(() => {
+  if (!cfg.master_key) return t('system.config.masterKeyMissingTitle')
+  return t(cfg.master_key_source === 'env'
+    ? 'system.config.masterKeyOkEnv'
+    : 'system.config.masterKeyOkFile')
+})
 
 // 构建戳由 vite define 注入（见 vite.config.ts）。前端镜像里没有 .git，
 // 只有这个值能回答「浏览器里跑的到底是哪一次构建」——页面上的后端 commit
@@ -591,6 +627,9 @@ function fillConfig(data) {
   cfg.items = data.items || []
   cfg.groups = data.groups || []
   cfg.master_key = Boolean(data.master_key)
+  cfg.master_key_source = data.master_key_source || ''
+  cfg.master_key_file = data.master_key_file || ''
+  cfg.encrypted_count = Number(data.encrypted_count || 0)
   for (const item of cfg.items) {
     if (item.kind === 'secret') {
       // secret 输入框永远留空：回填掩码会让「保存=清空」变成一个随时会踩的坑
@@ -605,6 +644,41 @@ async function reloadConfig() {
   try {
     fillConfig(await api.systemConfig())
   } catch (e) { /* 拦截器已提示 */ }
+}
+
+// 生成主密钥：写进后端密钥卷，立即生效（master_key() 每次现读文件）。
+// 已有密文时必须二次确认——换密钥不是升级，是把已存凭据全部作废。
+async function generateMasterKey() {
+  const rotating = Boolean(cfg.master_key)
+  const affected = Number(cfg.encrypted_count || 0)
+  const msg = rotating
+    ? (affected
+        ? t('system.config.masterKeyRotateConfirm', { count: affected })
+        : t('system.config.masterKeyRotateConfirmEmpty'))
+    : t('system.config.masterKeyGenConfirm')
+  try {
+    await ElMessageBox.confirm(
+      msg,
+      t('system.config.masterKeyGenTitle'),
+      {
+        type: rotating && affected ? 'warning' : 'info',
+        confirmButtonText: t('system.config.masterKeyGenOk'),
+        cancelButtonText: t('common.action.cancel'),
+      },
+    )
+  } catch {
+    return                       // 用户取消，不是错误
+  }
+  mkLoading.value = true
+  try {
+    const data = await api.generateMasterKey(rotating && affected > 0)
+    cfg.master_key = true
+    cfg.master_key_source = data.source || 'file'
+    cfg.master_key_file = data.file || ''
+    if (data.affected) ElMessage.warning(t('system.config.masterKeyRotated', { count: data.affected }))
+    else ElMessage.success(t('system.config.masterKeyDone'))
+    await reloadConfig()        // 顺带刷新密文状态与尾号，免得还显示「解不开」
+  } catch (e) { /* 拦截器已提示 */ } finally { mkLoading.value = false }
 }
 
 async function saveConfig() {
