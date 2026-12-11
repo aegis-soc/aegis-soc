@@ -61,6 +61,7 @@ def _health(stat: dict[str, Any] | None, run: PatrolRun | None) -> dict[str, Any
             "state": "unknown", "fetched": 0, "missing": {}, "missing_total": 0,
             "missing_ratio": 0.0, "schema_ok": 0, "schema_bad": 0, "schema_bad_ratio": 0.0,
             "ts_fallback": 0, "error": "", "skipped": "", "last_run_at": None,
+            "optional_fields": [], "optional_present": {}, "optional_skipped": "",
         }
     fetched = int(stat.get("fetched") or 0)
     missing_total = int(stat.get("missing_total") or 0)
@@ -70,6 +71,7 @@ def _health(stat: dict[str, Any] | None, run: PatrolRun | None) -> dict[str, Any
         "fetched": fetched,
         "missing": stat.get("missing") or {},
         "missing_total": missing_total,
+        # 分母只数必填：复核字段缺失是查证结论，不是故障（见 patrol_settings.DEFAULT_OPTIONAL）
         "missing_ratio": _ratio(missing_total, fetched * required_count),
         "schema_ok": int(stat.get("schema_ok") or 0),
         "schema_bad": int(stat.get("schema_bad") or 0),
@@ -78,6 +80,10 @@ def _health(stat: dict[str, Any] | None, run: PatrolRun | None) -> dict[str, Any
         "error": stat.get("error") or "",
         "skipped": stat.get("skipped") or "",
         "last_run_at": run.created_at.isoformat() if run is not None else None,
+        "optional_fields": list(stat.get("optional_fields") or []),
+        "optional_present": dict(stat.get("optional_present") or {}),
+        # 本轮是否因服务端拒收而没请求复核字段：这是如实记录，不是故障
+        "optional_skipped": stat.get("optional_skipped") or "",
     }
 
 
@@ -174,8 +180,9 @@ def probe_source(db: Session, source_code: str, minutes: int | None = None,
     return result
 
 
-UPDATABLE = {"stream_id", "query", "enabled", "required_fields", "schema_version",
-             "label", "purpose", "field_mapping", "value_mapping", "ip_whitelist"}
+UPDATABLE = {"stream_id", "query", "enabled", "required_fields", "optional_fields",
+             "schema_version", "label", "purpose", "field_mapping", "value_mapping",
+             "ip_whitelist", "log_nature"}
 
 
 def update_source(db: Session, source_code: str, data: dict[str, Any],

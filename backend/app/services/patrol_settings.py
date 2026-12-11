@@ -51,26 +51,43 @@ ZTNA_DEFAULT_MAPPING: dict[str, str] = {
     "display_name": "employee_name",
 }
 
+# 复核字段（optional_fields）：**只请求、不算契约**。
+# 为什么单列一组：Graylog 只回请求过的列，不写进请求清单就永远拿不到，于是
+# 「设备没给」和「我们没要」在页面上长得一样。塞进 required_fields 又会让
+# 缺失率分母变大、把整条流判成 degraded——那是把查证信息当故障。
+# 所以：必填决定这条流合不合格，复核字段只回答「这个设备到底给不给这一列」。
+DEFAULT_OPTIONAL: dict[str, list[str]] = {
+    "ips": ["status_code", "method", "query", "dst_ip", "dst_port", "content_type"],
+    "waf": ["status_code", "method", "query", "dst_ip", "dst_port",
+            "out_bytes", "content_type"],
+    "ztna": ["method", "query", "content_type", "dst_ip", "out_bytes"],
+    "nta": ["status_code", "method", "dst_ip", "dst_port", "out_bytes"],
+}
+
 DEFAULT_STREAMS: list[dict[str, Any]] = [
     {"name": "IPS", "label": "IPS 入侵防御", "stream_id": "", "query": "",
      "source_code": "ips", "purpose": ["patrol", "edge"], "schema_version": "1.0",
-     "required_fields": ["ts", "src_ip", "action", "severity"], "enabled": True,
+     "required_fields": ["ts", "src_ip", "action", "severity"],
+     "optional_fields": list(DEFAULT_OPTIONAL["ips"]), "enabled": True,
      "log_nature": "alert"},
     {"name": "WAF", "label": "WAF 应用防火墙", "stream_id": "", "query": "",
      "source_code": "waf", "purpose": ["patrol", "edge"], "schema_version": "1.0",
      "required_fields": ["ts", "src_ip", "action", "severity", "url",
                          "waf_action", "r_url", "xforwardedfor"],
+     "optional_fields": list(DEFAULT_OPTIONAL["waf"]),
      "field_mapping": dict(WAF_DEFAULT_MAPPING), "enabled": True,
      "log_nature": "alert"},
     {"name": "ZTNA", "label": "零信任接入", "stream_id": "", "query": "",
      "source_code": "ztna", "purpose": ["lba", "patrol"], "schema_version": "1.0",
      "required_fields": ["ts", "src_ip", "url", "status_code", "ua_raw", "ua_class",
                          "username", "display_name", "l7_app_request_type", "dst_domain"],
+     "optional_fields": list(DEFAULT_OPTIONAL["ztna"]),
      "field_mapping": dict(ZTNA_DEFAULT_MAPPING),
      "enabled": True, "log_nature": "access"},
     {"name": "NTA", "label": "态势感知 / 全流量", "stream_id": "", "query": "",
      "source_code": "nta", "purpose": ["patrol", "edge"], "schema_version": "1.0",
-     "required_fields": ["ts", "src_ip"], "enabled": True,
+     "required_fields": ["ts", "src_ip"],
+     "optional_fields": list(DEFAULT_OPTIONAL["nta"]), "enabled": True,
      "log_nature": "alert"},
 ]
 
@@ -136,9 +153,16 @@ ROLE_LABELS: dict[str, str] = {
     "action": "动作——规则判定（封禁/告警）的依据",
     "severity": "级别——候选排序与权重",
     "url": "请求路径——URL 类规则与时间线展示",
-    "status_code": "状态码——失败计数",
+    "status_code": "状态码——请求成败（复核字段；枚举成功与否的分水岭）",
     "ua_raw": "User-Agent——浏览器/系统识别",
     "ua_class": "设备类型——PC/移动/飞书 分类",
+    "ua_family": "客户端族——浏览器/curl/python/扫描器（由 UA 现算，不参与判定）",
+    "method": "请求方法——GET 刷路径 / POST 只打接口（复核字段）",
+    "query": "查询串——参数枚举与变异（复核字段）",
+    "dst_ip": "目标地址——一个源打了几个资产（复核字段）",
+    "dst_port": "目标端口——多端口探测（复核字段）",
+    "out_bytes": "响应字节——数据量偏离基线（复核字段）",
+    "content_type": "内容类型——上传与 API 探测（复核字段）",
     "username": "账号——LBA 用户维度聚合（匿名不进统计）",
     "display_name": "显示名——LBA 用户列表第二列",
     "l7_app_request_type": "请求类型——零信任爆破判定口径（redirect_auth）",
@@ -190,7 +214,12 @@ def validate_required_fields(source_code: str, required_fields: list[str],
 
 
 def field_status(stream: dict[str, Any]) -> list[dict[str, Any]]:
-    """数据源页展示用：每个 required 字段的解析结果与状态。"""
+    """数据源页展示用：每个字段的解析结果与状态。
+
+    ``level`` 三档：``blocking``（缺了流不可用）、``suggested``（按源建议）、
+    ``probe``（复核字段，只用来查证设备给不给这一列）。复核字段同样要解析出
+    Graylog 列名，否则「填了 uri_query 却没被请求」这类错配看不出来。
+    """
     mapping = stream.get("field_mapping") or {}
     required = stream.get("required_fields") or []
     suggested = SOURCE_SUGGESTED_ROLES.get(stream.get("source_code") or "", ())
@@ -200,6 +229,13 @@ def field_status(stream: dict[str, Any]) -> list[dict[str, Any]]:
         info["role"] = ROLE_LABELS.get(name, "")
         info["level"] = "blocking" if name in BLOCKING_ROLES else (
             "suggested" if name in suggested else "optional")
+        out.append(info)
+    for name in stream.get("optional_fields") or []:
+        if name in required:
+            continue
+        info = resolve_field(name, mapping)
+        info["role"] = ROLE_LABELS.get(name, "")
+        info["level"] = "probe"
         out.append(info)
     return out
 
@@ -297,6 +333,14 @@ def normalize_streams(raw: Any) -> list[dict[str, Any]]:
         required = _string_list(item.get("required_fields"))
         if not required:
             required = list(DEFAULT_REQUIRED.get(code, ["ts", "src_ip"]))
+        # 复核字段：老配置里没有这个键 → 按源补默认（不迁移，读时补齐）；
+        # 显式给 [] 视为「用户清空过」，不回填——否则关掉某一列，下次保存又
+        # 被默认值加回来，永远关不掉。
+        if "optional_fields" in item:
+            optional = _string_list(item.get("optional_fields"))
+        else:
+            optional = list(DEFAULT_OPTIONAL.get(code, []))
+        optional = [f for f in optional if f not in required]
         # 映射预填：配置里没写 field_mapping（老配置/新部署）时，给零信任流
         # 预填真机实测映射；显式给 {} 视为「用户清空过」，不覆盖。
         mapping_raw = item.get("field_mapping")
@@ -313,6 +357,7 @@ def normalize_streams(raw: Any) -> list[dict[str, Any]]:
             "purpose": [p for p in purpose if p in {"lba", "patrol", "soar", "edge"}][:4] or ["patrol"],
             "schema_version": str(item.get("schema_version") or "1.0").strip()[:16],
             "required_fields": required,
+            "optional_fields": optional,
             "field_mapping": _field_mapping(mapping_raw),
             "value_mapping": _value_mapping(item.get("value_mapping")),
             "ip_whitelist": _string_list(item.get("ip_whitelist"), limit=64),

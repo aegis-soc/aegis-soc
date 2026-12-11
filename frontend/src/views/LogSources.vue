@@ -98,12 +98,22 @@
 
         <el-table-column :label="t('logSources.col.required')" width="110" align="center">
           <template #default="{ row }">
-            <el-popover placement="top" width="260" trigger="hover">
+            <el-popover placement="top" width="300" trigger="hover">
               <template #reference>
-                <span style="cursor: help">{{ (row.required_fields || []).length }}</span>
+                <span style="cursor: help">
+                  {{ (row.required_fields || []).length
+                  }}<span v-if="(row.optional_fields || []).length" class="dim">
+                    +{{ (row.optional_fields || []).length }}</span>
+                </span>
               </template>
               <div class="mono" style="font-size: 12px; line-height: 1.8">
-                {{ (row.required_fields || []).join(', ') || '-' }}
+                <div>{{ t('logSources.col.required') }}：{{ (row.required_fields || []).join(', ') || '-' }}</div>
+                <div v-if="(row.optional_fields || []).length" class="dim">
+                  {{ t('logSources.col.optional') }}：{{ (row.optional_fields || []).join(', ') }}
+                </div>
+                <div v-if="row.health.optional_skipped" class="field-warn">
+                  {{ row.health.optional_skipped }}
+                </div>
               </div>
             </el-popover>
           </template>
@@ -241,6 +251,19 @@
               <span class="mono">→ {{ st.graylog }}</span>
               <span class="dim">（{{ t('logSources.form.how_' + st.how) }}）{{ st.label }}</span>
             </div>
+          </div>
+        </el-form-item>
+
+        <el-form-item :label="t('logSources.form.optionalFields')">
+          <el-select
+            v-model="form.optional_fields" multiple filterable allow-create default-first-option
+            style="width: 100%"
+          >
+            <el-option v-for="f in fieldOptions" :key="f" :label="f" :value="f" />
+          </el-select>
+          <div class="form-hint">{{ t('logSources.form.optionalHint') }}</div>
+          <div v-if="optionalMissing.length" class="field-warn">
+            {{ t('logSources.form.optionalMissing', { fields: optionalMissing.join(', ') }) }}
           </div>
         </el-form-item>
 
@@ -465,6 +488,29 @@
 
           <p v-if="probeHint" class="dialog-desc" style="margin: 10px 0 0">{{ probeHint }}</p>
 
+          <template v-if="probeFields.length">
+            <h4 class="probe-title">{{ t('logSources.probe.fieldsTitle') }}</h4>
+            <div class="probe-chips">
+              <el-tag v-for="f in probeFields" :key="f.name" size="small" effect="plain">
+                <span class="mono">{{ f.name }}</span>
+                <span class="dim"> × {{ f.count }}</span>
+              </el-tag>
+            </div>
+            <div class="form-hint">{{ t('logSources.probe.fieldsHint') }}</div>
+          </template>
+
+          <template v-if="probeOptional.length">
+            <h4 class="probe-title">{{ t('logSources.probe.optionalTitle') }}</h4>
+            <div class="probe-chips">
+              <el-tag v-for="f in probeOptional" :key="f.name" size="small" effect="plain"
+                      :type="f.present ? 'success' : 'danger'">
+                {{ f.label }}
+                <span class="mono">{{ f.present }}/{{ f.total }}</span>
+              </el-tag>
+            </div>
+            <div class="form-hint">{{ t('logSources.probe.optionalHint') }}</div>
+          </template>
+
           <h4 class="probe-title">{{ t('logSources.probe.args') }}</h4>
           <pre class="code-block">{{ pretty(probe.data.arguments) }}</pre>
 
@@ -502,7 +548,8 @@ const verifying = ref(false)
 const drawer = reactive({ open: false, row: null, title: '' })
 const form = reactive({
   label: '', stream_id: '', query: '', schema_version: '1.0',
-  required_fields: [], field_mapping: [], value_mapping: [], purpose: [], enabled: true,
+  required_fields: [], optional_fields: [], field_mapping: [], value_mapping: [],
+  purpose: [], enabled: true,
   log_nature: 'alert',
 })
 // 平台标准动作词表：规则只认这些值，厂商枚举在值映射里翻过来
@@ -522,6 +569,9 @@ const FIELD_LABELS = {
   xff_raw: 'XFF原始链', action: '动作', severity: '级别', url: '请求路径',
   status_code: '状态码', ua_raw: 'User-Agent', ua_class: '设备类型', username: '账号',
   display_name: '显示名', l7_app_request_type: '请求类型', dst_domain: '目标域名',
+  // 复核字段：只用来查证设备给不给，不参与契约健康度
+  method: '请求方法', query: '查询串', dst_ip: '目标地址', dst_port: '目标端口',
+  out_bytes: '响应字节', content_type: '内容类型', ua_family: '客户端族',
 }
 const FIELD_ALIASES = { ts: 'timestamp', src: 'source' }   // 与后端 REQUEST_FIELD_ALIASES 同步
 
@@ -585,9 +635,38 @@ const fieldOptions = computed(() => {
   const set = new Set(['ts', 'ingest_ts', 'src_ip', 'source_ip', 'xff_ip', 'xff_raw', 'dst_ip',
     'username', 'url', 'url_query', 'method', 'status_code', 'ua_raw', 'ua_class',
     'ua_browser', 'ua_browser_ver', 'ua_os', 'app_id', 'gateway_node', 'action', 'severity',
-    'threat_type', 'rule_id'])
+    'threat_type', 'rule_id',
+    // 复核字段：勾上即请求回来，不看缺失率
+    'query', 'method', 'dst_port', 'out_bytes', 'content_type', 'ua_family'])
   ;(drawer.row?.required_fields || []).forEach((f) => set.add(f))
+  ;(drawer.row?.optional_fields || []).forEach((f) => set.add(f))
   return Array.from(set)
+})
+
+// 复核字段里「本流一次都没取到值」的：说明设备不给这一列，提示但不算故障
+const optionalMissing = computed(() => {
+  const present = drawer.row?.health?.optional_present || {}
+  return (form.optional_fields || []).filter((f) => f in present && !present[f])
+})
+
+// 探测结果：真实列名与条数（映射前），用来配 field_mapping 的依据
+const probeFields = computed(() => {
+  const raw = probe.data?.fields_present || {}
+  return Object.entries(raw)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 30)
+    .map(([name, count]) => ({ name, count }))
+})
+
+// 探测时复核字段的填充情况：有值=设备给，没有=确认过设备不给
+const probeOptional = computed(() => {
+  const present = probe.data?.optional_present || {}
+  return (probe.data?.optional_fields || []).map((name) => ({
+    name,
+    label: FIELD_LABELS[name] || name,
+    present: present[name] || 0,
+    total: probe.data?.fetched || 0,
+  }))
 })
 
 function tagType(state) {
@@ -623,6 +702,7 @@ function openEdit(row) {
   form.query = row.query || ''
   form.schema_version = row.schema_version || '1.0'
   form.required_fields = [...(row.required_fields || [])]
+  form.optional_fields = [...(row.optional_fields || [])]
   form.field_mapping = Object.entries(row.field_mapping || {})
     .map(([k, v]) => ({ k, v }))
   form.value_mapping = Object.entries(row.value_mapping || {})
@@ -809,6 +889,9 @@ async function save() {
       query: form.query.trim(),
       schema_version: form.schema_version.trim() || '1.0',
       required_fields: form.required_fields,
+      // 与后端 normalize 同口径：复核字段不能和必填重复，重复的必填优先
+      optional_fields: (form.optional_fields || [])
+        .filter((f) => !(form.required_fields || []).includes(f)),
       field_mapping: mapping,
       value_mapping,
       ip_whitelist,
@@ -1065,6 +1148,12 @@ onMounted(load)
   align-items: center;
   gap: 6px;
   font-size: 12px;
+}
+.probe-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
 }
 .field-warn {
   width: 100%;

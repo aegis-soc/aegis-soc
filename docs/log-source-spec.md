@@ -260,6 +260,49 @@ field_mapping:   url → request_uri, status_code → response_status,
 > 平台内置默认映射即上表（`patrol_settings.ZTNA_DEFAULT_MAPPING`），配置里未显式写
 > field_mapping 的零信任流自动预填；显式清空 `{}` 不覆盖。
 
+### 3.6.1 复核字段（`optional_fields`）：先看清设备给不给，再谈判定
+
+写判定之前必须先回答一个事实问题：**这条流里到底有没有可判的字段？**
+Graylog 指定 `fields` 后**只回请求过的列**，所以不写进请求清单的字段，
+在平台上和「设备没有这一列」长得完全一样——这会导致两种相反的误判：
+拿不存在的字段写规则（永远不触发），或以为设备没给（其实是我们没要）。
+
+复核字段就是为这件事存在的，它与必填字段的关系是：
+
+| | `required_fields` | `optional_fields` |
+|---|---|---|
+| 语义 | 契约：缺了这条流不合格 | 查证：设备到底给不给这一列 |
+| 取数 | 请求（必选） | 请求（额度允许时） |
+| 缺失率 | 计入，超 0.5% 判 `degraded` | **不计入** |
+| 页面 | `state` / 缺失率 | 「试取数据」里的填充条数 |
+| 缺失含义 | 故障，要修 | 结论，不要修 |
+
+默认清单（按源）：
+
+| 源 | 复核字段 |
+|---|---|
+| `ips` | `status_code` `method` `query` `dst_ip` `dst_port` `content_type` |
+| `waf` | 同上 + `out_bytes` |
+| `ztna` | `method` `query` `content_type` `dst_ip` `out_bytes`（`status_code` 已是必填） |
+| `nta` | `status_code` `method` `dst_ip` `dst_port` `out_bytes` |
+
+**30 列预算的分配顺序**：必填 → 时间列 → 来源列 → 复核字段。反过来（先拼完
+再截断）会把 `timestamp` 截掉，正是「时间窗静默失效且不报错」的来源。
+
+**刻意不收的泛名**：`status`、`bytes`、`method`、`query`（裸名）。这些名字在
+不同设备上分别指任务状态、流量字节、操作名、查询条件，收进来会错认；只认
+`response_status` / `sc_status` / `request_method` / `uri_query` 这类精确名。
+代价是可能漏认某种设备，但可通过「试取数据」看到的真实列名补一条字段映射。
+
+**`ua_family` 是派生字段**：由 `ua_raw` 现算（`app/services/ua_probe.py`），
+枚举 `browser / curl / python / go / sdk / scanner / headless / other`，
+设备直接给出时不覆盖。它与 `ua_class`（设备类型 pc/mobile/飞书）语义正交，
+不能互相替代——同一个终端既可能跑浏览器也可能跑 `python-requests`。
+空 UA 返回空串而非 `other`：多数自动化工具干脆不发 UA，这本身就是证据。
+
+> 复核字段只做「可见」，不参与任何判定。判定要先看到真实填充率再写，
+> 否则就是给一个永远不响的规则表。
+
 ### 3.7 值映射（厂商枚举 → 平台标准词表）
 
 字段名之外，**字段值**也随厂商各异：绿盟 IPS 的 `action=1` 是仅告警、`3` 是阻断、

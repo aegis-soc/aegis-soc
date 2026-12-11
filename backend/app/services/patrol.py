@@ -34,7 +34,7 @@ from app.config import settings
 from app.database import utcnow
 from app.engines.validation import check_whitelist, validate_ioc
 from app.models import IocIndicator, PatrolCandidate, PatrolIpRound, PatrolRun
-from app.services import ip_verdict, patrol_settings, url_probe
+from app.services import ip_verdict, patrol_settings, ua_probe, url_probe
 from app.services.mcp_client import McpError, McpHttpClient, mask_url, parse_tool_result
 from app.services.patrol_settings import PatrolConfig, SOURCE_HINTS
 
@@ -78,6 +78,36 @@ FIELD_ALIASES: dict[str, tuple[str, ...]] = {
     "display_name": ("display_name", "employee_name", "real_name", "displayname"),
     "ua_raw": ("ua_raw", "request_user_agent", "user_agent", "http_user_agent"),
     "ua_class": ("ua_class", "device_class"),
+    # ---- 复核字段（2026-12-11）：只抽取，暂不参与任何判定 ----
+    # 加这一组的唯一目的，是把「设备到底给了什么」摆到数据源页上，
+    # 以后写判定时不必靠猜列名（query 到底叫 uri_query 还是 r_args）。
+    # 只收精确名：``status`` / ``bytes`` / ``method`` 这类泛名会被任务状态、
+    # 流量字节、操作名吸走，宁可漏认也不要错认。裸 ``query`` 也会与巡检
+    # 自身的查询参数同名混淆，一律不收。
+    "status_code": (
+        "status_code", "response_status", "http_status", "sc_status",
+        "resp_code", "statuscode",
+    ),
+    "method": ("request_method", "http_method", "cs_method", "req_method"),
+    "query": (
+        "uri_query", "query_string", "request_query", "cs_uri_query",
+        "url_query", "args",
+    ),
+    "dst_ip": (
+        "dst_ip", "destination_ip", "dest_ip", "dip", "server_ip",
+        "dstaddr", "dest_address", "target_ip",
+    ),
+    "dst_port": (
+        "dst_port", "destination_port", "dpt", "dport", "server_port",
+        "dest_port",
+    ),
+    "out_bytes": (
+        "response_body_size", "resp_body_size", "sc_bytes", "bytes_out",
+        "sent_bytes", "out_bytes",
+    ),
+    "content_type": ("content_type", "mime_type", "cs_content_type"),
+    # 派生字段：由 ``ua_raw`` 现算（见 ua_probe），设备直接给值时也不覆盖
+    "ua_family": ("ua_family", "client_family"),
 }
 
 # 平台标准动作词表：巡检规则只认这六个值，厂商差异由两级机制抹平——
@@ -1354,17 +1384,26 @@ def _request_fields(stream: dict[str, Any]) -> list[str]:
     而指定列后服务端就只回请求的列；漏了时间列，巡检窗口、24h 时间线、
     「最近活跃」全部失效，且不报任何错。若配置把 ``ts`` 映射到了别的列（如
     ``occurred_at``），以映射为准、不再追加 ``timestamp``。
+
+    **32 列预算的分配顺序**：必填 + 时间列 + 来源列先占位，剩下的额度才给
+    复核字段。反过来做（先拼完再截断）会把 ``timestamp`` 截掉——那正是
+    「静默失效且不报错」的来源，加一列可选字段代价不该是丢掉时间窗。
     """
     mapping = stream.get("field_mapping") or {}
+    required = [str(f).strip() for f in (stream.get("required_fields") or [])
+                if str(f).strip()]
+    optional = [str(f).strip() for f in (stream.get("optional_fields") or [])
+                if str(f).strip() and str(f).strip() not in required]
+
+    def _graylog(name: str) -> str:
+        return mapping.get(name) or REQUEST_FIELD_ALIASES.get(name, name)
+
     out: list[str] = []
     has_time_col = False
-    for name in stream.get("required_fields") or []:
-        text = str(name).strip()
-        if not text:
-            continue
-        if text == "ts":                      # 平台的时间字段，无论映射到哪个列都算「有时间列」
+    for text in required:
+        if text == "ts":                  # 平台的时间字段，无论映射到哪个列都算「有时间列」
             has_time_col = True
-        graylog = mapping.get(text) or REQUEST_FIELD_ALIASES.get(text, text)
+        graylog = _graylog(text)
         if graylog and graylog not in out:
             out.append(graylog)
     # 时间列兜底：配置里没有任何时间字段时补 timestamp——真机指定列后只回请求的列，
@@ -1373,6 +1412,13 @@ def _request_fields(stream: dict[str, Any]) -> list[str]:
         out.append("timestamp")
     if "source" not in out and "src" not in out:
         out.append("source")
+    # 只剩「32 列 - 已占」的额度给复核字段，占满即止；缺了它们只是少几条查证信息。
+    for text in optional:
+        if len(out) >= 32:
+            break
+        graylog = _graylog(text)
+        if graylog and graylog not in out:
+            out.append(graylog)
     return out[:32]
 
 
@@ -1415,6 +1461,62 @@ def _apply_field_mapping(records: list[dict[str, Any]],
     return records
 
 
+def _derive_ua_family(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """从 ``ua_raw`` 派生 ``ua_family``（浏览器 / curl / python / 扫描器…）。
+
+    为什么在归一阶段派生、而不是写进 ``field_mapping``：映射表是「平台字段 ←
+    Graylog 列名」的反写，而这里是从一个已有字段**算**出来的第二个字段，
+    二者混在一起会让"设备少给一列"和"我们没算"看起来一样。
+
+    设备若自己给出了 ``ua_family``（pipeline 已清洗）就不覆盖——真机管道
+    可能比这份正则更懂自家客户端。
+    """
+    for record in records:
+        if str(_first(record, FIELD_ALIASES["ua_family"]) or "").strip():
+            continue
+        family = ua_probe.family_of(_first(record, FIELD_ALIASES["ua_raw"]))
+        if family:
+            record["ua_family"] = family
+    return records
+
+
+def _optional_stats(records: list[dict[str, Any]],
+                    stream: dict[str, Any]) -> tuple[list[str], dict[str, int]]:
+    """复核字段的填充情况：每个字段在多少条记录里有值。
+
+    与必填缺失率分开算：必填决定「这条流合不合格」，复核字段只回答
+    「这个设备到底给不给这一列」——后者是查证结论，不该拉低健康度。
+    """
+    required = stream.get("required_fields") or []
+    optional = [f for f in (stream.get("optional_fields") or []) if f not in required]
+    present = {f: 0 for f in optional}
+    for record in records:
+        for f in optional:
+            # 用别名取值而不是 record.get：三流设备各叫各的名字（response_status /
+            # sc_status），字段映射只覆盖设备特有列，通用别名仍要在这里生效，
+            # 否则「设备给了但列名不同」会被误报成「没给」。
+            if str(_first(record, FIELD_ALIASES.get(f, (f,))) or "").strip():
+                present[f] += 1
+    return optional, present
+
+
+def _field_census(records: list[dict[str, Any]], limit: int = 40) -> dict[str, int]:
+    """样本里真实出现过哪些列、各出现在多少条里。
+
+    在字段映射**之前**统计，所以给的是 Graylog 侧的原列名——这才是配置
+    ``field_mapping`` 时需要的答案（``r_args`` 还是 ``uri_query``）。内部
+    字段（``_stream`` 等）与空值不计，否则会冒出一堆 0 次列。
+    """
+    counts: dict[str, int] = {}
+    for record in records:
+        for key, value in record.items():
+            if key.startswith("_") or value in (None, ""):
+                continue
+            counts[key] = counts.get(key, 0) + 1
+    ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    return dict(ranked[:limit])
+
+
 def _derive_ip_layers(records: list[dict[str, Any]], verdict_cfg=None) -> list[dict[str, Any]]:
     """派生三层 IP 契约字段，供展示 / 溯源 / 研判；**不改 src_ip 主判定**。
 
@@ -1447,8 +1549,10 @@ def _derive_ip_layers(records: list[dict[str, Any]], verdict_cfg=None) -> list[d
 # 「试取」默认回看 30 分钟：比巡检窗口宽，用来区分「本轮恰好没消息」与「根本取不到」
 PROBE_WINDOW_MINUTES = 30
 PROBE_SAMPLE_FIELDS = ("timestamp", "ts", "source", "src_ip", "source_ip", "xff_ip",
-                       "xff_raw", "dst_ip", "username", "action", "severity", "url",
-                       "status_code", "stream", "ip_verdict", "src_ip_source",
+                       "xff_raw", "dst_ip", "dst_port", "username", "action",
+                       "severity", "url", "query", "method", "status_code",
+                       "content_type", "out_bytes", "ua_raw", "ua_family",
+                       "stream", "ip_verdict", "src_ip_source",
                        "src_ip_confidence", "spoof_reason")
 
 
@@ -1516,7 +1620,8 @@ def probe_stream(stream: dict[str, Any], *, cfg: PatrolConfig | None = None, db=
             "required": [str(x) for x in (schema.get("required") or [])],
         }
 
-    def _run(stream_id: str) -> tuple[list[dict[str, Any]], str, dict[str, Any], str]:
+    def _run(stream_id: str) -> tuple[list[dict[str, Any]], str, dict[str, Any], str,
+                                      dict[str, int]]:
         probe = dict(stream)
         probe["stream_id"] = stream_id
         args = build_search_arguments(client, probe, start, end, limit, cfg=cfg, schema=schema)
@@ -1524,24 +1629,33 @@ def probe_stream(stream: dict[str, Any], *, cfg: PatrolConfig | None = None, db=
             payload = parse_tool_result(client.call_tool(cfg.tool, args or {}))
         except McpError as exc:
             if not (args or {}).get("fields"):
-                return [], "", args or {}, str(exc)[:300]
+                return [], "", args or {}, str(exc)[:300], {}
             args = build_search_arguments(client, probe, start, end, limit,
                                           cfg=cfg, schema=schema, with_fields=False)
             try:
                 payload = parse_tool_result(client.call_tool(cfg.tool, args or {}))
             except McpError as retry_exc:
-                return [], "", args or {}, str(retry_exc)[:300]
-        return _derive_ip_layers(_apply_field_mapping(extract_records(payload), stream),
-                                 verdict_cfg), _raw_preview(payload), args or {}, ""
+                return [], "", args or {}, str(retry_exc)[:300], {}
+        raw_records = extract_records(payload)
+        # 列名普查必须在映射之前：映射会把 Graylog 列名 pop 掉换成平台名，
+        # 之后就再也看不出「设备原本把这列叫什么」了。
+        census = _field_census(raw_records)
+        records = _derive_ip_layers(_derive_ua_family(_apply_field_mapping(raw_records, stream)),
+                                    verdict_cfg)
+        return records, _raw_preview(payload), args or {}, "", census
 
-    records, raw, args, error = _run(str(stream.get("stream_id") or ""))
-    out.update({"fetched": len(records), "raw": raw, "error": error, "arguments": args})
+    records, raw, args, error, census = _run(str(stream.get("stream_id") or ""))
+    out.update({"fetched": len(records), "raw": raw, "error": error, "arguments": args,
+                "fields_present": census})
+    optional, optional_present = _optional_stats(records, stream)
+    out["optional_fields"] = optional
+    out["optional_present"] = optional_present
     out["sample"] = [
         {k: rec.get(k) for k in PROBE_SAMPLE_FIELDS if rec.get(k) not in (None, "")}
         for rec in records[:3]
     ]
     if not error:
-        c_records, c_raw, c_args, c_error = _run("")
+        c_records, c_raw, c_args, c_error, _c_census = _run("")
         out["control"] = {"arguments": c_args, "fetched": len(c_records),
                           "error": c_error, "raw": c_raw}
     return out
@@ -1571,21 +1685,40 @@ def _fetch_stream(client: McpHttpClient, stream: dict[str, Any], start: datetime
     try:
         result = client.call_tool(cfg.tool, arguments)
     except McpError as exc:
-        # 指定列被服务端拒（列名不在该流里、实现不认 fields 等）时退回不指定列：
-        # 少几列好过整批取不到，字段缺失率会在健康度里如实反映。
+        # 指定列被服务端拒（列名不在该流里、实现不认 fields 等）。三级降级：
+        # ① 先只摘掉复核字段重试——拒绝多半来自设备没有那一列，不该因此把
+        #    整份列过滤丢掉（丢了每轮要传回全部字段，既浪费又难排查）；
+        # ② 仍失败再退回不指定列，少几列好过整批取不到；
+        # ③ 都不行才是 error，让页面看见。
         if not (arguments or {}).get("fields"):
             status["error"] = str(exc)[:300]
             return [], status
-        logger.info("源 %s 指定 fields 被拒，改为不指定列重试：%s", stream["name"], exc)
-        arguments = build_search_arguments(client, stream, start, end, limit,
-                                           cfg=cfg, schema=schema, with_fields=False)
-        try:
-            result = client.call_tool(cfg.tool, arguments)
-        except McpError as retry_exc:
-            status["error"] = str(retry_exc)[:300]
-            return [], status
+        trimmed = dict(stream, optional_fields=[])
+        retry_args = build_search_arguments(client, trimmed, start, end, limit,
+                                            cfg=cfg, schema=schema)
+        if retry_args and retry_args.get("fields"):
+            logger.info("源 %s 指定列被拒，先去掉复核字段重试：%s", stream["name"], exc)
+            try:
+                result = client.call_tool(cfg.tool, retry_args)
+                arguments = retry_args
+                stream = trimmed
+                status["optional_skipped"] = "服务端拒收复核字段，本轮未请求"
+            except McpError:
+                result = None
+        else:
+            result = None
+        if result is None:
+            logger.info("源 %s 指定 fields 仍被拒，改为不指定列重试：%s", stream["name"], exc)
+            arguments = build_search_arguments(client, stream, start, end, limit,
+                                               cfg=cfg, schema=schema, with_fields=False)
+            try:
+                result = client.call_tool(cfg.tool, arguments)
+            except McpError as retry_exc:
+                status["error"] = str(retry_exc)[:300]
+                return [], status
     records = extract_records(parse_tool_result(result))
     _apply_field_mapping(records, stream)
+    _derive_ua_family(records)
     # 判定必须用调用方的配置（页面数据库配置），不能在这里回退 .env——
     # 否则配了可信代理却判不出 verdict_client_ip，后续 display_ip 拿不到真实客户端。
     _derive_ip_layers(records, verdict_cfg)
@@ -1612,6 +1745,12 @@ def _fetch_stream(client: McpHttpClient, stream: dict[str, Any], start: datetime
     status["required_fields"] = list(required)
     status["missing"] = missing
     status["missing_total"] = sum(missing.values())
+    # 复核字段单独统计，**不进 missing_total**：它们本来就是「有则更好」，
+    # 若与必填同分母，加一个设备没有的列就会把整条流判成 degraded，
+    # 看起来像故障，实际是查证信息——健康度只该反映契约，不该反映探针。
+    optional, optional_present = _optional_stats(records, stream)
+    status["optional_fields"] = optional
+    status["optional_present"] = optional_present
     status["schema_ok"] = schema_ok
     status["schema_bad"] = max(0, len(records) - schema_ok) if records else 0
     status["ts_fallback"] = ts_fallback

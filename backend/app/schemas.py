@@ -553,6 +553,9 @@ class PatrolStreamConfig(BaseModel):
     purpose: list[str] | None = None
     schema_version: str = Field(default="", max_length=16)
     required_fields: list[str] | None = None
+    # 复核字段：只请求、不计入契约健康度。用于查证「设备到底给不给这一列」
+    # （状态码、方法、查询串、目标 IP/端口、响应字节…），见 patrol_settings.DEFAULT_OPTIONAL
+    optional_fields: list[str] | None = None
     # 字段映射：平台契约字段 → Graylog 实际字段（如 username → employee_id）。
     # 取数按 Graylog 名请求列，取回后反写回平台名；不配则按内置别名/同名处理。
     field_mapping: dict[str, str] | None = None
@@ -605,7 +608,11 @@ class LogSourceUpdate(BaseModel):
     enabled: bool | None = None
     schema_version: str | None = Field(default=None, max_length=16)
     required_fields: list[str] | None = None
+    optional_fields: list[str] | None = None
     field_mapping: dict[str, str] | None = None
+    # 日志性质：alert / access。页面本来就在传，但 schema 一直没接——传了被
+    # 静默丢掉，勾选「访问类」save 成功却什么都没变，正是最容易误判的那种失效。
+    log_nature: str | None = Field(default=None, max_length=16)
     purpose: list[str] | None = None
 
 
