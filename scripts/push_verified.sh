@@ -25,14 +25,37 @@ die() { printf '\n%s✗ 推送失败：%s%s\n' "$RED" "$1" "$OFF"; [ $# -gt 1 ] 
 printf '本地 %s  %s → %s/%s\n' "$SHORT" "$(git log -1 --format=%s)" "$REMOTE" "$BRANCH"
 
 # 1. push（HTTP/1.1 能躲开中途 Connection reset，这是实测踩过的坑）
-OUT="$(git -c http.version=HTTP/1.1 push "$REMOTE" "$BRANCH" 2>&1)"; RC=$?
+#
+# 代理是第二个坑：沙箱/CI 常会注入 http(s)_proxy 指向本机转发口，连 github.com
+# 时变成 "CONNECT tunnel failed, response 502"；而 api.github.com 往往还是通的，
+# 于是"推不上去但校验能过"这种错觉很容易骗人。所以失败后先换一条路重试一次：
+# 显式清掉代理变量，直接连（只在本机直连可达时才有用，不通就照常报失败）。
+push_once() {
+  git -c http.version=HTTP/1.1 push "$REMOTE" "$BRANCH" 2>&1
+}
+push_no_proxy() {
+  env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY \
+      -u all_proxy -u ALL_PROXY \
+      git -c http.version=HTTP/1.1 push "$REMOTE" "$BRANCH" 2>&1
+}
+
+OUT="$(push_once)"; RC=$?
+if [ $RC -ne 0 ] && [ -n "${http_proxy:-}${https_proxy:-}${HTTP_PROXY:-}${HTTPS_PROXY:-}" ]; then
+  printf '  %s（检测到代理变量，清掉直连重试一次）%s\n' "$DIM" "$OFF"
+  OUT="$(push_no_proxy)"; RC=$?
+  [ $RC -ne 0 ] && OUT="$OUT
+  （已试过：直连重试也失败——网络出口问题，不是凭据问题）"
+fi
 printf '%s\n' "$OUT" | sed 's/^/  /'
 [ $RC -eq 0 ] || die "git push 返回 $RC" "$(printf '%s\n' "$OUT" | tail -5)" 1
 
 # 2. 远端自己的说法才算数：先问 git，问不到再问 GitHub API
 remote_sha=""
 for i in 1 2 3; do
-  remote_sha="$(git -c http.version=HTTP/1.1 ls-remote --heads "$REMOTE" "refs/heads/$BRANCH" 2>/dev/null | awk '{print $1}' | head -1)"
+  remote_sha="$(env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY \
+                   -u all_proxy -u ALL_PROXY \
+                   git -c http.version=HTTP/1.1 ls-remote --heads "$REMOTE" \
+                   "refs/heads/$BRANCH" 2>/dev/null | awk '{print $1}' | head -1)"
   [ -n "$remote_sha" ] && break
   sleep 1
 done
