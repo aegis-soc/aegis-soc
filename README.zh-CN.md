@@ -175,7 +175,7 @@ http://<平台地址>/api/v1/alerts/graylog?secret=你的GRAYLOG_WEBHOOK_SECRET
 
 👉 详见 [docs/graylog-config-guide.md](docs/graylog-config-guide.md)
 
-> 📐 **日志源与字段规范**：平台只与 Graylog 对接，四类源（ips / waf / ztna / nta）各一条归一化流，字段契约见 [docs/log-source-spec.md](docs/log-source-spec.md)；ztna 的 Graylog pipeline 规则与建流步骤见 [deploy/graylog](deploy/graylog/README.md)，可在「系统设置 → 数据源」页查看健康度。
+> 📐 **日志源与字段规范**：平台只与 Graylog 对接，四类源（ips / waf / ztna / nta）各一条归一化流，字段契约见 [docs/log-source-spec.md](docs/log-source-spec.md)；跨产品适配的字段需求清单（P0/P1/P2、名字可不同但语义不可缺）见 [docs/log-standard.md](docs/log-standard.md)；ztna 的 Graylog pipeline 规则与建流步骤见 [deploy/graylog](deploy/graylog/README.md)，可在「系统设置 → 数据源」页查看健康度。
 >
 > ⏱️ **分析页首轮冷启动**：登录行为分析与边界分析读的是本地预聚合表，首次部署或刚配置数据源时显示「数据生成中 / 尚未生成」属正常——Beat 每 5 分钟采集一次、首轮回填 30 天，稍等即有数据。边界分析需先在「数据接入 → 数据源」编辑对应源、**勾选「边界分析」用途并填好 Graylog stream_id**，否则采集器筛不到源（状态全 `-`）。完整排查路径见 [docs/edge-analysis.md](docs/edge-analysis.md)。
 
@@ -202,7 +202,7 @@ aegis-soc/
 ├── frontend/             # Vue3 + Element Plus + Vite
 ├── deploy/               # nginx.conf / my.cnf
 ├── scripts/              # install.sh（一键部署）/ smoke_test.py（部署后冒烟验收，仅标准库）
-├── docs/                 # install / deploy-cloud / verify / graylog / plugin-dev / api / security / architecture / blacklist-history / geoip / ai-inspection / graylog-patrol / chat-nlq / i18n / lba-design / lba-api / log-source-spec / edge-analysis / user-manual
+├── docs/                 # install / deploy-cloud / verify / graylog / plugin-dev / api / security / architecture / blacklist-history / geoip / ai-inspection / graylog-patrol / chat-nlq / i18n / lba-design / lba-api / log-source-spec / log-standard / edge-analysis / user-manual
 ├── .github/workflows/    # ci.yml（编译+测试+构建+编排校验）、release.yml（tag 触发多架构镜像发布）
 ├── docker-compose.yml
 ├── .env.example
