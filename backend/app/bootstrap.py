@@ -119,6 +119,8 @@ def _create_missing_tables() -> None:
     ensure_columns(engine, "patrol_candidate",
                    {"history": "JSON NULL", "samples": "JSON NULL",
                     "evidence": "JSON NULL"})
+    # 执行流水：缺列时「进度」整块不可见（且 running 状态的 run 无法落步骤）
+    ensure_columns(engine, "patrol_run", {"steps": "JSON NULL"})
     # 设备台账二级平台 / 三级入口：老库补列，缺列时概览读不到子分类（回退为未识别）
     ensure_columns(engine, "lba_device_registry",
                    {"platform": "VARCHAR(16) NULL", "channel": "VARCHAR(16) NULL"})

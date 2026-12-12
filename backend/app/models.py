@@ -508,6 +508,10 @@ class PatrolRun(Base):
     blocked: Mapped[int] = mapped_column(Integer, nullable=False, default=0)          # 实际下发数（P0 恒为 0）
     # streams / rules / skipped / errors 等结构化摘要，前端直接渲染，不必反推
     summary: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    # 执行流水：每步「做了什么、扫了多少条」，页面折叠面板按原样渲染。
+    # 与 summary 分开存：流水在巡检**过程中**就会追加并落库（页面能看进度），
+    # 而 summary 是结束后一次成型——混在一列里会被后半段的赋值覆盖掉前半段的步骤。
+    steps: Mapped[Any | None] = mapped_column(JSON, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)

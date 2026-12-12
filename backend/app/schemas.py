@@ -533,6 +533,8 @@ class PatrolRunOut(_Out):
     would_block: int
     blocked: int
     summary: Any = None
+    # 执行流水（折叠面板）：[{i, ms, phase, level, msg}]，按发生顺序
+    steps: Any = None
     error: str | None = None
     created_by: str | None = None
     created_at: datetime

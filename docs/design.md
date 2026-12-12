@@ -240,6 +240,15 @@ Graylog 原始列 → ① field_mapping(平台字段→厂商列, 页面可配)
 
 账号维度（访问类，只提示不封 IP）：`acct_multi_ip` / `acct_multi_ua` / `acct_auth_burst` / `acct_cross_domain`。
 
+**执行日志**：`patrol_run.steps`（JSON）按顺序记每一步（`{i, ms, phase, level, msg}`），
+`summary.rule_scan` 记每条规则的 `{scope, scanned, unit, hits}`，`summary.scan` 记
+`{records, alert, access, with_url, streams, skipped{no_ip,proxy,non_public,whitelist}}`。
+规则作用域由 `RULE_SCOPE` 映射（`stream:IPS` / `alert` / `with_url` / `access` / `ledger`），
+所以「未扫到」（`scanned=0`）能区分「没取到列」与「日志干净」——这是解释「候选 0」的唯一依据。
+`run` 一开始写成 `status=running` 并提前 commit，之后每阶段追加流水再提交，页面轮询
+`/patrols/latest` 即可看到进度；任何未预料异常由兜底改写成 `failed` 并保留流水。
+列表接口不返回 `steps`（20 份流水只是白占带宽），详情与 latest 才带。
+
 每条规则带 `weight / desc / threshold`，页面悬停与「规则说明」弹层直接展示；候选的**证据**
 （命中的路径 / 载荷片段 / XFF 原值 / 账号列表）按规则分桶存进 `patrol_candidate.evidence`，
 展开行即可核对。巡检结束可写一条汇总告警（`source_system=patrol`）并推飞书卡片，

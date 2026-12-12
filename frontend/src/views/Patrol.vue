@@ -18,6 +18,14 @@
       :description="t('patrol.empty.desc')"
       style="margin-bottom: 16px"
     />
+    <!-- running 是本轮正在跑（手动或定时）：不能当成错误刷红条，
+         只提示「进行中 + 停在哪一步」，进度明细在下方执行日志里 -->
+    <el-alert
+      v-else-if="isRunning" type="info" show-icon :closable="false"
+      :title="t('patrol.exec.runningTitle')"
+      :description="lastStepMsg || t('patrol.exec.runningDesc')"
+      style="margin-bottom: 16px"
+    />
     <el-alert
       v-else-if="run.status !== 'ok'" :type="run.status === 'skipped' ? 'warning' : 'error'"
       show-icon :closable="false" :title="statusText(run.status)"
@@ -73,6 +81,57 @@
           <div class="stat-value">0</div>
           <div class="stat-hint">{{ t('patrol.stat.blockedHint') }}</div>
         </div>
+      </div>
+
+      <!-- 执行日志：默认收起，点标题才展开。巡检是个黑盒——页面上只有「候选 8」时，
+           没人回答得了「18 条规则跑没跑」「URL 规则扫了几条」；「候选 0」到底是日志
+           干净还是压根没扫到，也只能靠这张表解释。 -->
+      <div class="table-card exec-card" style="margin-bottom: 16px">
+        <el-collapse v-model="execOpen" class="exec-collapse">
+          <el-collapse-item name="exec">
+            <template #title>
+              <span class="exec-title">{{ t('patrol.exec.title') }}</span>
+              <span class="exec-sum">{{ execSummary }}</span>
+              <el-tag v-if="isRunning" size="small" type="warning" effect="plain"
+                      style="margin-left: 8px">{{ t('patrol.status.running') }}</el-tag>
+            </template>
+            <div class="exec-meta">
+              <span v-for="chip in scanChips" :key="chip" class="exec-chip">{{ chip }}</span>
+            </div>
+            <div class="exec-sub">{{ t('patrol.exec.rulesHint') }}</div>
+            <el-table :data="ruleScan" size="small" max-height="320" class="exec-rules"
+                      :row-class-name="ruleRowClass">
+              <el-table-column :label="t('patrol.exec.ruleName')" min-width="220">
+                <template #default="{ row }">
+                  <span>{{ row.name }}</span>
+                  <el-tag v-if="row.kind === 'account'" size="small" type="warning"
+                          effect="plain" style="margin-left: 6px">{{ t('patrol.exec.accountTag') }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="scope" :label="t('patrol.exec.scope')" width="150" />
+              <el-table-column :label="t('patrol.exec.scanned')" width="130" align="right">
+                <template #default="{ row }">
+                  <span v-if="row.scanned" class="mono">{{ row.scanned.toLocaleString() }} {{ row.unit }}</span>
+                  <span v-else class="exec-zero">{{ t('patrol.exec.notScanned') }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column :label="t('patrol.exec.hits')" width="90" align="right">
+                <template #default="{ row }">
+                  <span :class="{ 'exec-hit': row.hits }">{{ row.hits || '—' }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column prop="weight" :label="t('patrol.exec.weight')" width="72" align="right" />
+            </el-table>
+            <div class="exec-sub" style="margin-top: 14px">{{ t('patrol.exec.traceHint') }}</div>
+            <div ref="execLogRef" class="exec-log">
+              <div v-for="s in steps" :key="s.i" class="exec-line" :class="'lv-' + s.level">
+                <span class="exec-ms">+{{ (s.ms / 1000).toFixed(2) }}s</span>
+                <span class="exec-msg">{{ s.msg }}</span>
+              </div>
+              <div v-if="!steps.length" class="exec-none">{{ t('patrol.exec.empty') }}</div>
+            </div>
+          </el-collapse-item>
+        </el-collapse>
       </div>
 
       <div class="table-card" style="margin-bottom: 16px">
@@ -728,7 +787,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -837,6 +896,53 @@ const shapeNotes = computed(() => (summary.value.shape_observe
     ip: n.ip, n: n.observed, targets: n.targets, ports: n.ports, domains: n.domains,
   })),
 })))
+
+// ---- 执行日志（默认收起，点标题才展开）----
+// 巡检是黑盒：页面上只有「候选 8」时，没人回答得了「22 条规则跑没跑、URL 规则
+// 扫了几条」。「候选 0」到底是日志干净还是压根没扫到，也只能靠这张表解释。
+const execOpen = ref([])          // 空 = 全部收起；手动巡检时自动展开看进度
+const execLogRef = ref(null)
+const isRunning = computed(() => run.value?.status === 'running')
+const steps = computed(() => run.value?.steps || [])
+const ruleScan = computed(() => summary.value.rule_scan || [])
+const hitRuleCount = computed(() => ruleScan.value.filter((r) => r.hits).length)
+const execSummary = computed(() => t('patrol.exec.summary', {
+  rules: ruleScan.value.length, hits: hitRuleCount.value, steps: steps.value.length,
+}))
+const lastStepMsg = computed(() => {
+  const last = steps.value[steps.value.length - 1]
+  return last ? `+${(last.ms / 1000).toFixed(2)}s  ${last.msg}` : ''
+})
+// 扫描量：把「送了 / 判了 / 没判」拆开看。「拉了 3000 条只判了 40 条」是最容易
+// 被误读的状态，跳过原因必须单列，否则看起来跟「设备没数据」一模一样。
+const scanChips = computed(() => {
+  const s = summary.value.scan
+  if (!s || !s.records) return []
+  const chips = [t('patrol.exec.chipRecords', { n: s.records.toLocaleString() })]
+  chips.push(t('patrol.exec.chipSplit', {
+    alert: (s.alert || 0).toLocaleString(), access: (s.access || 0).toLocaleString(),
+  }))
+  chips.push(t('patrol.exec.chipUrl', { n: (s.with_url || 0).toLocaleString() }))
+  const skip = s.skipped || {}
+  const total = Object.values(skip).reduce((a, b) => a + b, 0)
+  if (total) {
+    const detail = []
+    if (skip.no_ip) detail.push(t('patrol.exec.skipNoIp', { n: skip.no_ip }))
+    if (skip.proxy) detail.push(t('patrol.exec.skipProxy', { n: skip.proxy }))
+    if (skip.non_public) detail.push(t('patrol.exec.skipPrivate', { n: skip.non_public }))
+    if (skip.whitelist) detail.push(t('patrol.exec.skipWhite', { n: skip.whitelist }))
+    chips.push(t('patrol.exec.chipSkip', { n: total, detail: detail.join(' / ') }))
+  }
+  return chips
+})
+function ruleRowClass({ row }) { return row.hits ? 'exec-row-hit' : '' }
+// 运行中让日志跟着走：新增一行就滚到底，否则看到的水远是第一条
+watch(() => steps.value.length, async () => {
+  if (!execOpen.value.includes('exec')) return
+  await nextTick()
+  const el = execLogRef.value
+  if (el) el.scrollTop = el.scrollHeight
+})
 
 // 规则名由后端给出（r.name 已是可读中文），本地只维护「处置预判」枚举
 const RULE_TYPE = {
@@ -947,13 +1053,26 @@ async function loadRuns() {
 
 async function doRun() {
   running.value = true
+  // 自动展开执行日志：不展开的话「进度」等于没有——人点了按钮却看不到在跑什么
+  if (!execOpen.value.includes('exec')) execOpen.value = [...execOpen.value, 'exec']
+  // POST 是同步的（一轮通常几秒，取数慢时会几十秒），期间另开轮询读 latest，
+  // 页面才能看到「正在取哪条流」。POST 返回就必须停——否则会一直打接口。
+  const poller = setInterval(async () => {
+    try {
+      const latest = await api.patrolLatest()
+      if (latest && latest.status === 'running') run.value = latest
+    } catch (e) { /* 轮询失败不影响主请求 */ }
+  }, 900)
   try {
     run.value = await api.patrolRun()
     ElMessage.success(t('patrol.toast.done', { fetched: run.value.fetched, n: run.value.candidate_count }))
     loadRuns()
   } catch (e) {
     if (e?.response?.status !== 401) ElMessage.error(e?.message || t('patrol.toast.failed'))
-  } finally { running.value = false }
+  } finally {
+    clearInterval(poller)
+    running.value = false
+  }
 }
 
 function streamTitle(id) {
@@ -1154,4 +1273,25 @@ onMounted(async () => {
 .shape-form-row { padding: 8px 0 2px; border-bottom: 1px dashed var(--el-border-color-lighter); }
 .shape-form-row:last-child { border-bottom: none; }
 .shape-form-title { font-size: 12px; font-weight: 600; color: var(--el-text-color-regular); margin-bottom: 6px; }
+/* 执行日志：默认收起，点标题展开。终端风格固定深底——日志用浅底看不清层级 */
+.exec-card { padding: 10px 16px; }
+.exec-collapse { border: none; }
+.exec-collapse :deep(.el-collapse-item__header) { border: none; height: auto; padding: 2px 0; font-size: 13px; }
+.exec-collapse :deep(.el-collapse-item__wrap) { border: none; }
+.exec-collapse :deep(.el-collapse-item__content) { padding-bottom: 6px; }
+.exec-title { font-weight: 600; }
+.exec-sum { font-size: 12px; font-weight: 400; color: var(--el-text-color-secondary); margin-left: 10px; }
+.exec-meta { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 10px; }
+.exec-chip { font-size: 11px; color: var(--el-text-color-regular); background: var(--el-fill-color-light); border-radius: 10px; padding: 2px 9px; }
+.exec-sub { font-size: 12px; color: var(--el-text-color-secondary); margin-bottom: 6px; }
+.exec-zero { font-size: 11px; color: var(--el-color-warning); }
+.exec-hit { font-weight: 600; color: var(--el-color-danger); }
+:deep(.exec-row-hit) { background: var(--el-color-danger-light-9); }
+.exec-log { background: #1e1e1e; color: #d4d4d4; border-radius: 6px; padding: 8px 10px; max-height: 260px; overflow: auto; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.7; }
+.exec-line { display: flex; gap: 10px; }
+.exec-ms { flex: 0 0 60px; text-align: right; color: #6a9955; }
+.exec-msg { flex: 1; word-break: break-all; }
+.exec-line.lv-warn .exec-msg { color: #dcdcaa; }
+.exec-line.lv-error .exec-msg { color: #f48771; }
+.exec-none { color: #808080; }
 </style>

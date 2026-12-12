@@ -297,6 +297,33 @@ SOURCE_LABELS: dict[str, str] = {
     "API": "外部 API",
 }
 
+# 规则 → 它到底「扫的是哪一批日志」。这张表让「命中 0」可解释：
+# 三条 URL 规则扫 0 条，说明本轮没取到 url / query 列（字段映射问题），
+# 不是「没人访问后门」；ip_multi_account 扫 0 条说明没有访问类数据源。
+# 没有这层对应关系，页面上只能看到一排 0，人会把「没扫到」误读成「很干净」。
+RULE_SCOPE: dict[str, tuple[str, str]] = {
+    "ips_observed": ("stream:IPS", "IPS 告警日志"),
+    "waf_observed": ("stream:WAF", "WAF 日志"),
+    "waf_reject": ("stream:WAF", "WAF 日志"),
+    "bruteforce_login": ("stream:WAF", "WAF 日志"),
+    "waf_spoofed": ("stream:WAF", "WAF 日志"),
+    "high_freq": ("alert", "告警类日志"),
+    "multi_stream": ("alert", "告警类日志"),
+    "intel_hit": ("alert", "告警类日志"),
+    "scan_sensitive_file": ("with_url", "带 URL 的告警日志"),
+    "scan_multi_vector": ("with_url", "带 URL 的告警日志"),
+    "scan_dir_bruteforce": ("with_url", "带 URL 的告警日志"),
+    "scan_db_panel": ("with_url", "带 URL 的告警日志"),
+    "webshell_access": ("with_url", "带 URL 的告警日志"),
+    "web_attack_payload": ("with_url", "带 URL 的告警日志"),
+    # 跨窗规则的原料是每轮留痕（IP 快照），不是日志条数——量纲不同，单位单列
+    "slow_scan": ("ledger", "24h 留痕 IP"),
+    "slow_bruteforce": ("ledger", "24h 留痕 IP"),
+    "persistent_source": ("ledger", "24h 留痕 IP"),
+    "ip_multi_account": ("access", "访问类日志"),
+}
+ACCOUNT_SCOPE_LABEL = "访问类日志"
+
 HIGH_FREQ_THRESHOLD = 50   # 同一 IP 在本窗口内的日志条数
 WAF_REJECT_THRESHOLD = 5   # 同一 IP 窗口内 WAF REJECT 次数
 BRUTE_LOGIN_THRESHOLD = 10 # 同一 IP 窗口内登录页 REJECT 次数
@@ -431,6 +458,60 @@ def rule_catalog(thresholds: dict[str, dict[str, int]] | None = None
         "ip": [rule_meta(key, thresholds) for key in RULES],
         "account": [rule_meta(key, thresholds) for key in ACCOUNT_RULES],
     }
+
+
+def empty_scan_stat() -> dict[str, Any]:
+    """本轮「扫了什么、扫了多少」的计数器。只统计，**不参与判定**。
+
+    与 ``fetched``（拉取条数）的区别：这里数的是**过了地址校验、真正送进规则**
+    的记录；无源 IP / 私网代理 / 非公网 / 白名单那些在 ``skipped`` 里单列。
+    「拉了 3000 条但只判了 40 条」是最容易被误读的状态，必须能拆开看。
+    """
+    return {
+        "records": 0,      # 参与判定的日志条数（已裁剪到新增区间）
+        "alert": 0,        # 其中告警类
+        "access": 0,       # 其中访问类
+        "with_url": 0,     # 告警类里带 url / query 的（URL 规则的全部原料）
+        "streams": {},     # 按流分：IPS / WAF / ZTNA / NTA ...
+        "skipped": {"no_ip": 0, "proxy": 0, "non_public": 0, "whitelist": 0},
+    }
+
+
+def _rule_scanned(scope: str, scan: dict[str, Any], ledger_ips: int) -> tuple[int, str]:
+    """规则作用域的扫描量：(数量, 单位)。"""
+    if scope.startswith("stream:"):
+        return int(scan["streams"].get(scope.split(":", 1)[1], 0)), "条"
+    if scope in {"alert", "access", "with_url"}:
+        return int(scan.get(scope, 0)), "条"
+    if scope == "ledger":
+        return ledger_ips, "个 IP"
+    return int(scan.get("records", 0)), "条"
+
+
+def rule_scan_rows(scan: dict[str, Any], ledger_ips: int,
+                   rule_hits: dict[str, int],
+                   account_rule_hits: dict[str, int]) -> list[dict[str, Any]]:
+    """逐条规则「扫了多少条、命中几个」——页面执行日志里的规则表。
+
+    命中 0 也保留：**这正是这张表的价值**。看到「WebShell 访问：扫 0 条」就
+    知道本轮没取到 url 列，而不是真的没人访问后门；看到「扫 1200 条、命中 0」
+    才说明规则没问题、是日志干净。两者处置完全不同。
+    """
+    rows: list[dict[str, Any]] = []
+    for key, (name, weight, _desc) in RULES.items():
+        scope, scope_label = RULE_SCOPE.get(key, ("alert", "告警类日志"))
+        scanned, unit = _rule_scanned(scope, scan, ledger_ips)
+        rows.append({"key": key, "name": name, "weight": weight, "kind": "ip",
+                     "scope": scope_label, "scanned": scanned, "unit": unit,
+                     "hits": int(rule_hits.get(key, 0))})
+    for key, (name, weight, _desc) in ACCOUNT_RULES.items():
+        scanned, unit = _rule_scanned("access", scan, ledger_ips)
+        rows.append({"key": key, "name": name, "weight": weight, "kind": "account",
+                     "scope": ACCOUNT_SCOPE_LABEL, "scanned": scanned, "unit": unit,
+                     "hits": int(account_rule_hits.get(key, 0))})
+    # 命中的排前面（同分保持规则表原序）：值班员第一屏只看「这轮到底中了什么」
+    rows.sort(key=lambda r: 0 if r["hits"] else 1)
+    return rows
 
 
 DEFAULT_STREAMS: list[dict[str, str]] = [
@@ -1087,6 +1168,7 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                      ledger: dict[str, dict[str, Any]] | None = None,
                      thresholds: dict[str, dict[str, int]] | None = None,
                      shape_diag: dict[str, Any] | None = None,
+                     scan: dict[str, Any] | None = None,
                      ) -> tuple[list[Candidate], int]:
     """把「告警类」日志压成「IP -> 原因」；返回 (候选列表, 被忽略的非公网条数)。
 
@@ -1114,6 +1196,10 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
     ``thresholds``：形状规则（IPS 未阻断 / WAF 放行）的页面配置阈值；不传则用
     默认值，脚本与测试直接调用也能正常判定。``shape_diag``：形状规则的诊断输出
     （看到多少条、多少源达标、谁差在哪个维度），只用于页面展示与调参。
+
+    ``scan``：本轮扫描量计数器（见 :func:`empty_scan_stat`）。**跳过原因也要数**：
+    「拉了 3000 条、只判了 40 条」和「只拉了 40 条」是完全不同的两种状况，
+    不拆开看就会把「白名单/内网刷屏」误当成「设备没数据」。
     """
     natures = _natures(stream_nature)
     bucket: dict[str, Candidate] = {}
@@ -1123,8 +1209,15 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
     verdict_cfg = verdict_cfg or ip_verdict.load_config()
 
     for record in items:
+        if scan is not None:
+            scan["records"] += 1
+            _sname = str(record.get("_stream") or record.get("stream") or "").upper()
+            if _sname:
+                scan["streams"][_sname] = scan["streams"].get(_sname, 0) + 1
         raw_ip = str(_first(record, FIELD_ALIASES["ip"]) or "").strip()
         if not raw_ip:
+            if scan is not None:
+                scan["skipped"]["no_ip"] += 1
             continue
         ip_value, is_proxy = ip_verdict.display_ip(record, verdict_cfg, raw_ip=raw_ip)
         if not ip_value:
@@ -1134,16 +1227,22 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
             if proxy_stats is not None:
                 proxy_stats["count"] += 1
                 proxy_stats["ips"][ip_value] = proxy_stats["ips"].get(ip_value, 0) + 1
+            if scan is not None:
+                scan["skipped"]["proxy"] += 1
             continue
         check = validate_ioc("IP", ip_value)
         if not check.ok:
             # 内网/环回/保留地址在三流日志里占比很高（内部扫描、健康检查），
             # 它们不允许被封禁，计入摘要即可，不占候选列表。
             ignored_non_public += 1
+            if scan is not None:
+                scan["skipped"]["non_public"] += 1
             continue
 
         ip = check.normalized or ip_value
         if raw_ip in whitelist or ip in whitelist:
+            if scan is not None:
+                scan["skipped"]["whitelist"] += 1
             continue    # 白名单（监控探针等）：既不进候选也不计非公网数
         stream = str(record.get("_stream") or record.get("stream") or "").upper()
         severity = parse_severity(_first(record, FIELD_ALIASES["severity"]))
@@ -1161,10 +1260,14 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         # 归类只吃 url_value，注释写着「路径 + query 一起归类」但根本没拼——参数
         # 里的探针（?s=/index/\think\app）既进不了类别，也留不下证据。
         full_url = url_payload.join_url(url_value, query_value)
+        if scan is not None and (url_value or query_value):
+            scan["with_url"] += 1
 
         if _nature_of_stream(stream, natures) == "access":
             # 访问类（全量访问日志）：不按 IP 计数、不进 IP 候选，只记
             # 「源 IP → 账号集合」供撞库判定；账号研判在 build_account_findings。
+            if scan is not None:
+                scan["access"] += 1
             stat = access_ip.get(ip)
             if stat is None:
                 stat = access_ip[ip] = {
@@ -1182,6 +1285,8 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                 stat["accounts"].add(account)
             continue
 
+        if scan is not None:
+            scan["alert"] += 1
         candidate = bucket.get(ip)
         if candidate is None:
             candidate = Candidate(ip=ip, first_seen=seen_at, last_seen=seen_at)
@@ -2649,11 +2754,64 @@ def _notify_run(db: Session, run: PatrolRun, candidates: list[Candidate],
     return info
 
 
+TRACE_MAX_STEPS = 200     # 单轮流水上限：正常 30~40 步，异常刷屏时保留尾部
+
+
+class PatrolTrace:
+    """巡检执行流水：第几步、做了什么、扫/取了多少。
+
+    为什么要落库而不是只写 logger：logger 里的东西运营看不到、也留不下来。
+    页面上只有一个「候选 8」时，没人回答得了「18 条规则跑没跑」「URL 规则扫了
+    几条」——「候选 0」到底是日志干净还是压根没扫到，全靠这条流水解释。
+    """
+    __slots__ = ("started", "steps")
+
+    def __init__(self, started: float) -> None:
+        self.started = started
+        self.steps: list[dict[str, Any]] = []
+
+    def add(self, msg: str, *, phase: str = "stage", level: str = "info",
+            **extra: Any) -> None:
+        item: dict[str, Any] = {
+            "i": len(self.steps) + 1,
+            "ms": int((time.monotonic() - self.started) * 1000),
+            "phase": phase, "level": level, "msg": msg[:400],
+        }
+        if extra:
+            item.update(extra)
+        self.steps.append(item)
+        # 刷屏保护：留下最近的一段，早期步骤对排查已经没意义（结尾有汇总）
+        if len(self.steps) > TRACE_MAX_STEPS:
+            del self.steps[: len(self.steps) - TRACE_MAX_STEPS]
+
+
+def _flush_trace(db: Session, run: PatrolRun, trace: PatrolTrace) -> None:
+    """把流水写回 run 并提交，让页面在巡检**过程中**就能看到进度。
+
+    必须 commit 而不是 flush：页面轮询走的是另一个 session，flush 的内容在
+    别人事务里不可见，进度就永远是空的。一轮只多十几次写，相对取数可忽略。
+    """
+    if run.id is None:
+        return
+    # 必须复制成新 list：直接 run.steps = trace.steps 是同一个对象，
+    # SQLAlchemy 判定「没变」而不落库——进度会一直停在第一条。
+    run.steps = list(trace.steps)
+    try:
+        db.commit()
+    except Exception as exc:          # 流水写失败绝不能拖死判定
+        logger.warning("巡检流水写入失败（不影响判定）：%s", exc)
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+
 def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system",
                now: datetime | None = None, client: McpHttpClient | None = None,
                cfg: PatrolConfig | None = None) -> PatrolRun:
     """执行一轮只读巡检并落库；任何异常都转成 run.status，不向上抛。"""
     started = time.monotonic()
+    trace = PatrolTrace(started)
     now = now or utcnow()
     cfg = cfg or load_config(db)
     # 一轮只加载一次判定配置：取数时判定的字段和后面聚合用的口径必须一致
@@ -2662,260 +2820,379 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
     start, end, agg_start, gap_seconds = _window(db, now, cfg)
 
     run = PatrolRun(
-        trigger=trigger, mode=mode, status="ok",
+        # 一开始就置 running：页面轮询能立刻看到「正在跑、跑到哪一步」，
+        # 结束再改 ok/degraded/failed。历史实现只有终态，过程中完全不可见。
+        trigger=trigger, mode=mode, status="running",
         window_start=start, window_end=end, created_by=created_by,
     )
+    thr = cfg.thresholds or {}
+    thr_text = " · ".join(
+        f"{'IPS' if key.startswith('ips') else 'WAF'} "
+        f"{val.get('targets', 0)}/{val.get('ports', 0)}/"
+        f"{val.get('domains', 0)}/{val.get('hits', 0)}"
+        for key, val in thr.items())
+    trace.add(f"开始巡检（{'手动' if trigger == 'manual' else '定时'}"
+              f"{' · ' + created_by if created_by else ''}）：窗口 "
+              f"{start:%m-%d %H:%M} → {end:%H:%M}（UTC），回看重叠 {cfg.overlap}s",
+              phase="start")
+    trace.add(f"配置：{len(cfg.streams)} 个数据源 · 模式 {mode} · 单轮上限 "
+              f"{cfg.max_records} 条" + (f" · 阈值 {thr_text}" if thr_text else ""),
+              phase="config")
 
     # 未配置 MCP 时不报错、不刷屏：记一条 skipped，页面能看出"还没接上"
     if not cfg.configured:
         run.status = "skipped"
         run.error = "尚未配置 Graylog MCP 地址（日志巡检 → MCP 配置）"
+        trace.add("跳过：尚未配置 Graylog MCP 地址，未读取任何日志",
+                  phase="skip", level="warn")
         run.summary = {
             "note": "P0 dry-run：未配置 MCP，未读取任何日志",
             "streams": [], "rules": [], "decisions": {},
             "account_rules": [], "accounts": [], "account_total": 0,
+            "rule_scan": [], "scan": empty_scan_stat(),
         }
         run.duration_ms = int((time.monotonic() - started) * 1000)
+        run.steps = list(trace.steps)
         db.add(run)
         db.commit()
         return run
 
-    client = client or build_client(cfg)
-    records: list[dict[str, Any]] = []
-    stream_status: list[dict[str, Any]] = []
-    configured = 0
-    for stream in cfg.streams:
-        if stream.get("enabled") is False:
+    # run_id 只用于异常兜底：失败时要把「停在哪一步」写回同一条记录
+    run_id: int | None = None
+    try:
+        # 先落一条 running 拿到 id：页面在巡检过程中就能轮询到流水逐条出现。
+        # 这是本轮唯一一次「为看进度而提前提交」，失败也保留——正是执行日志的意义。
+        db.add(run)
+        db.commit()
+        run_id = run.id
+
+        client = client or build_client(cfg)
+        records: list[dict[str, Any]] = []
+        stream_status: list[dict[str, Any]] = []
+        configured = 0
+        for stream in cfg.streams:
+            label = stream.get("label") or stream["name"]
+            if stream.get("enabled") is False:
+                items, status = _fetch_stream(client, stream, start, end, cfg.max_records, cfg,
+                                              verdict_cfg=verdict_cfg)
+                stream_status.append(status)
+                trace.add(f"数据源 {label}：跳过（{status.get('skipped') or '已禁用'}）",
+                          phase="fetch", level="warn", stream=stream["name"], fetched=0)
+                _flush_trace(db, run, trace)
+                continue
+            if stream.get("stream_id") or stream.get("query"):
+                configured += 1
+            began = time.monotonic()
             items, status = _fetch_stream(client, stream, start, end, cfg.max_records, cfg,
                                           verdict_cfg=verdict_cfg)
+            cost = int((time.monotonic() - began) * 1000)
+            records.extend(items)
             stream_status.append(status)
-            continue
-        if stream.get("stream_id") or stream.get("query"):
-            configured += 1
-        items, status = _fetch_stream(client, stream, start, end, cfg.max_records, cfg,
-                                      verdict_cfg=verdict_cfg)
-        records.extend(items)
-        stream_status.append(status)
-    raw_fetched = len(records)
-    # 取数回看了 60 秒重叠段，统计只认新增区间：否则每轮重复计入，
-    # 24h 累计虚增 20%，阈值实际被拉低，容易误封。
-    records, clipped = _clip_to_new(records, agg_start, end)
-    if raw_fetched and not records:
-        # 取到了日志却全被裁掉：要么本轮确实没有新事件（重叠段有旧日志），
-        # 要么设备时钟漂移导致时间戳整体偏早。后者会让巡检静默失效，必须留痕。
-        logger.warning(
-            "本轮 %s 条日志全部落在取数重叠段之前（agg_start=%s），未参与判定；"
-            "若持续出现请检查设备时钟与 Graylog 时间字段", raw_fetched, agg_start,
-        )
+            if status.get("error"):
+                trace.add(f"数据源 {label}：取数失败 · {status['error']}", phase="fetch",
+                          level="error", stream=stream["name"], fetched=0, cost_ms=cost)
+            else:
+                tail = "（达到单轮上限，窗口内后续日志未读）" if status.get("truncated") else ""
+                trace.add(f"数据源 {label}：取回 {status.get('fetched', 0):,} 条 · "
+                          f"{cost} ms{tail}", phase="fetch", stream=stream["name"],
+                          fetched=int(status.get("fetched", 0) or 0), cost_ms=cost)
+            _flush_trace(db, run, trace)
+        raw_fetched = len(records)
+        # 取数回看了 60 秒重叠段，统计只认新增区间：否则每轮重复计入，
+        # 24h 累计虚增 20%，阈值实际被拉低，容易误封。
+        records, clipped = _clip_to_new(records, agg_start, end)
+        if clipped:
+            trace.add(f"区间裁剪：{raw_fetched:,} → {len(records):,} 条（{clipped:,} 条落在"
+                      f"上一轮重叠段，不重复计入）", phase="clip", level="warn",
+                      fetched=len(records), clipped=clipped)
+        else:
+            trace.add(f"区间裁剪：{len(records):,} 条全部落在新增区间", phase="clip",
+                      fetched=len(records))
+        _flush_trace(db, run, trace)
+        if raw_fetched and not records:
+            # 取到了日志却全被裁掉：要么本轮确实没有新事件（重叠段有旧日志），
+            # 要么设备时钟漂移导致时间戳整体偏早。后者会让巡检静默失效，必须留痕。
+            logger.warning(
+                "本轮 %s 条日志全部落在取数重叠段之前（agg_start=%s），未参与判定；"
+                "若持续出现请检查设备时钟与 Graylog 时间字段", raw_fetched, agg_start,
+            )
 
-    errors = [s for s in stream_status if s.get("error")]
-    # 值映射与白名单按流配置下发：厂商数字枚举在这里翻译成标准词表，
-    # 监控探针等可信地址在这里排除。
-    action_maps = {s["name"]: (s.get("value_mapping") or {})
-                   for s in cfg.streams if s.get("value_mapping")}
-    ip_whitelist = {ip.strip() for s in cfg.streams
-                    for ip in (s.get("ip_whitelist") or []) if ip.strip()}
-    proxy_stats: dict[str, Any] = {"count": 0, "ips": {}}
-    natures = {str(s["name"]).upper(): str(s.get("log_nature") or "alert")
-               for s in cfg.streams}
-    ledger: dict[str, dict[str, Any]] = {}
-    # 「有告警但没拦」两条规则的诊断：本轮看到多少条、多少源达标、谁没达标。
-    # 没有这个数字，口径收紧之后页面只会显示「候选 0」，人分不清是「真没攻击」
-    # 还是「阈值定高了」——调参全靠猜。
-    shape_diag: dict[str, Any] = {}
-    candidates, ignored_non_public = build_candidates(
-        records, end, action_maps=action_maps, ip_whitelist=ip_whitelist,
-        verdict_cfg=verdict_cfg, proxy_stats=proxy_stats, stream_nature=natures,
-        ledger=ledger, thresholds=cfg.thresholds, shape_diag=shape_diag)
-    # 访问类日志按账号研判（只提示，不产生 IP 封禁）
-    account_findings, account_stats = build_account_findings(records, end, natures)
-    access_streams = sorted(name for name, nature in natures.items() if nature == "access")
-    alert_streams = sorted(name for name, nature in natures.items() if nature != "access")
+        errors = [s for s in stream_status if s.get("error")]
+        # 值映射与白名单按流配置下发：厂商数字枚举在这里翻译成标准词表，
+        # 监控探针等可信地址在这里排除。
+        action_maps = {s["name"]: (s.get("value_mapping") or {})
+                       for s in cfg.streams if s.get("value_mapping")}
+        ip_whitelist = {ip.strip() for s in cfg.streams
+                        for ip in (s.get("ip_whitelist") or []) if ip.strip()}
+        proxy_stats: dict[str, Any] = {"count": 0, "ips": {}}
+        natures = {str(s["name"]).upper(): str(s.get("log_nature") or "alert")
+                   for s in cfg.streams}
+        ledger: dict[str, dict[str, Any]] = {}
+        # 「有告警但没拦」两条规则的诊断：本轮看到多少条、多少源达标、谁没达标。
+        # 没有这个数字，口径收紧之后页面只会显示「候选 0」，人分不清是「真没攻击」
+        # 还是「阈值定高了」——调参全靠猜。
+        shape_diag: dict[str, Any] = {}
+        scan = empty_scan_stat()
+        trace.add(f"开始规则判定：{len(RULES)} 条 IP 规则 + {len(ACCOUNT_RULES)} 条账号规则，"
+                  f"送入 {len(records):,} 条日志", phase="judge", scanned=len(records))
+        _flush_trace(db, run, trace)
+        candidates, ignored_non_public = build_candidates(
+            records, end, action_maps=action_maps, ip_whitelist=ip_whitelist,
+            verdict_cfg=verdict_cfg, proxy_stats=proxy_stats, stream_nature=natures,
+            ledger=ledger, thresholds=cfg.thresholds, shape_diag=shape_diag, scan=scan)
+        # 访问类日志按账号研判（只提示，不产生 IP 封禁）
+        account_findings, account_stats = build_account_findings(records, end, natures)
+        access_streams = sorted(name for name, nature in natures.items() if nature == "access")
+        alert_streams = sorted(name for name, nature in natures.items() if nature != "access")
 
-    # 先把 run 落下来拿 id，再写本轮留痕快照——跨窗聚合要把本轮算进去，
-    # 所以顺序必须是「落快照 → 聚合 → 补建候选 → 过闸门」。
-    db.add(run)
-    db.flush()
-    for ip, info in ledger.items():
-        db.add(PatrolIpRound(
-            run_id=run.id, ip_value=ip, agg_start=agg_start, agg_end=end,
-            hits=info["hits"], waf_rejects=info["waf_rejects"],
-            brute_logins=info["brute_logins"],
-            streams=",".join(info["streams"]) or None,
-            severity=info["severity"],
-            first_seen=info["first_seen"], last_seen=info["last_seen"],
-        ))
-    db.flush()
-    # 跨窗判定：给本轮候选补 1h/24h 统计，并把「单窗看不见、但跨窗达标」的
-    # 慢速 IP 补建成候选。补建发生在闸门之前，所以它们同样要过白名单/已封。
-    candidates, added_by_history = apply_history(db, candidates, now)
-    # 阈值挂在候选上：规则说明（页面/告警/飞书/落库）四处都要用**生效值**，
-    # 逐处传参总会漏一个，漏了就会在告警里写出与页面不一致的门槛数字。
-    for candidate in candidates:
-        candidate.thresholds = cfg.thresholds
-    apply_gates(db, candidates, now, cfg)
-    decisions: dict[str, int] = {}
-    rule_hits: dict[str, int] = {}
-    for candidate in candidates:
-        decisions[candidate.decision] = decisions.get(candidate.decision, 0) + 1
-        for key in candidate.rule_counts:
-            rule_hits[key] = rule_hits.get(key, 0) + 1
-    account_rule_hits: dict[str, int] = {}
-    for finding in account_findings:
-        for key in finding.rule_counts:
-            account_rule_hits[key] = account_rule_hits.get(key, 0) + 1
+        # 先把 run 落下来拿 id，再写本轮留痕快照——跨窗聚合要把本轮算进去，
+        # 所以顺序必须是「落快照 → 聚合 → 补建候选 → 过闸门」。
+        db.add(run)
+        db.flush()
+        for ip, info in ledger.items():
+            db.add(PatrolIpRound(
+                run_id=run.id, ip_value=ip, agg_start=agg_start, agg_end=end,
+                hits=info["hits"], waf_rejects=info["waf_rejects"],
+                brute_logins=info["brute_logins"],
+                streams=",".join(info["streams"]) or None,
+                severity=info["severity"],
+                first_seen=info["first_seen"], last_seen=info["last_seen"],
+            ))
+        db.flush()
+        # 跨窗判定：给本轮候选补 1h/24h 统计，并把「单窗看不见、但跨窗达标」的
+        # 慢速 IP 补建成候选。补建发生在闸门之前，所以它们同样要过白名单/已封。
+        candidates, added_by_history = apply_history(db, candidates, now)
+        # 阈值挂在候选上：规则说明（页面/告警/飞书/落库）四处都要用**生效值**，
+        # 逐处传参总会漏一个，漏了就会在告警里写出与页面不一致的门槛数字。
+        for candidate in candidates:
+            candidate.thresholds = cfg.thresholds
+        apply_gates(db, candidates, now, cfg)
+        decisions: dict[str, int] = {}
+        rule_hits: dict[str, int] = {}
+        for candidate in candidates:
+            decisions[candidate.decision] = decisions.get(candidate.decision, 0) + 1
+            for key in candidate.rule_counts:
+                rule_hits[key] = rule_hits.get(key, 0) + 1
+        account_rule_hits: dict[str, int] = {}
+        for finding in account_findings:
+            for key in finding.rule_counts:
+                account_rule_hits[key] = account_rule_hits.get(key, 0) + 1
+        ledger_ips = len(ledger)
+        skipped_total = sum(scan["skipped"].values())
+        trace.add(f"判定完成：{len(candidates)} 个候选 IP / {len(account_findings)} 个异常账号；"
+                  f"告警类 {scan['alert']:,} 条 · 访问类 {scan['access']:,} 条 · "
+                  f"带 URL {scan['with_url']:,} 条 · 跳过 {skipped_total:,} 条", phase="judge")
+        if skipped_total:
+            # 跳过原因必须写清楚：全是白名单/内网刷屏，和「设备没数据」看起来一样空
+            detail = " / ".join(f"{label} {value:,}" for label, value in (
+                ("无源 IP", scan["skipped"]["no_ip"]),
+                ("私网代理", scan["skipped"]["proxy"]),
+                ("非公网地址", scan["skipped"]["non_public"]),
+                ("白名单", scan["skipped"]["whitelist"]),
+            ) if value)
+            trace.add(f"跳过 {skipped_total:,} 条：{detail}", phase="judge", level="warn")
+        for key, count in sorted(rule_hits.items(), key=lambda kv: -kv[1]):
+            if key in RULES:
+                trace.add(f"命中 {RULES[key][0]}：{count} 个 IP", phase="rule", level="warn")
+        for key, count in sorted(account_rule_hits.items(), key=lambda kv: -kv[1]):
+            if key in ACCOUNT_RULES:
+                trace.add(f"命中 {ACCOUNT_RULES[key][0]}：{count} 个账号", phase="rule", level="warn")
+        gate_parts = [f"可封 {decisions.get('would_block', 0)}"]
+        for key, label in (("skipped_whitelist", "白名单"), ("skipped_existing", "已封"),
+                           ("ban_ineffective", "已封仍命中"), ("duplicate", "重复")):
+            if decisions.get(key):
+                gate_parts.append(f"{label} {decisions[key]}")
+        trace.add("闸门：" + " · ".join(gate_parts), phase="gate")
 
-    run.fetched = len(records)
-    run.candidate_count = len(candidates)
-    run.would_block = decisions.get("would_block", 0)
-    run.blocked = 0  # P0 恒定：绝不产生封禁
-    if not configured:
-        run.status = "skipped"
-        run.error = "所有日志源均未配置 stream_id / query"
-    elif len(errors) == configured:
-        run.status = "failed"
-        run.error = "；".join(f"{e['name']}: {e['error']}" for e in errors)[:1000]
-    elif errors:
-        run.status = "degraded"
-        run.error = "；".join(f"{e['name']}: {e['error']}" for e in errors)[:1000]
+        run.fetched = len(records)
+        run.candidate_count = len(candidates)
+        run.would_block = decisions.get("would_block", 0)
+        run.blocked = 0  # P0 恒定：绝不产生封禁
+        if not configured:
+            run.status = "skipped"
+            run.error = "所有日志源均未配置 stream_id / query"
+        elif len(errors) == configured:
+            run.status = "failed"
+            run.error = "；".join(f"{e['name']}: {e['error']}" for e in errors)[:1000]
+        elif errors:
+            run.status = "degraded"
+            run.error = "；".join(f"{e['name']}: {e['error']}" for e in errors)[:1000]
+        else:
+            # 初始是 running（为了让页面能看到进度），正常结束必须显式改回 ok，
+            # 否则一轮跑完页面还一直显示「进行中」，轮询永远不收敛。
+            run.status = "ok"
 
-    # 覆盖度：单流失败与 6h 截断都会造成「没巡检到」的区间，必须让页面看得见。
-    # 之前这些区间是静默跳过的——页面上两轮之间看起来连续，实际有洞。
-    missed_streams = [
-        {"name": e["name"], "from": start.isoformat() + "Z",
-         "to": end.isoformat() + "Z", "error": e["error"]}
-        for e in errors
-    ]
-    coverage = {
-        "status": "partial" if (gap_seconds > 0 or missed_streams) else "full",
-        "gap_seconds": gap_seconds,
-        "gap_from": (end - timedelta(seconds=gap_seconds)).isoformat() + "Z" if gap_seconds else None,
-        "gap_to": end.isoformat() + "Z" if gap_seconds else None,
-        "missed_streams": missed_streams,
-        "note": ("有区间未被巡检：缺口来自 6 小时回看上限或单流失败，"
-                 "这些时段的日志不会被判定，也不会进入跨窗累计"),
-    }
+        # 覆盖度：单流失败与 6h 截断都会造成「没巡检到」的区间，必须让页面看得见。
+        # 之前这些区间是静默跳过的——页面上两轮之间看起来连续，实际有洞。
+        missed_streams = [
+            {"name": e["name"], "from": start.isoformat() + "Z",
+             "to": end.isoformat() + "Z", "error": e["error"]}
+            for e in errors
+        ]
+        coverage = {
+            "status": "partial" if (gap_seconds > 0 or missed_streams) else "full",
+            "gap_seconds": gap_seconds,
+            "gap_from": (end - timedelta(seconds=gap_seconds)).isoformat() + "Z" if gap_seconds else None,
+            "gap_to": end.isoformat() + "Z" if gap_seconds else None,
+            "missed_streams": missed_streams,
+            "note": ("有区间未被巡检：缺口来自 6 小时回看上限或单流失败，"
+                     "这些时段的日志不会被判定，也不会进入跨窗累计"),
+        }
 
-    # 通知：写告警 + 推飞书。放在 summary 之前算，页面才能显示「这轮发没发出去」；
-    # 失败不改 run.status——判定结果已经落库，通知只是出口。
-    notify_info: dict[str, Any] = {"enabled": False}
-    if cfg.notify.get("enabled"):
-        try:
-            notify_info = _notify_run(db, run, candidates, cfg, start, end)
-        except Exception as exc:          # 通知绝不把一轮巡检变成失败
-            logger.warning("巡检通知生成失败（不影响判定）：%s", exc)
-            notify_info = {"enabled": True, "written": False, "sent": False,
-                           "error": f"通知生成失败：{exc}"[:200]}
+        # 通知：写告警 + 推飞书。放在 summary 之前算，页面才能显示「这轮发没发出去」；
+        # 失败不改 run.status——判定结果已经落库，通知只是出口。
+        notify_info: dict[str, Any] = {"enabled": False}
+        trace.add("通知：未启用" if not cfg.notify.get("enabled") else "通知：已启用，准备推送",
+                  phase="notify")
+        if cfg.notify.get("enabled"):
+            try:
+                notify_info = _notify_run(db, run, candidates, cfg, start, end)
+            except Exception as exc:          # 通知绝不把一轮巡检变成失败
+                logger.warning("巡检通知生成失败（不影响判定）：%s", exc)
+                notify_info = {"enabled": True, "written": False, "sent": False,
+                               "error": f"通知生成失败：{exc}"[:200]}
 
-    run.summary = {
-        "note": ("P0 只读巡检：不创建 IOC、不下发封禁。告警类日志（IPS/WAF/态感）"
-                 "按 IP 计频次判封禁；访问类日志（零信任等全量访问）按账号研判，"
-                 "只提示、不封 IP"),
-        "configured_mode": mode,
-        "window": {
-            "start": start.isoformat() + "Z",
-            "end": end.isoformat() + "Z",
-            "agg_start": agg_start.isoformat() + "Z",
-            "overlap_seconds": cfg.overlap,
-            "raw_fetched": raw_fetched,
-            "clipped": clipped,
-        },
-        "coverage": coverage,
-        # 跨窗：本轮留痕量 + 由 24h 累计补建的慢速候选数
-        "history": {
-            "window_hours": HISTORY_24H,
-            "ledger_ips": len(ledger),
-            "candidates_added": added_by_history,
+        run.summary = {
+            "note": ("P0 只读巡检：不创建 IOC、不下发封禁。告警类日志（IPS/WAF/态感）"
+                     "按 IP 计频次判封禁；访问类日志（零信任等全量访问）按账号研判，"
+                     "只提示、不封 IP"),
+            "configured_mode": mode,
+            "window": {
+                "start": start.isoformat() + "Z",
+                "end": end.isoformat() + "Z",
+                "agg_start": agg_start.isoformat() + "Z",
+                "overlap_seconds": cfg.overlap,
+                "raw_fetched": raw_fetched,
+                "clipped": clipped,
+            },
+            "coverage": coverage,
+            # 跨窗：本轮留痕量 + 由 24h 累计补建的慢速候选数
+            "history": {
+                "window_hours": HISTORY_24H,
+                "ledger_ips": len(ledger),
+                "candidates_added": added_by_history,
+                "rules": [
+                    {"key": key, "name": RULES[key][0], "count": count}
+                    for key, count in sorted(
+                        ((k, n) for k, n in rule_hits.items()
+                         if k in ("slow_scan", "slow_bruteforce", "persistent_source")),
+                        key=lambda kv: -kv[1])
+                ],
+            },
+            "streams": stream_status,
+            # 两类日志的分流口径：候选数与账号数分开计，避免混在一起读
+            "nature_split": {
+                "alert": {"streams": alert_streams,
+                          "records": len(records) - int(account_stats["records"]),
+                          "candidates": len(candidates)},
+                "access": {"streams": access_streams, "records": account_stats["records"],
+                           "accounts": account_stats["accounts"],
+                           "anonymous_records": account_stats["anonymous_records"],
+                           "findings": account_stats["findings"]},
+            },
+            "ignored_non_public": ignored_non_public,
+            # 执行日志：规则的「扫了多少 / 命中几个」+ 本轮扫描量（含跳过原因）。
+            # 与 steps 配合，回答「候选 0 是没攻击，还是压根没扫到」。
+            "scan": scan,
+            "rule_scan": rule_scan_rows(scan, ledger_ips, rule_hits, account_rule_hits),
+            # 形状规则（IPS 未阻断 / WAF 放行）的诊断：候选为 0 时人能分清
+            # 「没攻击」还是「没达标」，页面据此提示，也方便按现场数据调阈值
+            "shape_observe": shape_diag,
+            # 未配可信代理网段时无法还原的私网代理源：单列，不进 top_ips
+            "proxy_unresolved": {
+                "count": proxy_stats["count"],
+                "top_ips": [
+                    {"ip": ip, "hits": n}
+                    for ip, n in sorted(proxy_stats["ips"].items(), key=lambda kv: -kv[1])[:10]
+                ],
+            },
             "rules": [
                 {"key": key, "name": RULES[key][0], "count": count}
-                for key, count in sorted(
-                    ((k, n) for k, n in rule_hits.items()
-                     if k in ("slow_scan", "slow_bruteforce", "persistent_source")),
-                    key=lambda kv: -kv[1])
+                for key, count in sorted(rule_hits.items(), key=lambda kv: -kv[1]) if key in RULES
             ],
-        },
-        "streams": stream_status,
-        # 两类日志的分流口径：候选数与账号数分开计，避免混在一起读
-        "nature_split": {
-            "alert": {"streams": alert_streams,
-                      "records": len(records) - int(account_stats["records"]),
-                      "candidates": len(candidates)},
-            "access": {"streams": access_streams, "records": account_stats["records"],
-                       "accounts": account_stats["accounts"],
-                       "anonymous_records": account_stats["anonymous_records"],
-                       "findings": account_stats["findings"]},
-        },
-        "ignored_non_public": ignored_non_public,
-        # 形状规则（IPS 未阻断 / WAF 放行）的诊断：候选为 0 时人能分清
-        # 「没攻击」还是「没达标」，页面据此提示，也方便按现场数据调阈值
-        "shape_observe": shape_diag,
-        # 未配可信代理网段时无法还原的私网代理源：单列，不进 top_ips
-        "proxy_unresolved": {
-            "count": proxy_stats["count"],
+            # 账号维度：主体是账号，处置在账号侧，不进 IP 封禁候选
+            "account_rules": [
+                {"key": key, "name": ACCOUNT_RULES[key][0], "count": count}
+                for key, count in sorted(account_rule_hits.items(), key=lambda kv: -kv[1])
+                if key in ACCOUNT_RULES
+            ],
+            "accounts": [f.to_payload() for f in account_findings[:20]],
+            "account_total": len(account_findings),
+            "decisions": decisions,
+            # 已封仍命中：不是"要不要封"，而是"封了没挡住"，单列供排查设备/规则
+            "ineffective": [_ineffective_payload(c) for c in sorted(
+                (c for c in candidates if c.decision == "ban_ineffective"),
+                key=lambda c: (-c.hits, -c.severity),
+            )[:10]],
             "top_ips": [
-                {"ip": ip, "hits": n}
-                for ip, n in sorted(proxy_stats["ips"].items(), key=lambda kv: -kv[1])[:10]
+                {
+                    "ip": c.ip, "hits": c.hits, "severity": c.severity,
+                    "streams": sorted(c.streams), "rules": c.rules_payload(),
+                    "decision": c.decision, "samples": c.samples,
+                    "evidence": c.evidence,
+                    "history": c.history_payload(),
+                    # window = 本轮单窗就命中；history = 单窗没达标、由跨窗累计补建
+                    "source": "history" if c.from_history else "window",
+                }
+                for c in candidates[:10]
             ],
-        },
-        "rules": [
-            {"key": key, "name": RULES[key][0], "count": count}
-            for key, count in sorted(rule_hits.items(), key=lambda kv: -kv[1]) if key in RULES
-        ],
-        # 账号维度：主体是账号，处置在账号侧，不进 IP 封禁候选
-        "account_rules": [
-            {"key": key, "name": ACCOUNT_RULES[key][0], "count": count}
-            for key, count in sorted(account_rule_hits.items(), key=lambda kv: -kv[1])
-            if key in ACCOUNT_RULES
-        ],
-        "accounts": [f.to_payload() for f in account_findings[:20]],
-        "account_total": len(account_findings),
-        "decisions": decisions,
-        # 已封仍命中：不是"要不要封"，而是"封了没挡住"，单列供排查设备/规则
-        "ineffective": [_ineffective_payload(c) for c in sorted(
-            (c for c in candidates if c.decision == "ban_ineffective"),
-            key=lambda c: (-c.hits, -c.severity),
-        )[:10]],
-        "top_ips": [
-            {
-                "ip": c.ip, "hits": c.hits, "severity": c.severity,
-                "streams": sorted(c.streams), "rules": c.rules_payload(),
-                "decision": c.decision, "samples": c.samples,
-                "evidence": c.evidence,
-                "history": c.history_payload(),
-                # window = 本轮单窗就命中；history = 单窗没达标、由跨窗累计补建
-                "source": "history" if c.from_history else "window",
-            }
-            for c in candidates[:10]
-        ],
-        "mcp": {
-            "tool": cfg.tool, "url": mask_url(cfg.url),
-            "auth": cfg.auth, "config_source": cfg.source, "enabled": cfg.enabled,
-        },
-        "notify": notify_info,
-    }
+            "mcp": {
+                "tool": cfg.tool, "url": mask_url(cfg.url),
+                "auth": cfg.auth, "config_source": cfg.source, "enabled": cfg.enabled,
+            },
+            "notify": notify_info,
+        }
 
-    db.flush()  # run 已在上文 add + flush（拿 id 写留痕），这里只把 summary 一起落下去
-    for candidate in candidates:
-        db.add(PatrolCandidate(
-            run_id=run.id,
-            ip_value=candidate.ip,
-            streams=",".join(sorted(candidate.streams)) or None,
-            hits=candidate.hits,
-            severity=candidate.severity,
-            rules=candidate.rules_payload(),
-            samples=candidate.samples or None,
-            evidence=candidate.evidence or None,
-            decision=candidate.decision,
-            decision_reason=candidate.decision_reason[:255] if candidate.decision_reason else None,
-            first_seen=candidate.first_seen,
-            last_seen=candidate.last_seen,
-            history=candidate.history_payload() or None,
-        ))
-    run.duration_ms = int((time.monotonic() - started) * 1000)
-    db.commit()
+        db.flush()  # run 已在上文 add + flush（拿 id 写留痕），这里只把 summary 一起落下去
+        for candidate in candidates:
+            db.add(PatrolCandidate(
+                run_id=run.id,
+                ip_value=candidate.ip,
+                streams=",".join(sorted(candidate.streams)) or None,
+                hits=candidate.hits,
+                severity=candidate.severity,
+                rules=candidate.rules_payload(),
+                samples=candidate.samples or None,
+                evidence=candidate.evidence or None,
+                decision=candidate.decision,
+                decision_reason=candidate.decision_reason[:255] if candidate.decision_reason else None,
+                first_seen=candidate.first_seen,
+                last_seen=candidate.last_seen,
+                history=candidate.history_payload() or None,
+            ))
+        run.duration_ms = int((time.monotonic() - started) * 1000)
+        trace.add(f"完成：拉取 {run.fetched:,} 条 · 候选 {run.candidate_count} 个 · "
+                  f"可封 {run.would_block} 个 · 耗时 {run.duration_ms} ms · "
+                  f"status={run.status}", phase="done",
+                  level="info" if run.status in {"ok", "running"} else "warn")
+        run.steps = list(trace.steps)
+        db.commit()
 
-    logger.info(
-        "日志巡检完成：status=%s fetched=%s candidates=%s would_block=%s duration=%sms",
-        run.status, run.fetched, run.candidate_count, run.would_block, run.duration_ms,
-    )
-    return run
+        logger.info(
+            "日志巡检完成：status=%s fetched=%s candidates=%s would_block=%s duration=%sms",
+            run.status, run.fetched, run.candidate_count, run.would_block, run.duration_ms,
+        )
+        return run
+    except Exception as exc:      # 兜底：任何一步炸了，也要留下「失败 + 停在哪一步」
+        logger.exception("日志巡检异常终止")
+        # 半截写入（留痕 / 候选）回滚，避免页面读到一个「有候选但状态 failed」
+        # 的半成品；run 在开头已提交过，rollback 后重新取出来再写失败状态。
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        failed = db.get(PatrolRun, run_id) if run_id else None
+        if failed is None:
+            raise
+        trace.add(f"巡检异常终止：{type(exc).__name__}: {exc}",
+                  phase="error", level="error")
+        failed.status = "failed"
+        failed.error = f"巡检异常：{exc}"[:1000]
+        failed.steps = list(trace.steps)
+        failed.duration_ms = int((time.monotonic() - started) * 1000)
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+        logger.info("日志巡检失败：%s", failed.error)
+        return failed

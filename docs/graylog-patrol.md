@@ -78,6 +78,72 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
   → 安全闸门 → decision → 页面与接口
 ```
 
+## 3.1 执行日志：这轮到底扫了什么
+
+巡检原本是个黑盒——页面只有一个「候选 8」。运营回答不了三个最要紧的问题：
+**18 条规则跑没跑？每条扫了多少条日志？「候选 0」是日志干净还是压根没扫到？**
+2026-12-12 起每轮都留两份记录，页面折叠展示（**点标题才展开**，平时不占屏）。
+
+### 两份记录，各答一个问题
+
+| 落点 | 内容 | 回答什么 |
+|---|---|---|
+| `patrol_run.steps` | 按发生顺序的流水：`{i, ms, phase, level, msg}` | 这轮**跑到哪一步**（取数 → 裁剪 → 判定 → 闸门 → 落库 → 通知） |
+| `summary.rule_scan` | 每条规则 `{name, scope, scanned, unit, hits}` | 每条规则**扫了多少、命中几个** |
+| `summary.scan` | `{records, alert, access, with_url, streams, skipped{...}}` | 送入判定的条数，以及**为什么有些没送进去** |
+
+流水示例（页面上是终端风格，`+` 后面是相对开始的秒数）：
+
+```
++ 0.01s [start ] 开始巡检（手动 · admin）：窗口 12-12 13:28 → 13:34（UTC），回看重叠 60s
++ 0.01s [config] 配置：3 个数据源 · 模式 dry-run · 单轮上限 500 条 · 阈值 IPS 3/4/3/8 · WAF 3/4/3/8
++ 0.01s [fetch ] 数据源 IPS：取回 8 条 · 0 ms
++ 0.01s [clip  ] 区间裁剪：13 条全部落在新增区间
++ 0.01s [judge ] 开始规则判定：18 条 IP 规则 + 4 条账号规则，送入 13 条日志
++ 0.03s [judge ] 判定完成：2 个候选 IP / 0 个异常账号；告警类 10 条 · 访问类 3 条 · 带 URL 10 条 · 跳过 0 条
++ 0.03s [rule  ] 命中 IPS 告警未阻断（多点/高频）：1 个 IP
++ 0.03s [gate  ] 闸门：可封 2
++ 0.03s [notify] 通知：未启用
++ 0.03s [done  ] 完成：拉取 13 条 · 候选 2 个 · 可封 2 个 · 耗时 32 ms · status=ok
+```
+
+### 规则扫描量：「扫了多少」≠「拉了多少」
+
+`scanned` 是**该规则真正作用到的那批日志**，通过 `RULE_SCOPE` 映射：
+
+| 作用域 | 规则 | `scanned` 的含义 |
+|---|---|---|
+| `stream:IPS` | `ips_observed` | IPS 流本轮条数 |
+| `stream:WAF` | `waf_observed` / `waf_reject` / `bruteforce_login` / `waf_spoofed` | WAF 流本轮条数 |
+| `alert` | `high_freq` / `multi_stream` / `intel_hit` | 告警类合计（IPS+WAF+态感） |
+| `with_url` | 四条 `scan_*` / `webshell_access` / `web_attack_payload` | 告警类里**带 url 或 query** 的条数 |
+| `access` | `ip_multi_account` + 四条账号规则 | 访问类条数 |
+| `ledger` | `slow_scan` / `slow_bruteforce` / `persistent_source` | 本轮留痕 IP 数（单位「个 IP」，不是日志条数） |
+
+**「未扫到」（`scanned = 0`）是这张表最有用的一格**：看到「WebShell 访问：未扫到」，
+说明本轮没取到 `url` / `query` 列（去数据源页配字段映射），**不是没人访问后门**；
+看到「扫 1200 条 · 命中 0」才是真的日志干净。两者处置完全不同，混在一起看就会
+把「规则空转」当成「平安无事」。
+
+同理 `summary.scan.skipped` 把没进判定的原因拆开——无源 IP / 私网代理 / 非公网 /
+白名单。「拉了 3000 条、只判了 40 条」这种状态，不拆开看和「设备没数据」长得一样。
+
+### 进度（running）
+
+`patrol_run` 一开始就以 `status=running` 落库（拿 id），之后每取完一个数据源、
+每次裁剪/判定都追加流水并提交。页面点「立即巡检」后另开一路轮询 `GET /patrols/latest`，
+能看到「正在取哪条流」；POST 返回后轮询立即停止。
+
+`running` 是唯一一个「非终态」：正常结束改回 `ok`，有流失败是 `degraded`/`failed`。
+任何未预料的异常都会被兜底改写成 `failed`（流水最后一行是 `error` 级，写明炸在哪），
+**不会永远停在 running**——否则页面会一直转圈，且没人知道是死在哪一步。
+
+### 页面入口
+
+**日志巡检 → 统计卡下方「执行日志」**（折叠）。手动点「立即巡检」时自动展开；
+其余时候保持收起。里面上半是规则扫描表（命中的排前面），下半是执行流水（终端框，
+运行中自动滚到最新一行）。
+
 ## 4. L1 规则表（仅告警类）
 
 | key | 名称 | 判据 | 权重 |

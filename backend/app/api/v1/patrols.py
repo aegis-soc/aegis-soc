@@ -205,14 +205,23 @@ def list_runs(
 ):
     stmt = select(PatrolRun)
     if status:
-        if status not in {"ok", "degraded", "failed", "skipped"}:
+        # running = 正在跑（页面轮询会看到这一状态），必须能按它筛；
+        # 半路失败会被兜底改写成 failed，不会永远停在 running
+        if status not in {"ok", "degraded", "failed", "skipped", "running"}:
             raise BizError("status 取值非法", 400, 400)
         stmt = stmt.where(PatrolRun.status == status)
     stmt = stmt.order_by(PatrolRun.created_at.desc(), PatrolRun.id.desc())
     rows, total = paginate(stmt, db, page, page_size)
     cfg = load_config(db)
+    items = []
+    for r in rows:
+        item = PatrolRunOut.model_validate(r).model_dump(mode="json")
+        # 列表页不返回执行流水：一份 30~40 步，20 条就是几百行 JSON，
+        # 而列表根本用不到；要看进度/流水走详情或最新一轮接口。
+        item.pop("steps", None)
+        items.append(item)
     return ok({
-        "items": [PatrolRunOut.model_validate(r).model_dump(mode="json") for r in rows],
+        "items": items,
         "total": total, "page": page, "page_size": page_size,
         "mode": cfg.mode,
         "enabled": cfg.enabled,
