@@ -56,12 +56,28 @@ ZTNA_DEFAULT_MAPPING: dict[str, str] = {
 # 「设备没给」和「我们没要」在页面上长得一样。塞进 required_fields 又会让
 # 缺失率分母变大、把整条流判成 degraded——那是把查证信息当故障。
 # 所以：必填决定这条流合不合格，复核字段只回答「这个设备到底给不给这一列」。
+#
+# 分组（2026-12-13，对齐集团标准 v1.1）：关联必需 → 行为判定 → 查证。
+# 排序本身不用手写，``patrol.OPTIONAL_PRIORITY`` 会在 32 列预算里重新排队；
+# 这里只决定「向这些源要什么」，不决定「谁先被丢」。
 DEFAULT_OPTIONAL: dict[str, list[str]] = {
-    "ips": ["status_code", "method", "query", "dst_ip", "dst_port", "content_type"],
-    "waf": ["status_code", "method", "query", "dst_ip", "dst_port",
-            "out_bytes", "content_type"],
-    "ztna": ["method", "query", "content_type", "dst_ip", "out_bytes"],
-    "nta": ["status_code", "method", "dst_ip", "dst_port", "out_bytes"],
+    # IPS：告警本身就是已判定事件，缺的是「打谁、什么协议、进还是出」。
+    "ips": ["direction", "rule_id", "dst_ip", "dst_port", "protocol", "src_port",
+            "method", "query", "status_code", "content_type",
+            "in_bytes", "out_bytes", "device_id", "site_id"],
+    # WAF：方向与协议价值低（天生 inbound/http），会话与请求 ID 才是关联关键。
+    "waf": ["session_id", "rule_id", "method", "query", "status_code",
+            "dst_ip", "dst_port", "protocol", "in_bytes", "out_bytes",
+            "content_type", "src_port", "device_id", "site_id"],
+    # 零信任：关联主战场——会话、认证结果、分配地址、授权资源全在这里。
+    "ztna": ["session_id", "auth_result", "outcome", "method", "query",
+             "status_code", "dst_ip", "dst_port", "assigned_ip", "client_type",
+             "resource", "user_id", "user_type", "duration", "in_bytes",
+             "out_bytes", "content_type", "device_id"],
+    # 态感/全流量：唯一能给外联方向的源，direction 与 proto 优先级最高。
+    "nta": ["direction", "session_id", "protocol", "dst_ip", "dst_port",
+            "src_port", "in_bytes", "out_bytes", "status_code", "method",
+            "app_protocol", "duration", "device_id"],
 }
 
 DEFAULT_STREAMS: list[dict[str, Any]] = [
@@ -163,6 +179,25 @@ ROLE_LABELS: dict[str, str] = {
     "dst_port": "目标端口——多端口探测（复核字段）",
     "out_bytes": "响应字节——数据量偏离基线（复核字段）",
     "content_type": "内容类型——上传与 API 探测（复核字段）",
+    # ---- 关联字段（2026-12-13，集团标准 v1.1）----
+    "session_id": "会话/请求ID——关联分析第一优先线索；缺了只能按 IP+时间窗模糊关联并标待确认",
+    "auth_result": "认证结果——登录爆破的正解（现状用 WAF 对登录页 REJECT 次数代判）",
+    "outcome": "事件结果——与动作不同：动作是设备做了什么，结果是做成了没有",
+    "direction": "流量方向——分不清南北向/东西向就写不出外联（C2 回连）规则",
+    "rule_id": "规则ID——规则追溯与跨源归并；名称会改，ID 不会",
+    "src_port": "来源端口——单源大量短连接（扫描/爆破）判定",
+    "protocol": "网络协议——ICMP/UDP 洪水与 TCP 混算会让阈值失真",
+    "app_protocol": "应用层协议——tls/dns/http 分流（复核字段）",
+    "in_bytes": "请求字节——与响应字节配对才能算上传/外带比例（复核字段）",
+    "duration": "时长——长连接与心跳判定；单位以设备为准，平台不折算（复核字段）",
+    "device_id": "设备标识——同一型号多台时定位是哪台报的（复核字段）",
+    "site_id": "站点/出口——多基地多出口归位（复核字段）",
+    "client_type": "终端类型——设备指纹类别，ua_class 只能分 PC/移动（复核字段）",
+    "assigned_ip": "分配地址——VPN/零信任隧道内地址，还原远程接入终端（复核字段）",
+    "resource": "访问资源——授权范围与越权横向判定（复核字段）",
+    "user_id": "用户ID——账号改名后靠它续上关联（与 username 分开存）",
+    "user_type": "账号类型——员工/外包/服务账号/管理员，处置强度分档（复核字段）",
+    "threat_type": "攻击类型——设备直给即采信，否则由规则名归 8 类（复核字段）",
     "username": "账号——LBA 用户维度聚合（匿名不进统计）",
     "display_name": "显示名——LBA 用户列表第二列",
     "l7_app_request_type": "请求类型——零信任爆破判定口径（redirect_auth）",

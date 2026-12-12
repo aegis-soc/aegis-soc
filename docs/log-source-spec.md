@@ -112,7 +112,16 @@ Graylog  ── 接入、解析、归一化、路由、留存      ← 厂商差
 | `url` | string | waf 必填 | 原始请求 URI（含 path，query 见 R7） |
 | `http_method` | string | 可选 | 大写 `GET/POST/...` |
 | `http_status` | int | 可选 | 响应码 |
-| `bytes` | long | 可选 | 请求体大小，用于大包攻击识别 |
+| `in_bytes` / `out_bytes` | long | 可选 | 请求体 / 响应体大小（单位字节，**写进字段名**）。两者配对才能算「小请求大响应」（外带）与「大包上传」（webshell） |
+| `session_id` | string | 可选 | 会话/请求唯一标识。**关联分析第一优先线索**，见 §3.4.1 |
+| `outcome` | string | 可选 | 事件结果 `success/failure/unknown/blocked/allowed`。与 `action` 不同：动作是「设备做了什么」，结果是「做成了没有」 |
+| `direction` | string | 可选 | `inbound/outbound/internal/lateral`。**外联（C2 回连）判定的唯一前提**，缺了 outbound 规则写不出来 |
+| `app_protocol` | string | 可选 | 应用层协议 `http/https/dns/tls/ssh/...`，与 L4 `proto` 分开 |
+| `duration` | int | 可选 | 会话/事件时长，**单位以设备为准、平台不折算**，只用于量级判断 |
+| `device_id` / `site_id` | string | 可选 | 设备实例标识 / 站点出口标识，多台同型号、多出口时定位用 |
+
+> `src_port` / `proto` / `rule_id` / `in_bytes` 这几行是 v1.1 补的：文档一直有，代码直到 2026-12-13 才真正认（`FIELD_ALIASES` 补齐）。文档承诺而代码不认，等于设备给了也拿不到。
+
 
 ### 3.3.1 三层 IP 的语义与判定口径
 
@@ -214,6 +223,27 @@ L3 直连源（source_ip，缺失则 src_ip）
 | `gateway_node` | string | 建议 | 网关节点标识，用于定位"某节点异常" |
 | `req_bytes` | long | 可选 | 请求大小 |
 | `resp_bytes` | long | 可选 | 响应大小 |
+| `session_id` | string | 可选 | 零信任接入会话 ID。R-3 精确关联的落点，见 §3.4.1 |
+| `auth_result` | string | 可选 | `success/failure/locked/mfa_pending/unknown`。**登录爆破的正解**——现在用「WAF 对登录页 REJECT 次数」代判，设备不给 REJECT 就判不出来 |
+| `outcome` | string | 可选 | 同攻击字段：动作之后的结果 |
+| `assigned_ip` | string | 可选 | VPN/零信任隧道内分配地址，用于把内网地址还原到具体终端 |
+| `client_type` | string | 可选 | 终端类型/设备指纹类别（`ua_class` 只能分 PC/移动/飞书） |
+| `resource` | string | 可选 | 被访问资源/应用名，越权横向判定用 |
+| `user_id` | string | 可选 | 用户唯一标识。与 `username` 分开：账号改名后靠它续上关联 |
+
+### 3.4.1 关联字段：有则精确，无则标注
+
+关联分析的线索按优先级四条，缺哪条就退一档，**不许假装精确**：
+
+| 优先级 | 字段 | 有 | 没有 |
+|---|---|---|---|
+| 1 | `session_id`（或 `request_id` / `flow_id` / `trace_id`） | 精确关联，结论可直接下发 | 退化为「时间窗 + 源 IP + 账号」模糊关联 |
+| 2 | `username` / `user_id` / `user_type` | 知道「是谁」，处置可落到账号（锁号/踢会话/MFA） | 只能封 IP —— 共享出口场景会打断整栋楼 |
+| 3 | `src_ip` / `dst_ip` / `assigned_ip` | 归因到主体与目标 | 无法关联 |
+| 4 | `ts`（时区可定） | 时间窗对齐 | 整体偏移，**静默算错**（不报错） |
+
+模糊关联的结果**必须标注「待人工确认」**（集团标准 R-3/R-4 的硬要求）：共享代理、CDN、办公出口会让同一 IP 对应成百上千人，仅凭 IP 定性就是误报流水线。
+
 
 > `ua_class` / `ua_browser` / `ua_browser_ver` 是设备指纹的**唯一依据**（`device_key = sha1(username + ua_class + ua_browser + ua_browser_ver)`）。这三个字段缺失时设备数会失真，属高优先级缺失。
 > 若网关原生提供 `ua_pc` / `ua_mobile` / `ua_feishu` 这类布尔分类字段，由 Graylog 换算成 `ua_class` 单值，平台不读原始布尔字段。

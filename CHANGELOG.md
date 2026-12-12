@@ -5,6 +5,23 @@
 ## [Unreleased]
 
 ### 新增
+- **集团安全日志标准 v1.1 对齐：补 14 个字段，为关联分析打底**。按《集团安全日志
+  标准字段表 v1.1》逐字段核过 47 项（检测类 D1–D26 / 访问类 A1–A21），补齐我们真缺的
+  那一部分——**字段名由别名吸收，契约名不动**（改 `ts → event_time` 会牵动判定、
+  封禁、跨窗累计、前端与二十多个测试，收益为零）：
+  - **关联必需**：`session_id`（含 `request_id`/`flow_id`/`trace_id`）、`auth_result`、
+    `outcome`、`direction`、`rule_id`；
+  - **行为判定**：`src_port`、`protocol`、`app_protocol`、`in_bytes`；
+  - **查证**：`duration`、`device_id`、`site_id`、`client_type`、`assigned_ip`、
+    `resource`、`user_id`、`user_type`、`threat_type`。
+- **32 列预算改为按优先级排队**（`OPTIONAL_PRIORITY`：关联必需 → 行为判定 → 查证）。
+  之前按页面勾选顺序取列，预算满时丢哪一列由点击顺序决定；现在先丢查证字段，
+  `session_id` 这类关联主键不会被 `content_type` 挤掉。
+- **`1.2.3.4:5678` 形式的源 IP 在归一阶段拆成 IP + `src_port`**。带端口的 IP 会让
+  同一个 IP 的每条日志变成不同候选（去重失效、Top 榜被端口拆散），下发封禁时被
+  `validate_ioc` 拒——整条链路静默失效。设备已单列端口时不覆盖，IPv6 不动。
+- **攻击分类采信设备直给的 `attack_type`/`rule_category`**：`edge_collector` 原来只读
+  `record["threat_type"]`，设备叫别的名字就一律落「其他」。
 - **边界分析 Top 源 IP：从「只有次数」到「打哪、拦没拦住、什么攻击」**。
   原先只有 `IP + 事件数`，同一个 IP 打 300 次，是在扫目录、在打注入、还是已经被
   WAF 拦了 300 次上传，处置结论完全不同。现在每个 Top IP 带三项：
@@ -20,6 +37,14 @@
   ASCII 走词边界（`Threat Detected` 不许命中 `rat`），命不中落 `other`，不猜。
   没有明细时页面显示「—」，**不拿总次数冒充明细**。
   ⚠️ 新列不回填历史桶：升级后先跑一个采集周期（≤5 分钟）才有明细。
+
+### 变更
+- 各源默认复核字段按用途重组（IPS 要方向与协议、WAF 要会话与请求 ID、零信任要
+  认证结果与分配地址、态感要外联方向）；新增字段在数据源页可直接勾选。
+- 补齐 `docs/log-source-spec.md` §3.3/§3.4 的契约字段（`src_port`/`proto`/`rule_id`
+  早有文档、代码直到本轮才认），新增 §3.4.1 关联字段优先级说明。
+- 新增 `docs/log-standard-align.md`：集团标准对齐矩阵、取舍规则（Graylog 留原文与
+  全量告警、平台只取判定与关联字段）、R-1…R-7 / S1–S7 现状映射与排期。
 - **复核字段（`optional_fields`）：设备到底给不给这一列，先在页面上看清**。
   Graylog 指定 `fields` 后只回请求过的列，于是「设备没有」和「我们没要」在
   平台上一模一样，很容易拿不存在的字段写出永远不触发的规则。现在每个源多一组

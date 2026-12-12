@@ -174,7 +174,7 @@ http://<platform-host>/api/v1/alerts/graylog?secret=YOUR_GRAYLOG_WEBHOOK_SECRET
 
 👉 See [docs/graylog-config-guide.md](docs/graylog-config-guide.md)
 
-> 📐 **Log sources and field contract**: the platform talks only to Graylog. Four sources (ips / waf / ztna / nta), one normalized stream each — see [docs/log-source-spec.md](docs/log-source-spec.md); the vendor-agnostic field requirement list (P0/P1/P2, names may differ but semantics may not) is in [docs/log-standard.md](docs/log-standard.md). The ztna Graylog pipeline rules and stream setup live in [deploy/graylog](deploy/graylog/README.md); health is visible under **Settings → Data sources**.
+> 📐 **Log sources and field contract**: the platform talks only to Graylog. Four sources (ips / waf / ztna / nta), one normalized stream each — see [docs/log-source-spec.md](docs/log-source-spec.md); the vendor-agnostic field requirement list (P0/P1/P2, names may differ but semantics may not) is in [docs/log-standard.md](docs/log-standard.md), and how the group standard v1.1 maps onto our contract (what we take, what we leave in Graylog) in [docs/log-standard-align.md](docs/log-standard-align.md). The ztna Graylog pipeline rules and stream setup live in [deploy/graylog](deploy/graylog/README.md); health is visible under **Settings → Data sources**.
 >
 > ⏱️ **Analytics cold start**: login behavior and edge analytics read local pre-aggregated tables. On a fresh deployment or right after configuring a data source, "generating data / not generated yet" is expected — Beat collects every 5 minutes and the first run backfills 30 days. For edge analytics, first edit the source under **Data ingestion → Data sources**, tick the **Edge analysis** purpose and set its Graylog stream_id; otherwise the collector finds no sources (status stays `-`). See [docs/edge-analysis.md](docs/edge-analysis.md).
 
@@ -201,7 +201,7 @@ aegis-soc/
 ├── frontend/             # Vue3 + Element Plus + Vite
 ├── deploy/               # nginx.conf / my.cnf
 ├── scripts/              # install.sh (one-command deploy) / smoke_test.py (post-deploy smoke checks)
-├── docs/                 # install / deploy-cloud / verify / graylog / plugin-dev / api / security / architecture / blacklist-history / geoip / ai-inspection / graylog-patrol / chat-nlq / i18n / lba-design / lba-api / log-source-spec / log-standard / edge-analysis / user-manual
+├── docs/                 # install / deploy-cloud / verify / graylog / plugin-dev / api / security / architecture / blacklist-history / geoip / ai-inspection / graylog-patrol / chat-nlq / i18n / lba-design / lba-api / log-source-spec / log-standard / log-standard-align / edge-analysis / user-manual
 ├── .github/workflows/    # ci.yml (compile+test+build+compose lint), release.yml (tag-triggered multi-arch images)
 ├── docker-compose.yml
 ├── .env.example

@@ -119,7 +119,10 @@ def _norm_records(records: list[dict[str, Any]], fallback: datetime,
         rule = str(patrol._first(record, patrol.FIELD_ALIASES["rule"]) or "").strip()[:128]
         dst_ip = str(patrol._first(record, patrol.FIELD_ALIASES["dst_ip"]) or "").strip()[:45]
         url = str(patrol._first(record, patrol.FIELD_ALIASES["url"]) or "").strip()[:512]
-        threat_type = str(record.get("threat_type") or "").strip()[:32]
+        # 走别名池：设备可能叫 attack_type / attack_category / rule_category，
+        # 只读 record["threat_type"] 会让这三种叫法的设备全部落「其他」。
+        threat_type = str(patrol._first(record, patrol.FIELD_ALIASES["threat_type"])
+                          or "").strip()[:32]
         out.append({
             "seen_at": seen_at, "src_ip": src_ip,
             "proxy_ip": src_ip if is_proxy else "",

@@ -562,7 +562,8 @@ const data = reactive({ mcp: {}, items: [], summary: {}, spec: {} })
 const BLOCKING_FIELDS = ['ts', 'src_ip']
 const SUGGESTED_BY_SOURCE = {
   ips: ['action', 'severity'], waf: ['action', 'url'],
-  ztna: ['username', 'display_name', 'ua_class', 'dst_domain', 'l7_app_request_type'],
+  ztna: ['username', 'display_name', 'ua_class', 'dst_domain', 'l7_app_request_type',
+         'auth_result', 'session_id'],
 }
 const FIELD_LABELS = {
   ts: '日志时间', src_ip: '来源IP', source_ip: '三层头IP', xff_ip: 'XFF客户端IP',
@@ -572,6 +573,13 @@ const FIELD_LABELS = {
   // 复核字段：只用来查证设备给不给，不参与契约健康度
   method: '请求方法', query: '查询串', dst_ip: '目标地址', dst_port: '目标端口',
   out_bytes: '响应字节', content_type: '内容类型', ua_family: '客户端族',
+  // 关联字段（集团标准 v1.1）：前五个决定关联能不能做，其余是查证
+  session_id: '会话/请求ID', auth_result: '认证结果', outcome: '事件结果',
+  direction: '流量方向', rule_id: '规则ID', src_port: '来源端口',
+  protocol: '协议', app_protocol: '应用层协议', in_bytes: '请求字节',
+  duration: '时长', device_id: '设备标识', site_id: '站点/出口',
+  client_type: '终端类型', assigned_ip: '分配地址', resource: '访问资源',
+  user_id: '用户ID', user_type: '账号类型', threat_type: '攻击类型',
 }
 const FIELD_ALIASES = { ts: 'timestamp', src: 'source' }   // 与后端 REQUEST_FIELD_ALIASES 同步
 
@@ -637,7 +645,11 @@ const fieldOptions = computed(() => {
     'ua_browser', 'ua_browser_ver', 'ua_os', 'app_id', 'gateway_node', 'action', 'severity',
     'threat_type', 'rule_id',
     // 复核字段：勾上即请求回来，不看缺失率
-    'query', 'method', 'dst_port', 'out_bytes', 'content_type', 'ua_family'])
+    'query', 'method', 'dst_port', 'out_bytes', 'content_type', 'ua_family',
+    // 关联字段（集团标准 v1.1）
+    'session_id', 'auth_result', 'outcome', 'direction', 'src_port', 'protocol',
+    'app_protocol', 'in_bytes', 'duration', 'device_id', 'site_id', 'client_type',
+    'assigned_ip', 'resource', 'user_id', 'user_type'])
   ;(drawer.row?.required_fields || []).forEach((f) => set.add(f))
   ;(drawer.row?.optional_fields || []).forEach((f) => set.add(f))
   return Array.from(set)

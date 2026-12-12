@@ -364,6 +364,7 @@ Graylog 原始列 → ① field_mapping(平台字段→厂商列, 页面可配)
 | 安装部署 | `docs/install.md`、`docs/deploy-cloud.md` |
 | 日志源与字段规范 | `docs/log-source-spec.md` |
 | 统一日志标准（跨产品字段需求 P0/P1/P2） | `docs/log-standard.md` |
+| 集团日志标准 v1.1 对齐（取哪些/放弃哪些/关联落地矩阵） | `docs/log-standard-align.md` |
 | 日志巡检 | `docs/graylog-patrol.md`、`docs/graylog-config-guide.md` |
 | LBA 设计 | `docs/lba-design.md` |
 | 边界分析（IPS/WAF/NTA） | `docs/edge-analysis.md` |

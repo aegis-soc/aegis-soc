@@ -106,9 +106,92 @@ FIELD_ALIASES: dict[str, tuple[str, ...]] = {
         "sent_bytes", "out_bytes",
     ),
     "content_type": ("content_type", "mime_type", "cs_content_type"),
+    # ---- 集团标准 v1.1 对齐（2026-12-13）：语义唯一的名字才收 ----
+    # 取舍见 docs/log-standard-align.md：这 14 个字段是标准里我们真缺的，
+    # 名字取「集团字段名 + 常见厂商叫法」，泛名（result / type / host）一律不进，
+    # 理由同上——错认一列，判定就跟着错，而漏认只是回归到旧行为。
+    #
+    # 会话/请求主键：关联分析的第一优先线索。flow_id / trace_id 语义上等价
+    #（同一会话或同一请求的全局标识），收进来即可用于关联，不需要再加字段。
+    "session_id": (
+        "session_id", "request_id", "flow_id", "trace_id", "sessionid",
+        "conn_id", "connection_id", "transaction_id", "x_request_id",
+    ),
+    # 认证结果（访问类必备）：登录爆破的正解。现状用「WAF 对登录页 REJECT 次数」
+    # 代判，设备一旦不给 REJECT 就判不出来。
+    "auth_result": (
+        "auth_result", "auth_status", "login_result", "login_status",
+        "authentication_result", "authn_result", "auth_result_code",
+    ),
+    # 事件结果：与 action 不同——action 是「设备做了什么」，outcome 是「结果如何」。
+    # 裸 result 不收（已被 action 的别名池占用，收进来会把动作当结果）。
+    "outcome": (
+        "event_outcome", "outcome", "event_status", "result_status",
+        "action_result", "execution_result",
+    ),
+    # 流量方向：外联（C2 回连）判定的唯一前提，没有它 outbound 规则写不出来。
+    "direction": (
+        "direction", "flow_direction", "traffic_direction", "session_direction",
+        "net_direction",
+    ),
+    "rule_id": ("rule_id", "signature_id", "sig_id", "sid", "ruleid", "sensor_rule_id"),
+    "src_port": ("src_port", "source_port", "spt", "sport", "client_port"),
+    "protocol": ("protocol", "proto", "ip_protocol", "network_protocol", "l4_protocol"),
+    "app_protocol": (
+        "application_protocol", "app_protocol", "l7_protocol", "alpn",
+    ),
+    # 入向字节：与 out_bytes 配对才能算「小请求大响应」（数据外带）与
+    # 「大包上传」（webshell）。只收明确指向请求体的名字，不收裸 bytes。
+    "in_bytes": (
+        "request_body_size", "req_body_size", "cs_bytes", "bytes_in",
+        "received_bytes", "in_bytes", "upload_bytes",
+    ),
+    # 时长：**单位以设备为准，平台不折算**（有的给秒、有的给毫秒）。
+    # 只用于「长连接 / 心跳」这类量级判断，不参与跨设备的精确比较。
+    "duration": (
+        "duration", "duration_ms", "elapsed", "elapsed_ms", "session_duration",
+        "time_taken", "cost_ms",
+    ),
+    "device_id": ("device_id", "device_name", "device", "sensor_id", "sensor_name"),
+    "site_id": ("site_id", "site", "site_name", "branch_id", "location_id", "export_id"),
+    "client_type": (
+        "client_type", "client_os", "terminal_type", "client_device_type",
+    ),
+    "assigned_ip": ("assigned_ip", "vpn_ip", "tunnel_ip", "virtual_ip", "ztna_ip"),
+    "resource": (
+        "resource", "app_name", "application_name", "resource_name", "target_host",
+    ),
+    # user_id 独立于 username：标准要求两者分开（改账号名后靠 user_id 续上）。
+    # 注意 username 的别名池末位仍有 user_id 兜底——只在没有 user_name 时生效，
+    # 那时用 UUID 归因也好过算成匿名。
+    "user_id": ("user_id", "userid", "uid", "user_uuid", "identity_id"),
+    "user_type": (
+        "user_type", "account_type", "identity_type", "user_category",
+    ),
+    # 攻击类型：设备直给就采信（attack_cat 不再按规则名猜）。
+    "threat_type": (
+        "threat_type", "attack_type", "attack_category", "rule_category",
+        "threat_category",
+    ),
+
     # 派生字段：由 ``ua_raw`` 现算（见 ua_probe），设备直接给值时也不覆盖
     "ua_family": ("ua_family", "client_family"),
 }
+
+# 复核字段的排队顺序（32 列预算满时，排在后面的先丢）。
+# 三档：关联必需 → 行为判定 → 查证。依据见 docs/log-standard-align.md §2。
+# 放在这里而不是写进每个源的默认清单：默认清单可以按源不同，但「谁更该留下」
+# 是全局判断，不该随源漂移。
+OPTIONAL_PRIORITY: tuple[str, ...] = (
+    # ① 关联必需：丢了这个，"同源同窗"就只能靠 IP 猜
+    "session_id", "auth_result", "outcome", "direction", "rule_id",
+    # ② 行为判定：决定能不能写参数级 / 横向 / 外联规则
+    "dst_ip", "dst_port", "src_port", "protocol", "method", "query",
+    "status_code", "in_bytes", "out_bytes", "content_type",
+    # ③ 只查证：提升研判质量，丢了不影响判定
+    "app_protocol", "duration", "device_id", "site_id", "client_type",
+    "assigned_ip", "resource", "user_id", "user_type", "threat_type",
+)
 
 # 平台标准动作词表：巡检规则只认这六个值，厂商差异由两级机制抹平——
 # ① 数据源级 value_mapping（显式配置，如绿盟 IPS 的 1/3/6/8）；
@@ -1386,8 +1469,13 @@ def _request_fields(stream: dict[str, Any]) -> list[str]:
     ``occurred_at``），以映射为准、不再追加 ``timestamp``。
 
     **32 列预算的分配顺序**：必填 + 时间列 + 来源列先占位，剩下的额度才给
-    复核字段。反过来做（先拼完再截断）会把 ``timestamp`` 截掉——那正是
+    复核字段，复核字段内部再按 ``OPTIONAL_PRIORITY`` 排队（关联必需 → 行为
+    判定 → 查证）。反过来做（先拼完再截断）会把 ``timestamp`` 截掉——那正是
     「静默失效且不报错」的来源，加一列可选字段代价不该是丢掉时间窗。
+
+    **为什么可选字段要按固定优先级排，而不是按页面勾选顺序**：勾选顺序是人顺手
+    点的，可预算满的时候丢哪一列不该由点击顺序决定。``session_id`` 被挤掉的
+    代价是关联退化成 IP 猜，``content_type`` 被挤掉只是少一条查证信息。
     """
     mapping = stream.get("field_mapping") or {}
     required = [str(f).strip() for f in (stream.get("required_fields") or [])
@@ -1413,7 +1501,9 @@ def _request_fields(stream: dict[str, Any]) -> list[str]:
     if "source" not in out and "src" not in out:
         out.append("source")
     # 只剩「32 列 - 已占」的额度给复核字段，占满即止；缺了它们只是少几条查证信息。
-    for text in optional:
+    # 排序是稳定排序：不在优先级表里的字段保持配置原顺序，排在已知字段之后。
+    ranked = {name: i for i, name in enumerate(OPTIONAL_PRIORITY)}
+    for text in sorted(optional, key=lambda f: ranked.get(f, len(ranked))):
         if len(out) >= 32:
             break
         graylog = _graylog(text)
@@ -1477,6 +1567,33 @@ def _derive_ua_family(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         family = ua_probe.family_of(_first(record, FIELD_ALIASES["ua_raw"]))
         if family:
             record["ua_family"] = family
+    return records
+
+
+def _split_src_ip_port(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """把 ``1.2.3.4:5678`` 拆成 ``src_ip`` + ``src_port``。
+
+    必须拆：封禁主键要求单值 IP（规范 §3.3.1、集团标准 D5）。带端口的
+    ``1.2.3.4:5678`` 会让同一个 IP 的每条日志变成不同候选——去重失效、Top 榜
+    被端口拆散，真正下发封禁时 ``validate_ioc`` 直接拒，整条链路**静默失效**
+    （页面不报错，只是永远封不掉）。设备已单列 ``src_port`` 时不覆盖，只补空缺。
+
+    IPv6 不动：``[::1]:80`` 这类在设备日志里罕见，而猜错的代价（把地址截断）
+    比漏拆大得多。
+    """
+    for record in records:
+        if str(record.get("src_port") or "").strip():
+            continue
+        raw = _first(record, FIELD_ALIASES["ip"])
+        if raw.count(":") != 1 or "." not in raw:
+            continue
+        host, port = raw.split(":", 1)
+        if not port.isdigit() or not 0 < int(port) <= 65535:
+            continue
+        if ip_verdict.parse_ip(host) is None:
+            continue
+        record["src_ip"] = host
+        record["src_port"] = port
     return records
 
 
@@ -1549,9 +1666,11 @@ def _derive_ip_layers(records: list[dict[str, Any]], verdict_cfg=None) -> list[d
 # 「试取」默认回看 30 分钟：比巡检窗口宽，用来区分「本轮恰好没消息」与「根本取不到」
 PROBE_WINDOW_MINUTES = 30
 PROBE_SAMPLE_FIELDS = ("timestamp", "ts", "source", "src_ip", "source_ip", "xff_ip",
-                       "xff_raw", "dst_ip", "dst_port", "username", "action",
-                       "severity", "url", "query", "method", "status_code",
-                       "content_type", "out_bytes", "ua_raw", "ua_family",
+                       "xff_raw", "src_port", "dst_ip", "dst_port", "username", "user_id",
+                       "action", "outcome", "severity", "url", "query", "method",
+                       "status_code", "content_type", "in_bytes", "out_bytes",
+                       "ua_raw", "ua_family", "session_id", "auth_result", "direction",
+                       "protocol", "rule_id", "device_id", "site_id",
                        "stream", "ip_verdict", "src_ip_source",
                        "src_ip_confidence", "spoof_reason")
 
@@ -1640,8 +1759,8 @@ def probe_stream(stream: dict[str, Any], *, cfg: PatrolConfig | None = None, db=
         # 列名普查必须在映射之前：映射会把 Graylog 列名 pop 掉换成平台名，
         # 之后就再也看不出「设备原本把这列叫什么」了。
         census = _field_census(raw_records)
-        records = _derive_ip_layers(_derive_ua_family(_apply_field_mapping(raw_records, stream)),
-                                    verdict_cfg)
+        records = _derive_ip_layers(_split_src_ip_port(
+            _derive_ua_family(_apply_field_mapping(raw_records, stream))), verdict_cfg)
         return records, _raw_preview(payload), args or {}, "", census
 
     records, raw, args, error, census = _run(str(stream.get("stream_id") or ""))
@@ -1719,6 +1838,7 @@ def _fetch_stream(client: McpHttpClient, stream: dict[str, Any], start: datetime
     records = extract_records(parse_tool_result(result))
     _apply_field_mapping(records, stream)
     _derive_ua_family(records)
+    _split_src_ip_port(records)
     # 判定必须用调用方的配置（页面数据库配置），不能在这里回退 .env——
     # 否则配了可信代理却判不出 verdict_client_ip，后续 display_ip 拿不到真实客户端。
     _derive_ip_layers(records, verdict_cfg)
