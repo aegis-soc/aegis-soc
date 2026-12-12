@@ -609,6 +609,7 @@ CREATE TABLE IF NOT EXISTS `edge_event_hourly` (
   `proxy_ips`    TEXT         NULL COMMENT 'JSON {代理IP: count}——未配可信代理白名单时单列，不进攻击榜',
   `actions`      TEXT         NULL COMMENT 'JSON {action 原值: count}',
   `severities`   TEXT         NULL COMMENT 'JSON {severity 原值: count}',
+  `ip_detail`    TEXT         NULL COMMENT 'JSON {IP: {d:目标IP, a:动作桶, c:攻击类别, r:规则名}}——Top IP 明细',
   `event_keys`   TEXT         NULL COMMENT 'JSON 事件去重键，封顶 1000',
   `last_active`  DATETIME     NOT NULL,
   `created_at`   DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),

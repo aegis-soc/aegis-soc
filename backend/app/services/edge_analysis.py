@@ -4,7 +4,7 @@
 - 四个窗口 1h/24h/7d/30d 全部只读本地预聚合，不打 Graylog（秒开、不 timeout）；
 - 表空/采集器未跑 → source=store_empty，前端提示「数据生成中」；
 - 统计维度：攻击源 IP 数、action 原值分类汇总、severity 分布、请求总量、
-  按小时趋势、Top 攻击 IP（可一键加黑）。
+  按小时趋势、Top 攻击 IP（带目标 IP / 动作三分 / 攻击分类，可一键加黑）。
 """
 from __future__ import annotations
 
@@ -43,6 +43,54 @@ def _range_of(range_key: str | None) -> str:
     if key not in RANGE_WINDOWS:
         raise BizError(f"range 需为 {'/'.join(RANGE_WINDOWS)}", 400, 400)
     return key
+
+
+# 动作桶的固定展示顺序：先「已处置」，再「未处置」，最后「判不出来」。
+# 这个顺序本身就是提示——运营扫一眼就知道该看哪一行。
+ACTION_ORDER: tuple[str, ...] = ("banned", "blocked", "monitored", "passed", "unknown")
+
+
+def _attach_detail(items: list[dict[str, Any]], rows: list[Any]) -> None:
+    """给 Top IP 补上「打哪 / 拦没拦住 / 什么攻击」三个维度。
+
+    只为榜单里的 IP 合并明细，其余整片丢掉——30 天窗口下每个小时桶最多几百个
+    IP，全量合并会把一次读数拖成秒级。明细是采集时按桶裁过的（见
+    ``edge_collector._trim_detail``），留着的一定包含 Top 10。
+
+    缺明细（老数据、采集未升级、该 IP 只在代理桶里）时字段为空列表，
+    页面显示「—」，**不用次数冒充**：次数是总量，明细是可见部分，混着写会
+    让人以为「300 次里只有 40 次打 10.0.0.5」是事实。
+    """
+    if not items or not rows:
+        return
+    wanted = [item["ip"] for item in items]
+    acc: dict[str, dict[str, dict[str, int]]] = {
+        ip: {"d": {}, "a": {}, "c": {}, "r": {}} for ip in wanted}
+    for row in rows:
+        detail = _load_json(getattr(row, "ip_detail", None), {})
+        if not detail:
+            continue
+        for ip in wanted:
+            node = detail.get(ip)
+            if not node:
+                continue
+            for key in ("d", "a", "c", "r"):
+                for name, cnt in (node.get(key) or {}).items():
+                    bucket = acc[ip][key]
+                    bucket[str(name)] = bucket.get(str(name), 0) + int(cnt)
+
+    for item in items:
+        node = acc[item["ip"]]
+        item["dst_ips"] = [
+            {"ip": k, "count": v}
+            for k, v in sorted(node["d"].items(), key=lambda kv: -kv[1])[:3]]
+        item["actions"] = {k: node["a"][k] for k in ACTION_ORDER if node["a"].get(k)}
+        item["categories"] = [
+            {"key": k, "count": v}
+            for k, v in sorted(node["c"].items(), key=lambda kv: -kv[1])]
+        item["rules"] = [
+            {"name": k, "count": v}
+            for k, v in sorted(node["r"].items(), key=lambda kv: -kv[1])[:2]]
 
 
 def _source_of(db: Session, source_code: str) -> dict[str, Any]:
@@ -117,6 +165,7 @@ def overview(db: Session | None = None, source_code: str = "", range_key: str = 
 
         top_ips = [{"ip": ip, "count": cnt} for ip, cnt in
                    sorted(src_ips.items(), key=lambda kv: -kv[1])[:TOP_IP_LIMIT]]
+        _attach_detail(top_ips, rows)
         top_proxy_ips = [{"ip": ip, "count": cnt} for ip, cnt in
                          sorted(proxy_ips.items(), key=lambda kv: -kv[1])[:TOP_IP_LIMIT]]
         trend_items = [{"hour": h, "count": trend[h]} for h in sorted(trend)]

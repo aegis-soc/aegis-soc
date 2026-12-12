@@ -105,7 +105,9 @@ def _create_missing_tables() -> None:
 
     Base.metadata.create_all(bind=engine)
     # 边界分析 C 方案：老库补 proxy_ips 列；新库 init.sql 已含此列，此处幂等跳过
-    ensure_columns(engine, "edge_event_hourly", {"proxy_ips": "TEXT"})
+    # 边界 Top IP 明细：补 ip_detail（目标IP/动作/攻击分类），缺列时页面只显示次数
+    ensure_columns(engine, "edge_event_hourly",
+                   {"proxy_ips": "TEXT", "ip_detail": "TEXT"})
     # 封禁失效检测：老库补巡检阈值列，缺列时 apply_gates 会读不到配置
     ensure_columns(engine, "patrol_setting",
                    {"ineffective_hits": "INT NOT NULL DEFAULT 3"})

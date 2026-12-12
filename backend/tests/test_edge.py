@@ -85,7 +85,7 @@ def test_overview_reads_store_only(db, monkeypatch):
     assert ov["src_ip_count"] == 2
     assert ov["action_breakdown"] == {"block": 3, "alert": 1}
     assert ov["severity_breakdown"] == {"high": 3, "low": 1}
-    assert ov["top_ips"][0] == {"ip": "8.8.8.8", "count": 3}
+    assert ov["top_ips"][0]["ip"] == "8.8.8.8" and ov["top_ips"][0]["count"] == 3
     assert len(ov["trend"]) >= 1
 
 
@@ -177,3 +177,151 @@ def test_overview_splits_proxy_ips_from_top(db, monkeypatch):
     assert [i["ip"] for i in ov["top_ips"]] == ["203.0.113.77"]
     assert [i["ip"] for i in ov["proxy_ips"]] == ["10.20.30.10"]
     assert ov["proxy_ip_count"] == 1
+
+
+# ---------------------------------------------------------------- Top IP 明细
+# 2026-12-12：Top 源 IP 从「只有次数」扩到「目标 IP / 动作三分 / 攻击分类」。
+# 三个维度都在采集侧按桶累加，读数侧只合并榜单里的 IP。
+
+def _raw(ip, seen_at, action="1", dst="10.0.0.5", rule="SQL注入攻击",
+         url="/a?id=1", threat=None):
+    rec = {"src_ip": ip, "ts": seen_at.strftime("%Y-%m-%d %H:%M:%S"),
+           "action": action, "severity": "high", "rule": rule,
+           "dst_ip": dst, "url": url}
+    if threat:
+        rec["threat_type"] = threat
+    return rec
+
+
+def _norm(rows, value_map=None):
+    """走真实归一链路（raw → 契约字段 + 动作桶 + 分类），不手搓中间结构。"""
+    return edge_collector._norm_records(rows, NOW, value_map=value_map)
+
+
+def test_norm_records_extracts_dst_action_bucket_and_category():
+    """dst_ip / 动作桶 / 攻击分类在归一阶段就派生好，聚合层不再猜。"""
+    from app.services import attack_cat
+    out = edge_collector._norm_records([_raw("8.8.8.8", NOW)], NOW,
+                                       value_map={"1": "block"})
+    assert out[0]["dst_ip"] == "10.0.0.5"
+    assert out[0]["act"] == "blocked"          # 1 → block（value_mapping）→ 拦截
+    assert out[0]["cat"] == attack_cat.categorize("SQL注入攻击")
+    assert out[0]["cat"] == "sqli"
+    # 原始值仍原样保留给动作分布图，不被折算值覆盖
+    assert out[0]["action"] == "1"
+
+
+def test_action_bucket_three_way_split():
+    """拦截 / 通过 / 封禁 三分：observe 单列「仅记录」，不混进「通过」。"""
+    assert edge_collector._action_bucket("block") == "blocked"
+    assert edge_collector._action_bucket("reject") == "blocked"
+    assert edge_collector._action_bucket("ban") == "banned"
+    assert edge_collector._action_bucket("pass") == "passed"
+    assert edge_collector._action_bucket("observe") == "monitored"
+    assert edge_collector._action_bucket("audit") == "monitored"
+    assert edge_collector._action_bucket("whatever") == "unknown"
+
+
+def test_categorize_uses_word_boundary_for_ascii():
+    """ASCII 关键词按词边界：'Threat Detected' 不许命中 rat（曾是真事故）。"""
+    from app.services import attack_cat
+    assert attack_cat.categorize("Threat Detected") == "other"
+    assert attack_cat.categorize("powershell 执行") == "other"      # shell 不许命中 powershell
+    assert attack_cat.categorize("WebShell upload blocked") == "webshell"
+    assert attack_cat.categorize("Apache Log4j2 RCE") == "exploit"
+    assert attack_cat.categorize("Nmap port scan") == "scan"
+    assert attack_cat.categorize("SSH brute force") == "bruteforce"
+    assert attack_cat.categorize("命令执行攻击") == "exploit"
+    # 设备直接给了契约 threat_type 就采信，不再按规则名猜
+    assert attack_cat.categorize("某厂商自定义名称", threat_type="c2") == "c2"
+    assert attack_cat.categorize("", "", "/upload/shell.jsp") == "webshell"
+
+
+def test_merge_builds_ip_detail_per_bucket(db):
+    """明细按桶累加：同一 IP 的目标 IP / 动作 / 分类各自计数。"""
+    base = NOW - timedelta(minutes=10)
+    recs = [
+        _raw("8.8.8.8", base + timedelta(seconds=0), action="block", threat="sqli"),
+        _raw("8.8.8.8", base + timedelta(seconds=1), action="pass", threat="scan"),
+        _raw("8.8.8.8", base + timedelta(seconds=2), action="block", dst="10.0.0.9",
+             threat="sqli"),
+    ]
+    edge_collector.merge_records(db, "waf", _norm(recs))
+    row = db.query(EdgeEventHourly).filter_by(source_code="waf").one()
+    detail = json.loads(row.ip_detail)["8.8.8.8"]
+    assert detail["d"] == {"10.0.0.5": 2, "10.0.0.9": 1}
+    assert detail["a"] == {"blocked": 2, "passed": 1}
+    assert detail["c"] == {"sqli": 2, "scan": 1}
+
+    # 完全重叠的第二轮：事件键去重同时挡住明细重复累加
+    edge_collector.merge_records(db, "waf", _norm(recs))
+    db.refresh(row)
+    detail = json.loads(row.ip_detail)["8.8.8.8"]
+    assert detail["a"] == {"blocked": 2, "passed": 1}
+
+
+def test_merge_detail_order_is_count_desc_then_capped(db, monkeypatch):
+    """每个 IP 的目标 IP 按计数降序截断，长尾丢弃不影响 Top。"""
+    monkeypatch.setattr(edge_collector, "DST_CAP", 2)
+    base = NOW - timedelta(minutes=20)
+    recs = [_raw("8.8.8.8", base + timedelta(seconds=i), dst=f"10.0.0.{i}")
+            for i in range(5)]
+    recs.append(_raw("8.8.8.8", base + timedelta(seconds=9), dst="10.0.0.0"))
+    edge_collector.merge_records(db, "waf", _norm(recs))
+    row = db.query(EdgeEventHourly).filter_by(source_code="waf").one()
+    dst = json.loads(row.ip_detail)["8.8.8.8"]["d"]
+    assert len(dst) == 2 and dst["10.0.0.0"] == 2
+
+
+def test_trim_detail_keeps_only_ips_that_survive_in_src_ips():
+    """明细裁剪以 src_ips 计数为准：留下的一定覆盖页面可见的 Top。"""
+    src_ips = {f"1.1.1.{i}": i + 1 for i in range(10)}
+    detail = {ip: {"a": {"blocked": cnt}} for ip, cnt in src_ips.items()}
+    trimmed = edge_collector._trim_detail(detail, src_ips)
+    assert len(trimmed) == 10                     # cap 200 > 10，全留
+    detail["2.2.2.2"] = {"a": {"blocked": 1}}     # 不在 src_ips 里的孤儿明细
+    assert "2.2.2.2" not in edge_collector._trim_detail(detail, src_ips)
+
+
+def test_overview_attaches_detail_to_top_ips(db, monkeypatch):
+    """读数侧：Top IP 带目标 IP、动作（固定顺序）、分类、规则名。"""
+    monkeypatch.setattr(edge_analysis, "utcnow", lambda: NOW)
+    base = NOW - timedelta(minutes=30)
+    recs = [
+        _raw("8.8.8.8", base + timedelta(seconds=0), action="block",
+             rule="SQL注入攻击", threat="sqli"),
+        _raw("8.8.8.8", base + timedelta(seconds=1), action="ban",
+             rule="WebShell 上传", threat="webshell"),
+        _raw("8.8.8.8", base + timedelta(seconds=2), action="pass", dst="10.0.0.7",
+             rule="目录扫描", threat="scan"),
+        _raw("1.1.1.1", base + timedelta(seconds=3), action="alert", rule="目录扫描"),
+    ]
+    edge_collector.merge_records(db, "ips", _norm(recs))
+    db.commit()
+    ov = edge_analysis.overview(db, "ips", "24h", refresh=True)
+    top = ov["top_ips"][0]
+    assert top["ip"] == "8.8.8.8" and top["count"] == 3
+    assert [d["ip"] for d in top["dst_ips"]] == ["10.0.0.5", "10.0.0.7"]
+    # 固定顺序：封禁 → 拦截 → 仅记录 → 通过 → 未知
+    assert list(top["actions"]) == ["banned", "blocked", "passed"]
+    assert top["actions"] == {"banned": 1, "blocked": 1, "passed": 1}
+    cats = {c["key"]: c["count"] for c in top["categories"]}
+    assert cats == {"sqli": 1, "webshell": 1, "scan": 1}
+    assert top["rules"][0]["count"] == 1 and len(top["rules"]) == 2
+
+
+def test_overview_detail_empty_when_no_detail_column(db, monkeypatch):
+    """老数据没有 ip_detail：明细字段为空列表，页面显示「—」而不是拿次数冒充。"""
+    monkeypatch.setattr(edge_analysis, "utcnow", lambda: NOW)
+    with SessionLocal() as session:
+        session.add(EdgeEventHourly(source_code="nta", bucket=NOW - timedelta(minutes=5),
+                                    requests=5, src_ips=json.dumps({"7.7.7.7": 5}),
+                                    proxy_ips="{}", actions=json.dumps({"block": 5}),
+                                    severities="{}", event_keys="[]",
+                                    last_active=NOW - timedelta(minutes=5)))
+        session.commit()
+    ov = edge_analysis.overview(db, "nta", "24h", refresh=True)
+    assert ov["top_ips"][0]["ip"] == "7.7.7.7"
+    assert ov["top_ips"][0]["dst_ips"] == []
+    assert ov["top_ips"][0]["actions"] == {}
+    assert ov["top_ips"][0]["categories"] == []

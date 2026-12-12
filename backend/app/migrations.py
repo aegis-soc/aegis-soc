@@ -92,9 +92,11 @@ def upgrade_sqlite_schema(engine: Engine) -> None:
     tables = set(inspector.get_table_names())
 
     # 边界分析：未配可信代理网段时，私网代理源单列存储，不混进攻击 Top 榜。
-    # 老库只需补一列，不改历史 src_ips 数据。
+    # 老库只需补列，不改历史 src_ips 数据；ip_detail 为 Top IP 的目标/动作/分类明细，
+    # 缺列时页面只显示次数（新库由 init.sql 建表时带上）。
     if "edge_event_hourly" in tables:
-        ensure_columns(engine, "edge_event_hourly", {"proxy_ips": "TEXT"})
+        ensure_columns(engine, "edge_event_hourly",
+                       {"proxy_ips": "TEXT", "ip_detail": "TEXT"})
 
     if "ioc_indicator" not in tables:
         return

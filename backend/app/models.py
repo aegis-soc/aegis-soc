@@ -719,8 +719,13 @@ class EdgeEventHourly(Base):
     - ``proxy_ips``：JSON {代理IP: count}——未配可信代理网段时无法还原的私网源，
       单列展示、不进攻击榜（C 方案降级分支）；
     - ``actions``：JSON {动作值: count}——取契约字段 action 原值汇总；
-    - ``severities``：JSON {级别: count}——按 severity 原值汇总。
+    - ``severities``：JSON {级别: count}——按 severity 原值汇总；
+    - ``ip_detail``：JSON {IP: {d: {目标IP: count}, a: {动作桶: count},
+      c: {攻击类别: count}, r: {规则名: count}}}——Top 源 IP 的「打哪、拦没拦住、
+      是什么攻击」三个维度。键名压到一个字母是为了塞进同一行：30 天窗口下
+      一桶最多几百个 IP，长键名会把 TEXT 撑爆。
     页面读数时跨行 union 计数，秒开且不受 Graylog 单次 5000 条截断。
+    原始日志仍不落库、不落明细——这里只存计数，不存任何报文内容。
     """
     __tablename__ = "edge_event_hourly"
     __table_args__ = (
@@ -737,6 +742,7 @@ class EdgeEventHourly(Base):
     proxy_ips: Mapped[str | None] = mapped_column(Text, nullable=True)     # JSON {代理IP: count}——未配白名单时单列，不进攻击榜
     actions: Mapped[str | None] = mapped_column(Text, nullable=True)       # JSON {action: count}
     severities: Mapped[str | None] = mapped_column(Text, nullable=True)    # JSON {severity: count}
+    ip_detail: Mapped[str | None] = mapped_column(Text, nullable=True)     # JSON {ip: {d/a/c/r}}——Top IP 的目标/动作/类别
     event_keys: Mapped[str | None] = mapped_column(Text, nullable=True)    # JSON [key,...] 去重
     last_active: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)

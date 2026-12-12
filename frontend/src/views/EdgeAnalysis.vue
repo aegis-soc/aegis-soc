@@ -67,9 +67,43 @@
         </div>
       </template>
       <el-table :data="overview.top_ips || []" size="small" v-loading="listLoading">
-        <el-table-column :label="t('edge.col.ip')" prop="ip" min-width="180" />
-        <el-table-column :label="t('edge.col.count')" prop="count" width="120" sortable />
-        <el-table-column :label="t('edge.col.oper')" width="140">
+        <el-table-column :label="t('edge.col.ip')" prop="ip" min-width="170" />
+        <el-table-column :label="t('edge.col.count')" prop="count" width="100" sortable />
+        <el-table-column :label="t('edge.col.dst')" min-width="200">
+          <template #default="{ row }">
+            <template v-if="row.dst_ips && row.dst_ips.length">
+              <el-tag v-for="d in row.dst_ips" :key="d.ip" size="small" type="info"
+                effect="plain" class="cell-tag">
+                {{ d.ip }}<span v-if="row.dst_ips.length > 1" class="dim"> ×{{ d.count }}</span>
+              </el-tag>
+            </template>
+            <span v-else class="dim">{{ t('edge.noDetail') }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('edge.col.action')" min-width="190">
+          <template #default="{ row }">
+            <template v-if="row.actions && Object.keys(row.actions).length">
+              <el-tag v-for="(cnt, key) in row.actions" :key="key" size="small"
+                :type="ACTION_TAG[key] || 'info'" class="cell-tag">
+                {{ t('edge.act.' + key) }} {{ cnt }}
+              </el-tag>
+            </template>
+            <span v-else class="dim">{{ t('edge.noDetail') }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('edge.col.category')" min-width="190">
+          <template #default="{ row }">
+            <template v-if="row.categories && row.categories.length">
+              <el-tag v-for="c in row.categories" :key="c.key" size="small"
+                :type="CAT_TAG[c.key] || 'warning'" class="cell-tag"
+                :title="ruleHint(row)">
+                {{ t('edge.cat.' + c.key) }} {{ c.count }}
+              </el-tag>
+            </template>
+            <span v-else class="dim">{{ t('edge.noDetail') }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('edge.col.oper')" width="100">
           <template #default="{ row }">
             <el-button link type="danger" size="small" @click="blockIp(row.ip)">
               {{ t('edge.block') }}
@@ -142,6 +176,24 @@ const trendData = computed(() => (overview.value.trend || []).map((x) => ({ hour
 
 function toChartData(breakdown) {
   return Object.entries(breakdown || {}).map(([k, v]) => ({ key: k, name: k, value: v }))
+}
+
+// 动作标签配色：「已处置」用红/深红，「未处置」用橙，「判不出来」用灰。
+// 橙色给「通过」是刻意的——攻击被放过去了才是要看的那一行，别被红色误导。
+const ACTION_TAG = {
+  banned: 'danger', blocked: 'danger', passed: 'warning',
+  monitored: 'info', unknown: 'info',
+}
+// 分类配色：能直接导致失陷的用红，探测类用橙，归不进去的用灰
+const CAT_TAG = {
+  webshell: 'danger', c2: 'danger', sqli: 'danger', exploit: 'danger',
+  bruteforce: 'warning', scan: 'warning', xss: 'warning', other: 'info',
+}
+
+// 规则名放悬停提示：分类是我们归的，规则名是设备的原话，两者对不上时能当场看出来
+function ruleHint(row) {
+  const rules = (row.rules || []).map((r) => `${r.name} ×${r.count}`)
+  return rules.length ? rules.join('\n') : ''
 }
 
 const PIE_COLORS = ['#5470c6', '#91cc75', '#fac858', '#ee6666', '#73c0de', '#3ba272', '#fc8452']
@@ -231,6 +283,7 @@ watch(() => overview.value, () => { renderCharts() })
 </script>
 
 <style scoped>
+.cell-tag { margin: 0 4px 2px 0; }
 .top-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .page-title { font-size: 18px; font-weight: 600; }
 .sub { font-size: 13px; color: #606266; margin-top: 6px; }

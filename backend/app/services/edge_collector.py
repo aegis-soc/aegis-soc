@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.database import utcnow
 from app.models import EdgeCollectState, EdgeEventHourly
-from app.services import ip_verdict, patrol
+from app.services import attack_cat, ip_verdict, patrol
 
 logger = logging.getLogger("aegis")
 
@@ -34,6 +34,10 @@ CATCHUP_ROUNDS = 10                      # 被截断时回溯补拉轮数
 KEYS_CAP = 1000                          # 去重键封顶
 IP_CAP = 500                             # 单桶 IP 明细封顶（TEXT 64KB 防撑爆）
 JSON_SAFE_BYTES = 60000
+# Top IP 明细（目标 IP / 动作 / 分类）的容量：只给计数最高的前 N 个 IP 记明细，
+# 页面只看 Top 10，留 200 是余量；每个 IP 各维度再各自截断，避免长规则名撑爆 TEXT。
+IP_DETAIL_CAP = 200
+DST_CAP, CAT_CAP, RULE_CAP = 5, 4, 3
 
 # 参与边界分析采集的源（purpose 含 edge）；不在此集合的源即使勾了 edge 也跳过，
 # 避免零信任等已由 LBA 采集器负责的流被重复拉取。
@@ -83,14 +87,20 @@ def _event_key(rec: dict[str, Any]) -> str:
 
 
 def _norm_records(records: list[dict[str, Any]], fallback: datetime,
-                  verdict_cfg: ip_verdict.IpVerdictConfig | None = None) -> list[dict[str, Any]]:
+                  verdict_cfg: ip_verdict.IpVerdictConfig | None = None,
+                  value_map: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """原始记录 → 边界分析视图：只保留聚合需要的契约字段，坏行跳过。
 
     ``_fetch_stream`` 已按 field_mapping 把厂商字段反写回契约字段，这里只读
-    ``src_ip`` / ``action`` / ``severity`` / ``ts``，不关心原始列名。
+    ``src_ip`` / ``dst_ip`` / ``action`` / ``severity`` / ``ts`` / ``url`` /
+    ``rule``，不关心原始列名。
 
     IP 口径走 ``ip_verdict.display_ip``（C 方案）：配可信代理网段时用判定
     推导的真实客户端计数；没配时私网代理源标 ``proxy_ip`` 单列，不进攻击榜。
+
+    动作在这里就折算成平台标准词（``normalize_action`` 走数据源级 value_mapping
+    + 关键词兜底），因为页面要按「拦截 / 通过 / 封禁」三分；原始值仍原样留在
+    ``action`` 里给动作分布图用，两者不互相覆盖。
     """
     verdict_cfg = verdict_cfg or ip_verdict.load_config()
     out: list[dict[str, Any]] = []
@@ -107,13 +117,34 @@ def _norm_records(records: list[dict[str, Any]], fallback: datetime,
         action = str(patrol._first(record, patrol.FIELD_ALIASES["action"]) or "").strip()[:64]
         severity = str(patrol._first(record, patrol.FIELD_ALIASES["severity"]) or "").strip()[:32]
         rule = str(patrol._first(record, patrol.FIELD_ALIASES["rule"]) or "").strip()[:128]
+        dst_ip = str(patrol._first(record, patrol.FIELD_ALIASES["dst_ip"]) or "").strip()[:45]
+        url = str(patrol._first(record, patrol.FIELD_ALIASES["url"]) or "").strip()[:512]
+        threat_type = str(record.get("threat_type") or "").strip()[:32]
         out.append({
             "seen_at": seen_at, "src_ip": src_ip,
             "proxy_ip": src_ip if is_proxy else "",
             "action": action or "unknown", "severity": severity or "unknown",
             "rule": rule,
+            "dst_ip": dst_ip,
+            "act": _action_bucket(patrol.normalize_action(action, value_map)),
+            "cat": attack_cat.categorize(rule, threat_type, url),
         })
     return out
+
+
+# 标准动作词 → 页面上的三分类（拦截 / 通过 / 封禁）。
+# observe/audit 单列「仅记录」：它既不是拦住了，也不是放过去了，
+# 混进「通过」会让"放行"看起来比实际更多，处置判断会错。
+ACTION_BUCKETS: dict[str, str] = {
+    "block": "blocked", "reject": "blocked",
+    "ban": "banned",
+    "pass": "passed",
+    "observe": "monitored", "audit": "monitored",
+}
+
+
+def _action_bucket(verb: str) -> str:
+    return ACTION_BUCKETS.get(str(verb or "").strip().lower(), "unknown")
 
 
 def _merge_group(db: Session, source_code: str, bucket: datetime,
@@ -133,6 +164,7 @@ def _merge_group(db: Session, source_code: str, bucket: datetime,
     proxy_ips = _load_json(getattr(row, "proxy_ips", None), {})
     actions = _load_json(row.actions, {})
     severities = _load_json(row.severities, {})
+    detail = _load_json(getattr(row, "ip_detail", None), {})
     requests_delta = 0
     last_active = row.last_active
 
@@ -149,6 +181,7 @@ def _merge_group(db: Session, source_code: str, bucket: datetime,
             proxy_ips[ip] = proxy_ips.get(ip, 0) + 1
         else:
             src_ips[ip] = src_ips.get(ip, 0) + 1
+            _bump_detail(detail, ip, rec)
         actions[rec["action"]] = actions.get(rec["action"], 0) + 1
         if rec["severity"] and rec["severity"] != "unknown":
             severities[rec["severity"]] = severities.get(rec["severity"], 0) + 1
@@ -169,8 +202,63 @@ def _merge_group(db: Session, source_code: str, bucket: datetime,
     row.proxy_ips = _fit_json(proxy_ips)
     row.actions = _fit_json(actions)
     row.severities = _fit_json(severities)
+    row.ip_detail = _fit_json(_trim_detail(detail, src_ips))
     row.event_keys = _fit_json(keys[-KEYS_CAP:])
     row.last_active = max(row.last_active, last_active)
+
+
+def _bump_detail(detail: dict[str, Any], ip: str, rec: dict[str, Any]) -> None:
+    """累加单个 IP 的三个维度计数：打哪（d）、拦没拦住（a）、什么攻击（c/r）。
+
+    只对真实攻击源调用（代理源不进攻击榜，也就不值得占空间）。
+    """
+    node = detail.setdefault(ip, {})
+    if rec.get("dst_ip"):
+        bucket = node.setdefault("d", {})
+        bucket[rec["dst_ip"]] = bucket.get(rec["dst_ip"], 0) + 1
+    bucket = node.setdefault("a", {})
+    act = rec.get("act") or "unknown"
+    bucket[act] = bucket.get(act, 0) + 1
+    cat = rec.get("cat") or "other"
+    cats = node.setdefault("c", {})
+    cats[cat] = cats.get(cat, 0) + 1
+    if rec.get("rule"):
+        rules = node.setdefault("r", {})
+        rules[rec["rule"]] = rules.get(rec["rule"], 0) + 1
+
+
+def _trim_detail(detail: dict[str, Any], src_ips: dict[str, int]) -> dict[str, Any]:
+    """把明细裁到能塞进一行 TEXT 的大小。
+
+    顺序很重要：先按 ``src_ips``（即已裁过的真实计数）保留前 N 个 IP——保证
+    留下的明细一定覆盖页面能看到的 Top 10；再裁每个 IP 的目标 IP / 类别 /
+    规则名，各取计数最高的几条。裁掉的只是长尾，不会让 Top 榜出现"有次数
+    没明细"的空洞。
+    """
+    if not detail:
+        return {}
+    keep = sorted(src_ips.items(), key=lambda kv: -kv[1])[:IP_DETAIL_CAP]
+    keep_set = {ip for ip, _ in keep}
+    trimmed: dict[str, Any] = {}
+    for ip in keep_set:
+        node = detail.get(ip)
+        if not node:
+            continue
+        out: dict[str, Any] = {}
+        dst = node.get("d") or {}
+        if dst:
+            out["d"] = dict(sorted(dst.items(), key=lambda kv: -kv[1])[:DST_CAP])
+        if node.get("a"):
+            out["a"] = node["a"]
+        cats = node.get("c") or {}
+        if cats:
+            out["c"] = dict(sorted(cats.items(), key=lambda kv: -kv[1])[:CAT_CAP])
+        rules = node.get("r") or {}
+        if rules:
+            out["r"] = dict(sorted(rules.items(), key=lambda kv: -kv[1])[:RULE_CAP])
+        if out:
+            trimmed[ip] = out
+    return trimmed
 
 
 def merge_records(db: Session, source_code: str,
@@ -201,6 +289,9 @@ def run_collect_one(db: Session, stream: dict[str, Any], now: datetime,
     """单个源的一轮增量采集：拉日志 → 合并 → 推进水位。可安全重复执行。"""
     source_code = str(stream["source_code"]).lower()
     verdict_cfg = ip_verdict.load_config(db=db)   # 一轮只加载一次；页面配置即时生效
+    # 动作值映射（厂商枚举 1/3/6/8 → block/pass/…）按数据源配置折算，
+    # 页面「拦截 / 通过 / 封禁」三分全靠它；没配时走关键词兜底。
+    value_map = stream.get("value_mapping") or {}
     state = db.query(EdgeCollectState).filter_by(source_code=source_code).first()
     if state is None:
         state = EdgeCollectState(source_code=source_code)
@@ -220,7 +311,7 @@ def run_collect_one(db: Session, stream: dict[str, Any], now: datetime,
         _mark(db, now, source_code, "error", f"fetched=0 {status['error']}"[:250])
         return {"source": source_code, "error": status["error"][:250]}
 
-    norm = _norm_records(records, end, verdict_cfg)
+    norm = _norm_records(records, end, verdict_cfg, value_map=value_map)
     buckets = merge_records(db, source_code, norm)
 
     # 回溯补拉：单次取数达上限被截断时，从本批最旧时间往前分页补，单轮最多 N 次
@@ -241,7 +332,7 @@ def run_collect_one(db: Session, stream: dict[str, Any], now: datetime,
             logger.warning("边界采集 %s 回溯补拉失败（第 %s 轮）：%s",
                            source_code, rounds + 1, status["error"])
             break
-        batch = _norm_records(records, cursor_end, verdict_cfg)
+        batch = _norm_records(records, cursor_end, verdict_cfg, value_map=value_map)
         merge_records(db, source_code, batch)
         total_fetched += len(records)
         rounds += 1

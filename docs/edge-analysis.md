@@ -35,10 +35,13 @@
 | `src_ips` | JSON `{攻击IP: count}`——攻击 IP 数与 Top IP |
 | `actions` | JSON `{action 原值: count}`——动作分类汇总（取契约字段原值，不强制归一） |
 | `severities` | JSON `{severity 原值: count}`——级别分布 |
+| `ip_detail` | JSON `{IP: {d:目标IP, a:动作桶, c:攻击分类, r:规则名}}`——Top IP 的「打哪 / 拦没拦住 / 什么攻击」 |
 | `event_keys` | 事件去重键（封顶 1000） |
 | `last_active` | 桶内最新事件时间 |
 
 明细列有封顶（IP 500、键 1000、JSON 60KB），超限按计数/时间保留 Top N，避免 64KB TEXT 列截断成非法 JSON。
+
+`ip_detail` 的键名压到一个字母，是因为一行要塞下几百个 IP：长键名会让 JSON 翻倍。各维度再各自截断（目标 IP 5、类别 4、规则名 3），且只给计数值最高的前 200 个 IP 记明细——页面只看 Top 10，留下的必然覆盖。
 
 ### 3.2 `edge_collect_state`
 
@@ -63,12 +66,28 @@
 | `src_ip_count` | 跨桶 `src_ips` 键去重数 |
 | `action_breakdown` | 跨桶 `actions` 按值累加，降序 |
 | `severity_breakdown` | 跨桶 `severities` 按值累加，降序 |
-| `top_ips` | `src_ips` 计数降序 Top 10，可一键加黑（只含真实攻击源） |
+| `top_ips` | `src_ips` 计数降序 Top 10（只含真实攻击源），每项带 `dst_ips` / `actions` / `categories` / `rules` |
 | `proxy_ips` | `proxy_ips` 计数降序 Top 10——未配可信代理网段时无法还原的私网代理源，单列展示、不进攻击榜 |
 | `proxy_ip_count` | 待还原代理源去重数；与 `src_ip_count` 口径不同，页面 KPI 会单独提示 |
 | `trend` | 按小时桶计数，超 60 点下采样 |
 
 边界小时桶整体纳入（存桶级计数，无法按事件时间精确裁剪；宁可多算一小时不漏攻击）。缓存键 `edge:overview:{source}:{range}`，TTL 120s，`refresh=true` 跳过缓存——对齐行为分析页「更新」语义。
+
+### 5.1 Top IP 的三个维度（2026-12-12）
+
+原来 Top 榜只有「IP + 次数」，看不出这 300 次是在扫目录、在打注入，还是已经被拦下了。现在每个 IP 带三项，全部在采集侧算好：
+
+| 维度 | 字段 | 来源与口径 |
+|---|---|---|
+| 目标 IP | `dst_ips` | 取契约 `dst_ip`，按次数降序留 3 个。**没有就留空**，不猜 |
+| 动作 | `actions` | 走 `patrol.normalize_action`（数据源 `value_mapping` + 关键词兜底）折成标准词，再分三桶：`blocked`（拦截，block/reject）、`banned`（封禁）、`passed`（通过）、`monitored`（仅记录 observe/audit）、`unknown` |
+| 攻击分类 | `categories` | `attack_cat.categorize(rule, threat_type, url)` 归到受控词表 `sqli/xss/webshell/c2/bruteforce/scan/exploit/other`，悬停可看原始规则名 |
+
+三条口径说明：
+
+1. **「仅记录」不并进「通过」**。observe/audit 既不是拦住也不是放过，并进 `passed` 会让「放行」看起来比实际更多，处置判断跟着错。
+2. **分类是展示用的粗分类，不是判定依据**。设备给了契约 `threat_type` 就采信；否则按规则名关键词匹配，ASCII 词走词边界（`Threat Detected` 不许命中 `rat`），命不中一律 `other`——不猜、不因为"看着像"就归到高危类别。
+3. **没有明细就显示「—」，不拿次数冒充**。次数是总量、明细是可见部分，混着写会让人以为"300 次里只有 40 次打 10.0.0.5"是事实。老数据（升级前的桶）没有这一列，页面如实留空。
 
 ## 6. 菜单扩展：按用途标记
 
@@ -97,3 +116,5 @@ git pull && docker compose build api worker frontend && docker compose up -d api
 ```
 
 首次部署或新增数据源后，采集器首轮回填 30 天（受单次 5000 条上限约束，后续轮补齐）。
+
+**升级提示**：`ip_detail` 是新列，**不回填历史桶**——升级后要先跑一个采集周期（≤5 分钟）才有明细，页面在此之前显示「—」，不是出错。历史桶的「次数」不受影响（`src_ips` 一直在）。
