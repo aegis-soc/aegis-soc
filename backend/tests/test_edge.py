@@ -199,22 +199,47 @@ def _raw(ip, seen_at, action="1", dst="10.0.0.5", rule="SQL注入攻击",
     return rec
 
 
-def _norm(rows, value_map=None):
+def _norm(rows, action_map=None):
     """走真实归一链路（raw → 契约字段 + 动作桶 + 分类），不手搓中间结构。"""
-    return edge_collector._norm_records(rows, NOW, value_map=value_map)
+    return edge_collector._norm_records(rows, NOW, action_map=action_map)
 
 
 def test_norm_records_extracts_dst_action_bucket_and_category():
     """dst_ip / 动作桶 / 攻击分类在归一阶段就派生好，聚合层不再猜。"""
     from app.services import attack_cat
     out = edge_collector._norm_records([_raw("8.8.8.8", NOW)], NOW,
-                                       value_map={"1": "block"})
+                                       action_map={"1": "block"})
     assert out[0]["dst_ip"] == "10.0.0.5"
     assert out[0]["act"] == "blocked"          # 1 → block（value_mapping）→ 拦截
     assert out[0]["cat"] == attack_cat.categorize("SQL注入攻击")
     assert out[0]["cat"] == "sqli"
     # 原始值仍原样保留给动作分布图，不被折算值覆盖
     assert out[0]["action"] == "1"
+
+
+# 2026-12-12：值映射「配了不生效」回归。配置是 {字段: {原始值: 标准词}} 两层，
+# 归一链路只认拆过层的那一层；整份结构直传会让 .get("1") 永远落空。
+def test_action_map_of_unwraps_field_level():
+    """配置 → 动作映射：必须拆掉字段层，只取 action 那一组。"""
+    stream = {"value_mapping": {"action": {"1": "observe", "3": "block"}}}
+    assert edge_collector.action_map_of(stream) == {"1": "observe", "3": "block"}
+    # 没配（或配在别的字段名下）就是空表，不猜
+    assert edge_collector.action_map_of({}) == {}
+    assert edge_collector.action_map_of({"value_mapping": None}) == {}
+    assert edge_collector.action_map_of({"value_mapping": {"severity": {"3": "high"}}}) == {}
+    assert edge_collector.action_map_of({"value_mapping": {"action": "bad"}}) == {}
+
+
+def test_action_map_of_feeds_normalize_bucket():
+    """走真实链路：配置里的 1/3 → 仅记录 / 拦截，而不是全落「未知」。"""
+    stream = {"value_mapping": {"action": {"1": "observe", "3": "block"}}}
+    amap = edge_collector.action_map_of(stream)
+    assert _norm([_raw("8.8.8.8", NOW, action="1")], amap)[0]["act"] == "monitored"
+    assert _norm([_raw("8.8.8.8", NOW, action="3")], amap)[0]["act"] == "blocked"
+    # 整份两层结构直传是错的（.get("1") 落空 → 关键词兜底 → unknown）：
+    # 这条断言是防回退的护栏，别改成「能过就行」
+    assert _norm([_raw("8.8.8.8", NOW, action="1")], stream["value_mapping"])[0]["act"] == "unknown"
+
 
 
 def test_action_bucket_three_way_split():

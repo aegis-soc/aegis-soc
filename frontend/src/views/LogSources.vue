@@ -119,6 +119,39 @@
           </template>
         </el-table-column>
 
+        <el-table-column :label="t('logSources.col.mapping')" width="96" align="center">
+          <template #default="{ row }">
+            <el-popover v-if="mapSummary(row).total" placement="top" width="340" trigger="hover">
+              <template #reference>
+                <div class="map-count" :class="{ 'map-warn': mapSummary(row).inert }">
+                  <div>
+                    {{ t('logSources.col.mapFieldShort') }}
+                    <span class="mono">{{ mapSummary(row).fields }}</span>
+                  </div>
+                  <div>
+                    {{ t('logSources.col.mapValueShort') }}
+                    <span class="mono">{{ mapSummary(row).values }}</span>
+                  </div>
+                </div>
+              </template>
+              <div class="map-sec">{{ t('logSources.form.fieldMapping') }}</div>
+              <div v-if="!mapSummary(row).fieldRows.length" class="dim">-</div>
+              <div v-for="m in mapSummary(row).fieldRows" :key="'f' + m.k" class="map-line mono">
+                {{ m.k }} ← {{ m.v }}
+              </div>
+              <div class="map-sec">{{ t('logSources.form.valueMapping') }}</div>
+              <div v-if="!mapSummary(row).valueRows.length" class="dim">-</div>
+              <div v-for="g in mapSummary(row).valueRows" :key="'v' + g.field" class="map-line">
+                <span class="mono" :class="{ 'map-inert': !g.live }">{{ g.field }}</span>
+                <span class="mono text-muted"> {{ g.pairs || '-' }}</span>
+                <div v-if="!g.live" class="map-inert-note">{{ t('logSources.form.vmInert') }}</div>
+              </div>
+              <div class="map-foot">{{ t('logSources.form.mapFoot') }}</div>
+            </el-popover>
+            <span v-else class="text-muted">-</span>
+          </template>
+        </el-table-column>
+
         <el-table-column :label="t('logSources.col.fetched')" width="90" align="right">
           <template #default="{ row }"><span class="mono">{{ row.health.fetched }}</span></template>
         </el-table-column>
@@ -306,6 +339,9 @@
                            @click="form.value_mapping.splice(gi, 1)">
                   {{ t('logSources.form.mapRemove') }}
                 </el-button>
+              </div>
+              <div v-if="g.field && g.field !== 'action'" class="field-warn">
+                {{ t('logSources.form.vmInert') }}
               </div>
               <div v-for="(r, ri) in g.rows" :key="ri" class="mapping-row">
                 <el-input v-model="r.raw" maxlength="64" class="mono mapping-input"
@@ -554,7 +590,10 @@ const form = reactive({
 })
 // 平台标准动作词表：规则只认这些值，厂商枚举在值映射里翻过来
 const ACTION_VOCAB = ['observe', 'audit', 'block', 'ban', 'pass', 'reject']
-const valueFieldOptions = ['action', 'severity', 'waf_action', 'ips_action']
+// 值映射的字段固定是 action：采集与巡检都只取 value_mapping["action"]。
+// 可选列表里只放 action，避免「配在 waf_action 名下、后台永远不读」的坑
+// （设备列名叫 waf_action 时，先在「字段映射」里把它指到 action）。
+const valueFieldOptions = ['action']
 const data = reactive({ mcp: {}, items: [], summary: {}, spec: {} })
 
 // ---- 必填字段校验（与后端 patrol_settings.validate_required_fields 同口径）----
@@ -690,6 +729,30 @@ function tagType(state) {
 
 function pct(value) {
   return `${((value || 0) * 100).toFixed(2)}%`
+}
+
+// 列表上的「映射」列：配置存的是两份 dict，列表页原本没有任何地方能看到
+// 已经配了哪些——只能点「编辑」翻抽屉，非管理员还点不开。这里把两份都摊平。
+// 值映射只认 field=action 这一组（采集与巡检都只取 .get("action")），配在
+// waf_action / ips_action 名下的不会生效，标出来比让它在后台空转好。
+function mapSummary(row) {
+  const fields = Object.entries(row?.field_mapping || {})
+    .map(([k, v]) => ({ k, v }))
+  const values = Object.entries(row?.value_mapping || {}).map(([field, table]) => {
+    const pairs = Object.entries(table || {})
+      .map(([raw, canon]) => `${raw}→${canon}`).join('、')
+    return { field, pairs, live: field === 'action' }
+  })
+  const valueCount = Object.values(row?.value_mapping || {})
+    .reduce((n, table) => n + Object.keys(table || {}).length, 0)
+  return {
+    fields: fields.length,
+    values: valueCount,
+    fieldRows: fields,
+    valueRows: values,
+    inert: values.filter((g) => !g.live && g.pairs).length,
+    total: fields.length + values.length,
+  }
 }
 
 // 时间显示统一走 utils/time：后端给的是不带时区标记的 UTC，必须补 Z 再转本地
@@ -1201,10 +1264,59 @@ onMounted(load)
 .text-danger {
   color: var(--el-color-danger);
 }
+/* 本页模板里多处用 class="dim" 表示次要文字，但 scoped 样式一直没定义
+   （别的页面各写各的），补上，否则「可选字段」「-」都不变灰 */
+.dim {
+  color: var(--el-text-color-secondary);
+}
 .drawer-foot {
   display: flex;
   justify-content: space-between;
   align-items: center;
+}
+/* 列表「映射」列：两行小字（字段数 / 值映射条数），悬停展开明细 */
+.map-count {
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--el-text-color-secondary);
+  cursor: help;
+}
+.map-count .mono {
+  color: var(--el-text-color-primary);
+}
+.map-warn {
+  color: var(--el-color-warning);
+}
+.map-warn .mono {
+  color: var(--el-color-warning);
+}
+.map-sec {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--el-text-color-regular);
+  margin: 6px 0 2px;
+}
+.map-line {
+  font-size: 12px;
+  line-height: 1.7;
+  word-break: break-all;
+}
+.map-inert {
+  color: var(--el-color-warning);
+  text-decoration: line-through;
+}
+.map-inert-note {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--el-color-warning);
+}
+.map-foot {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--el-border-color-lighter);
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--el-text-color-secondary);
 }
 .mono {
   font-family: var(--el-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace);

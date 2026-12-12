@@ -4,6 +4,25 @@
 
 ## [Unreleased]
 
+### 修复
+- **值映射「配了不生效」**：`value_mapping` 是 `{字段: {原始值: 标准词}}` 两层结构，
+  边界采集却把整份结构直接递给 `normalize_action`，`.get("1")` 永远落空 —— 绿盟 IPS
+  配了 `1→observe / 3→block`，边界页动作三分仍然全落「未知」。巡检侧自己取了
+  `.get("action")` 所以是对的，两边表现不一致、极难察觉。
+  修法：新增 `edge_collector.action_map_of(stream)` 显式拆层，归一链路参数改名
+  `value_map → action_map`（名字就说明是一层）。测试补两条，其中一条专门断言
+  「整份两层结构直传会落 unknown」作为防回退护栏。
+  **修复只对新增采集生效，历史 `ip_detail` 里的动作桶不会回填**；要重算需清空
+  `edge_event_hourly` 与 `edge_collect_state.watermark` 后重采。
+
+### 新增
+- **数据源列表新增「映射」列**：此前 `field_mapping` / `value_mapping` 只在编辑抽屉里
+  可见，非管理员连抽屉都点不开，保存后等于「配了就看不见」。现在列表上直接显示
+  字段映射条数 / 值映射条数，悬停展开明细（`action ← act`、`1→observe、3→block`）；
+  存在不生效的组时整列标橙。值映射的字段下拉收窄为 `action`——采集与巡检只读
+  `value_mapping["action"]`，配在 `waf_action` / `severity` 名下不会生效，抽屉里
+  同步红字警告（设备列名叫 `waf_action` 时，先在字段映射里指到 `action`）。
+
 ### 变更
 - **边界分析取消「严重级别分布」**：IPS / WAF / 态感三个分析页不再画该图，KPI 同步
   去掉「级别分类数」，图表区改为「动作分类（10）+ 事件趋势（14）」同排。

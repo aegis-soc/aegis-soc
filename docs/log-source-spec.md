@@ -359,6 +359,14 @@ Graylog 指定 `fields` 后**只回请求过的列**，所以不写进请求清�
 | 显式优先 | value_mapping 命中的值直接采用；**数字枚举必须显式配置**，启发式猜不了 |
 | 启发兜底 | 未命中走关键词推断（banned→ban、drop→block、permit→pass、reject→reject、audit→audit…） |
 | 不改语义 | 映射值不在标准词表时原样返回，规则判定自然落空，绝不悄悄改写 |
+| 字段固定 action | 采集与巡检都只取 `value_mapping["action"]`。设备列名叫 `waf_action` 时，先在 `field_mapping` 里把它指到 `action`，原始值仍填设备真实取值；配在 `waf_action` / `severity` 名下的组**不会被读取** |
+
+> 两层结构必须按字段拆开再喂给 `normalize_action`（见 `edge_collector.action_map_of`）。整份
+> `value_mapping` 直传会让 `.get("1")` 永远落空，表现为边界页动作三分全落「未知」——巡检侧
+> 自己取了 `.get("action")` 又是对的，两边不一致最难查（2026-12-12 修）。
+
+界面上怎么看已配的映射：数据源列表新增「映射」列，上行为字段映射条数、下行为值映射条数，
+悬停展开明细；出现橙色表示有组不生效（字段名不是 action），编辑抽屉里同样的组会给出红字警告。
 
 流级还可配 `ip_whitelist`（每行一个 IP，如监控探针），命中的地址不进巡检候选。
 

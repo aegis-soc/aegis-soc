@@ -94,9 +94,25 @@ def _event_key(rec: dict[str, Any]) -> str:
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:32]
 
 
+def action_map_of(stream: dict[str, Any]) -> dict[str, str]:
+    """数据源配置 → 动作值映射（一层：``原始值 → 标准词``）。
+
+    配置结构是 ``value_mapping = {平台字段: {原始值: 标准词}}``，动作只认
+    ``action`` 这一组，**必须在这里拆掉外面那层**。整份两层结构直接递给
+    ``patrol.normalize_action`` 会让 ``.get("1")`` 永远落空：映射配了也不生效，
+    边界页动作三分全落「未知」，而巡检那边因为自己取了 ``.get("action")``
+    又是对的——两边表现不一致，最难查的一类错。
+    """
+    table = (stream or {}).get("value_mapping") or {}
+    if not isinstance(table, dict):
+        return {}
+    values = table.get("action")
+    return values if isinstance(values, dict) else {}
+
+
 def _norm_records(records: list[dict[str, Any]], fallback: datetime,
                   verdict_cfg: ip_verdict.IpVerdictConfig | None = None,
-                  value_map: dict[str, str] | None = None) -> list[dict[str, Any]]:
+                  action_map: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """原始记录 → 边界分析视图：只保留聚合需要的契约字段，坏行跳过。
 
     ``_fetch_stream`` 已按 field_mapping 把厂商字段反写回契约字段，这里只读
@@ -108,7 +124,8 @@ def _norm_records(records: list[dict[str, Any]], fallback: datetime,
 
     动作在这里就折算成平台标准词（``normalize_action`` 走数据源级 value_mapping
     + 关键词兜底），因为页面要按「拦截 / 通过 / 封禁」三分；原始值仍原样留在
-    ``action`` 里给动作分布图用，两者不互相覆盖。
+    ``action`` 里给动作分布图用，两者不互相覆盖。``action_map`` 必须是已经
+    拆过层的「原始值 → 标准词」，见 :func:`action_map_of`。
     """
     verdict_cfg = verdict_cfg or ip_verdict.load_config()
     out: list[dict[str, Any]] = []
@@ -136,7 +153,7 @@ def _norm_records(records: list[dict[str, Any]], fallback: datetime,
             "action": action or "unknown",
             "rule": rule,
             "dst_ip": dst_ip,
-            "act": _action_bucket(patrol.normalize_action(action, value_map)),
+            "act": _action_bucket(patrol.normalize_action(action, action_map)),
             "cat": attack_cat.categorize(rule, threat_type, url),
         })
     return out
@@ -295,9 +312,9 @@ def run_collect_one(db: Session, stream: dict[str, Any], now: datetime,
     """单个源的一轮增量采集：拉日志 → 合并 → 推进水位。可安全重复执行。"""
     source_code = str(stream["source_code"]).lower()
     verdict_cfg = ip_verdict.load_config(db=db)   # 一轮只加载一次；页面配置即时生效
-    # 动作值映射（厂商枚举 1/3/6/8 → block/pass/…）按数据源配置折算，
+    # 动作值映射（厂商枚举 1/3/6/8 → block/observe/ban）按数据源配置折算，
     # 页面「拦截 / 通过 / 封禁」三分全靠它；没配时走关键词兜底。
-    value_map = stream.get("value_mapping") or {}
+    action_map = action_map_of(stream)
     state = db.query(EdgeCollectState).filter_by(source_code=source_code).first()
     if state is None:
         state = EdgeCollectState(source_code=source_code)
@@ -317,7 +334,7 @@ def run_collect_one(db: Session, stream: dict[str, Any], now: datetime,
         _mark(db, now, source_code, "error", f"fetched=0 {status['error']}"[:250])
         return {"source": source_code, "error": status["error"][:250]}
 
-    norm = _norm_records(records, end, verdict_cfg, value_map=value_map)
+    norm = _norm_records(records, end, verdict_cfg, action_map=action_map)
     buckets = merge_records(db, source_code, norm)
 
     # 回溯补拉：单次取数达上限被截断时，从本批最旧时间往前分页补，单轮最多 N 次
@@ -338,7 +355,7 @@ def run_collect_one(db: Session, stream: dict[str, Any], now: datetime,
             logger.warning("边界采集 %s 回溯补拉失败（第 %s 轮）：%s",
                            source_code, rounds + 1, status["error"])
             break
-        batch = _norm_records(records, cursor_end, verdict_cfg, value_map=value_map)
+        batch = _norm_records(records, cursor_end, verdict_cfg, action_map=action_map)
         merge_records(db, source_code, batch)
         total_fetched += len(records)
         rounds += 1
