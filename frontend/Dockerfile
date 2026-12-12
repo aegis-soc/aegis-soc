@@ -30,7 +30,7 @@ ARG BUILD_TIME=
 RUN echo "构建戳：commit=${GIT_COMMIT:-dev} time=${BUILD_TIME:-（本机构建时间）}" \
  && AEGIS_UI_COMMIT="$GIT_COMMIT" AEGIS_UI_BUILD_TIME="$BUILD_TIME" npm run build
 
-FROM nginx:1.27-alpine
+FROM nginx:1.31-alpine
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
 EXPOSE 80
