@@ -45,6 +45,16 @@
     710 passed。
 
 ### 修复
+- **「规则说明」弹层打开一片空白**（页签标题在、下面什么都没有）：
+  `el-tabs` 用了 Element **UI** 的 `default-active="ip"`，而 Element **Plus**
+  只认 `v-model` / `default-value`。属性被当成普通 HTML attribute 丢掉，
+  内部 `currentName` 从 `"0"` 起步，页签 name 是 `ip` / `account`，两边永远
+  对不上 → 两个 `el-tab-pane` 都被 `v-show` 隐藏（DOM 实测：两页 `display:none`）。
+  改为 `v-model="ruleTab"`（初值 `ip`），打开即显示 18 条 IP 规则。
+  同时补上「加载中 / 空 / 失败」三种可见状态：页签标题带条数（`IP 维度 · 18`），
+  失败时弹层里显示错误行 + 「重新加载」按钮，不再用一片空白代替报错；
+  每次打开都重拉清单（门槛数字跟着巡检设置变，缓存住会显示过期的 3/4/3/8）。
+
 ### 变更
 - **`ips_observed` 判定口径收紧：不再「有告警就判未阻断」**（真实数据反馈）：
   IPS 本身有误报（过期签名、策略放宽、正文里碰巧像攻击的字符），凭一条

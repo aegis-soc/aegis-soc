@@ -81,6 +81,9 @@ export default {
     thresholdTip: 'Trigger: {v}',
     weightTip: 'Weight {n}',
     countTip: 'matched {n} times this round',
+    empty: 'No rules returned by the backend — see the error line above',
+    loadFailed: 'Failed to load rule catalog',
+    retry: 'Reload',
   },
   evidence: {
     none: 'This rule only counts; no raw sample to show',

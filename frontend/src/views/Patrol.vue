@@ -460,9 +460,18 @@
     <el-dialog v-model="rulesVisible" :title="t('patrol.rule.title')" width="860px">
       <el-alert type="info" :closable="false" show-icon :title="t('patrol.rule.tip')"
                 style="margin-bottom: 12px" />
-      <el-tabs default-active="ip">
-        <el-tab-pane :label="t('patrol.rule.ip')" name="ip">
-          <el-table :data="ruleCatalog.ip || []" size="small" max-height="440">
+      <el-alert v-if="rulesError" type="error" :closable="false" show-icon
+                :title="rulesError" style="margin-bottom: 12px">
+        <template #default>
+          <el-button link type="primary" size="small" @click="loadRules">
+            {{ t('patrol.rule.retry') }}
+          </el-button>
+        </template>
+      </el-alert>
+      <el-tabs v-model="ruleTab">
+        <el-tab-pane :label="`${t('patrol.rule.ip')} · ${ruleCatalog.ip?.length || 0}`" name="ip">
+          <el-table :data="ruleCatalog.ip || []" size="small" max-height="440"
+                    v-loading="rulesLoading" :empty-text="t('patrol.rule.empty')">
             <el-table-column :label="t('patrol.rule.name')" min-width="160">
               <template #default="{ row }">
                 <el-tag size="small" :type="ruleType(row.key)" effect="plain">{{ row.name }}</el-tag>
@@ -473,8 +482,9 @@
             <el-table-column prop="desc" :label="t('patrol.rule.desc')" min-width="280" />
           </el-table>
         </el-tab-pane>
-        <el-tab-pane :label="t('patrol.rule.account')" name="account">
-          <el-table :data="ruleCatalog.account || []" size="small" max-height="440">
+        <el-tab-pane :label="`${t('patrol.rule.account')} · ${ruleCatalog.account?.length || 0}`" name="account">
+          <el-table :data="ruleCatalog.account || []" size="small" max-height="440"
+                    v-loading="rulesLoading" :empty-text="t('patrol.rule.empty')">
             <el-table-column :label="t('patrol.rule.name')" min-width="160">
               <template #default="{ row }"><el-tag size="small" effect="plain">{{ row.name }}</el-tag></template>
             </el-table-column>
@@ -830,6 +840,13 @@ const streamOptions = ref([])
 // 规则改了页面不跟着改，解释就会过期，比没有解释更误导。
 const rulesVisible = ref(false)
 const ruleCatalog = ref({ ip: [], account: [] })
+// 必须显式给 el-tabs 一个激活页签：Element Plus 的 el-tabs 只认 v-model /
+// default-value，不认 Element UI 那套 `default-active`。没给就从 "0" 起步，
+// 而页签 name 是 ip / account，两边永远对不上 → 两个页签内容全被 v-show 隐藏，
+// 弹层看起来就是「有页签标题、下面一片空白」。（2026-12-12 用户报的就是这个）
+const ruleTab = ref('ip')
+const rulesLoading = ref(false)
+const rulesError = ref('')
 // 通知：webhook 同 token 一样只回掩码，留空 = 不修改
 const notifySet = ref(false)
 const notifyHint = ref('')
@@ -983,11 +1000,25 @@ function ruleTip(rule) {
   return parts.join(' · ') || rule.name
 }
 async function loadRules() {
-  try { ruleCatalog.value = await api.patrolRules() } catch (e) { /* 拦截器已提示 */ }
+  rulesLoading.value = true
+  rulesError.value = ''
+  try {
+    const data = await api.patrolRules()
+    ruleCatalog.value = { ip: data?.ip || [], account: data?.account || [] }
+    if (!ruleCatalog.value.ip.length && !ruleCatalog.value.account.length) {
+      rulesError.value = t('patrol.rule.empty')
+    }
+  } catch (e) {
+    // 拦截器已弹过一次提示；这里再留一行在弹层里，否则失败后只看得到空白
+    rulesError.value = e?.message || t('patrol.rule.loadFailed')
+  } finally {
+    rulesLoading.value = false
+  }
 }
 async function openRules() {
   rulesVisible.value = true
-  if (!(ruleCatalog.value.ip || []).length) await loadRules()
+  // 每次都拉一遍：门槛数字跟着巡检设置变，缓存住会显示过期的 3/4/3/8
+  await loadRules()
 }
 const notifyText = computed(() => {
   const info = summary.value.notify || {}

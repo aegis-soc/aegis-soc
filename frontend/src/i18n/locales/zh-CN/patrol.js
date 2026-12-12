@@ -81,6 +81,9 @@ export default {
     thresholdTip: '门槛：{v}',
     weightTip: '权重 {n}',
     countTip: '本轮命中 {n} 次',
+    empty: '规则清单为空——后端没返回数据，看下面一行报错',
+    loadFailed: '规则清单加载失败',
+    retry: '重新加载',
   },
   evidence: {
     none: '该规则只计数，没有可展示的原始样本',
