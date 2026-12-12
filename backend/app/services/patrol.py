@@ -81,17 +81,24 @@ FIELD_ALIASES: dict[str, tuple[str, ...]] = {
     # ---- 复核字段（2026-12-11）：只抽取，暂不参与任何判定 ----
     # 加这一组的唯一目的，是把「设备到底给了什么」摆到数据源页上，
     # 以后写判定时不必靠猜列名（query 到底叫 uri_query 还是 r_args）。
-    # 只收精确名：``status`` / ``bytes`` / ``method`` 这类泛名会被任务状态、
-    # 流量字节、操作名吸走，宁可漏认也不要错认。裸 ``query`` 也会与巡检
-    # 自身的查询参数同名混淆，一律不收。
+    # 只收精确名：``status`` / ``bytes`` 这类泛名会被任务状态、流量字节吸走，
+    # 宁可漏认也不要错认。``method`` / ``query`` 例外——它们本身就在请求清单里，
+    # 见下。
+    # 裸 ``query`` 原先按同样理由被排除（怕与巡检自身的检索参数同名），但
+    # 复核字段的默认清单里就有 ``query``——请求了这一列、别名池却不认，
+    # 是「配了不生效」的第三种形态（2026-12-13 实测：记录里 ``query`` 带
+    # 注入载荷，载荷规则毫无反应，换成 ``uri_query`` 才命中）。检索参数被
+    # 回显成记录字段只在工具把入参原样塞进 payload 时发生，而
+    # ``extract_records`` 只取 messages/fields/_id 这类记录形状，风险远小于
+    # 静默失效；故收在末位，优先级低于真正的设备列名。
     "status_code": (
         "status_code", "response_status", "http_status", "sc_status",
         "resp_code", "statuscode",
     ),
-    "method": ("request_method", "http_method", "cs_method", "req_method"),
+    "method": ("request_method", "http_method", "cs_method", "req_method", "method"),
     "query": (
         "uri_query", "query_string", "request_query", "cs_uri_query",
-        "url_query", "args",
+        "url_query", "args", "query",
     ),
     "dst_ip": (
         "dst_ip", "destination_ip", "dest_ip", "dip", "server_ip",
@@ -250,7 +257,7 @@ RULES: dict[str, tuple[str, int, str]] = {
     # 载荷与形状的分界：上面四条要「一批请求的整体形状」，这条**单条即判**——
     # union select / <script> / ${jndi: 出现在参数里，没有任何正常业务解释。
     # 代价是误报面更大，所以特征走组合匹配 + 两次解码，见 url_payload.py。
-    "web_attack_payload": ("URL 攻击载荷", 5, "参数里出现 SQL 注入 / XSS / 命令执行等载荷，单条即事件（设备可能放行了）"),
+    "web_attack_payload": ("URL 攻击载荷", 5, "参数里出现 SQL 注入 / XSS / 命令执行等载荷，单条即事件（设备可能放行了）。前提是这条流真的取到了 URL（或查询串）列——没取到就无从判起"),
     # 跨窗规则：单窗永远不达标，靠 patrol_ip_round 的 1h/24h 累计才看得见。
     # 这三条是「慢速攻击」的唯一出口——把攻击速率压到每窗 4 条即可躲过全部单窗阈值。
     "slow_scan": ("慢速扫描（跨窗）", 5, "24 小时内在多个窗口持续低频命中，累计条数超阈值"),
@@ -990,6 +997,10 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         # 查询串单独取：WAF 的 r_url 实测常常只有路径，注入载荷在 query 列里；
         # 只判 url 会让载荷检测在 WAF 流上永远空转。
         query_value = str(_first(record, FIELD_ALIASES["query"]) or "").strip()
+        # 三处统一用「路径 + 查询串」：载荷扫描、扫描归类、强特征证据。原先扫描
+        # 归类只吃 url_value，注释写着「路径 + query 一起归类」但根本没拼——参数
+        # 里的探针（?s=/index/\think\app）既进不了类别，也留不下证据。
+        full_url = url_payload.join_url(url_value, query_value)
 
         if _nature_of_stream(stream, natures) == "access":
             # 访问类（全量访问日志）：不按 IP 计数、不进 IP 候选，只记
@@ -1066,14 +1077,15 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         # 单条 /admin 不能判）。访问类流在上面的分支已 continue，不会走到这里。
         if url_value:
             path = url_probe.normalize_path(url_value)
-            # 路径 + query 一起归类：RCE 探针的参数（?s=/index/\think\app）在 query 里
-            for category in url_probe.classify_url(url_value):
+            # 归类吃拼好的串：RCE 探针的参数（?s=/index/\think\app）在 query 里，
+            # 只给路径时这条长年被漏；classify_url 自己会把 path 与 query 分开算。
+            for category in url_probe.classify_url(full_url):
                 candidate.scan_categories.add(category)
                 candidate.scan_paths.setdefault(category, set()).add(path)
             panel = url_probe.db_panel_of(path)
             if panel:
                 candidate.scan_db_panels.add(panel)
-            strong = url_probe.strong_path(path, url_value)
+            strong = url_probe.strong_path(path, full_url)
             if strong:
                 candidate.scan_strong.add(strong)
         # 载荷特征：与上面的「形状」判定相反——**单条即事件**。

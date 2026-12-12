@@ -74,8 +74,10 @@ ZTNA_DEFAULT_MAPPING: dict[str, str] = {
 # 这里只决定「向这些源要什么」，不决定「谁先被丢」。
 DEFAULT_OPTIONAL: dict[str, list[str]] = {
     # IPS：告警本身就是已判定事件，缺的是「打谁、什么协议、进还是出」。
+    # url 放进来是为了载荷规则（web_attack_payload）——设备给了 URL 才判得了；
+    # 列名不叫 url（如 request_uri）时，在字段映射里指到 url。
     "ips": ["direction", "rule_id", "dst_ip", "dst_port", "protocol", "src_port",
-            "method", "query", "status_code", "content_type",
+            "url", "method", "query", "status_code", "content_type",
             "in_bytes", "out_bytes", "device_id", "site_id"],
     # WAF：方向与协议价值低（天生 inbound/http），会话与请求 ID 才是关联关键。
     "waf": ["session_id", "rule_id", "method", "query", "status_code",
@@ -87,9 +89,10 @@ DEFAULT_OPTIONAL: dict[str, list[str]] = {
              "resource", "user_id", "user_type", "duration", "in_bytes",
              "out_bytes", "content_type", "device_id"],
     # 态感/全流量：唯一能给外联方向的源，direction 与 proto 优先级最高。
+    # url 同 IPS：给了才判得了载荷，不给只是少一条线索。
     "nta": ["direction", "session_id", "protocol", "dst_ip", "dst_port",
-            "src_port", "in_bytes", "out_bytes", "status_code", "method",
-            "app_protocol", "duration", "device_id"],
+            "src_port", "url", "query", "in_bytes", "out_bytes", "status_code",
+            "method", "app_protocol", "duration", "device_id"],
 }
 
 DEFAULT_STREAMS: list[dict[str, Any]] = [

@@ -102,11 +102,15 @@ def decode(raw: str) -> str:
     return text.replace("+", " ").replace("/**/", " ")[:MAX_URL].lower()
 
 
-def _join(url: str, query: str) -> str:
+def join_url(url: str, query: str) -> str:
     """把路径与查询串拼起来。
 
     WAF 的 ``r_url`` 实测常常只有路径、参数在 ``query`` 列里；只判 ``url``
     的巡检永远看不到注入载荷——这是接这条链路时最容易踩的坑。
+
+    公开给巡检用：扫描分类（``url_probe.classify_url``）与强特征
+    （``strong_path``）同样只看路径会漏掉「路径正常、参数带探针」的请求
+    （``/index.php?s=/index/\\think\\app``），三处必须用同一份拼好的串。
     """
     url = (url or "").strip()
     query = (query or "").strip().lstrip("?")
@@ -131,7 +135,7 @@ def scan(url: str = "", query: str = "") -> list[PayloadHit]:
 
     长度 < 8 直接放过：``?a=1`` 这类短参数没有载荷空间，也省掉无谓正则。
     """
-    joined = _join(url, query)
+    joined = join_url(url, query)
     if len(joined) < 8:
         return []
     decoded = decode(joined)

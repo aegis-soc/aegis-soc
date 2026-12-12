@@ -182,10 +182,27 @@ XSS + 参数里真有 `<script>` = 确认）；设备没认出来或认出来却
 `/**/` 插注释——只看原文永远匹配不到。这里做两次 `unquote` + 去注释 + 转小写，
 **不循环到稳定**（三层以上编码几乎见不到，循环解码反而会让正常参数里的 `%25` 反复展开）。
 
-**为什么必须拼 `query`**：WAF 的 `r_url` 实测常常只有路径，参数在 `query` 列里；
-只判 `url` 会让这条规则在 WAF 流上永远空转。取数在 `FIELD_ALIASES["query"]`
-（`uri_query` / `query_string` / `request_args`…，**不收裸 `query`**，避免与巡检自身
-的查询参数混淆）。
+**判定读哪几列（2026-12-13 实测对齐）**：
+
+| 源 | 请求的 URL 列 | 请求的查询串列 | 说明 |
+|---|---|---|---|
+| WAF | `r_url`（默认映射） | `query` | 列名不同时在字段映射里指到 `url` / `query` |
+| ZTNA | `request_uri`（默认映射） | `query` | 访问类流**不跑**载荷判定（见下） |
+| IPS | `url` | `query` | 设备没有 URL 列时该规则自然空转，试取页会显示 `×0` |
+| NTA | `url` | `query` | 同上 |
+
+别名池（`FIELD_ALIASES`）：URL 认 `url / r_url / request_uri / uri / http_url /
+cs_uri_stem`；查询串认 `uri_query / query_string / request_query / cs_uri_query /
+url_query / args`，**裸 `query` 收在末位**——它正是复核字段默认请求的列名，
+不收就成了「要了列、读不到」的死结（真机实测过这个失效）。
+
+路径与查询串先拼成一份再判：`url_payload.join_url(url, query)`。扫描归类
+（`classify_url`）与强特征（`strong_path`）也吃这份拼好的串，否则
+`/index.php?s=/index/\think\app` 这类「路径正常、探针在参数里」的请求两头都漏。
+
+**为什么不判零信任流**：零信任是全量访问日志（`log_nature=access`），主体是账号；
+按 IP 判载荷会把办公出口 NAT 后面所有人的历史都拖成候选。这条规则只对告警类流
+（IPS / WAF / 态感）生效。
 
 **误报边界**（都有测试兜着）：搜索框里打 `select`、下载带 `../report.pdf` 单个相对
 路径、外链跳转，均不命中；URL 短于 8 字符不判；单 URL 最多记 5 条命中。

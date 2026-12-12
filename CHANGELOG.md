@@ -22,9 +22,22 @@
     卡片；`ioc_candidates` 刻意留空避免二次封禁。Webhook 只回尾号，失败写进
     `summary.notify` 不影响 `run.status`。默认关闭，阈值与「最多列出」可配。
   - 测试：新增 `test_url_payload.py` / `test_patrol_evidence.py` /
-    `test_patrol_notify.py` / `test_patrol_api.py`，696 passed。
+    `test_patrol_notify.py` / `test_patrol_api.py` / `test_patrol_url_fields.py`，
+    704 passed。
 
 ### 修复
+- **URL 载荷规则在真机上「要了列、读不到」**（同一条链路的第三次静默失效）：
+  复核字段默认清单里有 `query`，所以 Graylog 会返回这一列；但
+  `FIELD_ALIASES["query"]` 当初把裸 `query` 排除了（怕与巡检自身的检索参数同名）。
+  结果是最常见的列名反而不判——实测同一份记录，`query` 带 `' or '1'='1` 时规则毫无
+  反应，改叫 `uri_query` 才命中。`method` 同病（请求了但别名池不认）。
+  修法：两者收进别名**末位**（设备真名优先，泛名兜底），并把「请求列名 ⊆ 可读别名」
+  做成断言（`test_requested_columns_are_readable`），下次再加复核字段漏接直接红。
+- **扫描归类与强特征只吃路径、不吃参数**：注释写着「路径 + query 一起归类」，代码
+  传的却只有 `url_value`。于是 `/index.php?s=/index/\think\app` 这类探针两头都漏
+  （路径正常、参数才是攻击）。现在三处统一用 `url_payload.join_url(url, query)`。
+- **IPS / 态感不请求 URL 列**：载荷规则在这两条流上无条件空转。`url` 加进默认复核
+  字段（列名不同时在字段映射里指过来），设备没这列就只是少一条线索。
 - **值映射保存后消失（真根因）**：`LogSourceUpdate` 入参模型里没有 `value_mapping`，
   pydantic 默认忽略未声明字段 —— 页面填完点保存拿到 200，库里一个键都没写，
   抽屉重开一片空白、列表「映射」列永远是 0。`ip_whitelist` 同病（PUT 也不接收），

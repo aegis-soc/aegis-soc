@@ -77,13 +77,19 @@ def test_new_fields_have_aliases(platform, alias):
 
 
 def test_generic_names_are_not_aliased():
-    """刻意不收的泛名：``status`` / ``bytes`` / ``method`` 会被其它语义吸走。"""
-    for platform in ("status_code", "out_bytes", "method", "query"):
+    """纯泛名（``status`` / ``bytes``）会被别的语义吸走，一律不收。
+
+    ``method`` / ``query`` 是例外（2026-12-13 改）：它们正是复核字段默认清单里
+    请求的列名，不收就是个自相矛盾的死结——向 Graylog 要了 ``query`` 列，判定
+    却读不到。收，但**排在别名末位**：设备真名（``uri_query`` / ``request_method``）
+    优先，泛名只做兜底。
+    """
+    for platform in ("status_code", "out_bytes"):
         assert "status" not in patrol.FIELD_ALIASES[platform]
         assert "bytes" not in patrol.FIELD_ALIASES[platform]
-        assert "method" not in patrol.FIELD_ALIASES[platform]
-        assert "query" not in patrol.FIELD_ALIASES[platform]
-
+    # 末位兜底：不能抢在设备真名前面，否则同名但语义不同的列会先被读走
+    assert patrol.FIELD_ALIASES["method"][-1] == "method"
+    assert patrol.FIELD_ALIASES["query"][-1] == "query"
 
 def test_request_fields_puts_required_first():
     """Graylog 限 32 列：塞满复核字段时，截断丢的必须是复核字段。"""
