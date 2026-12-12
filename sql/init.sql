@@ -422,7 +422,9 @@ CREATE TABLE IF NOT EXISTS `patrol_candidate` (
   `streams`         VARCHAR(64)  NULL COMMENT '命中流，逗号分隔',
   `hits`            INT          NOT NULL DEFAULT 0,
   `severity`        TINYINT      NOT NULL DEFAULT 0 COMMENT '1-5',
-  `rules`           JSON         NULL COMMENT '[{key,name,count}]',
+  `rules`           JSON         NULL COMMENT '[{key,name,count,weight,desc,threshold,evidence}]',
+  `samples`         JSON         NULL COMMENT '证据样本：路径 / 账号数 / 载荷片段',
+  `evidence`        JSON         NULL COMMENT '{规则key: [证据…]}',
   `decision`        VARCHAR(24)  NOT NULL DEFAULT 'would_block' COMMENT 'would_block / skipped_*',
   `decision_reason` VARCHAR(255) NULL,
   `first_seen`      DATETIME(3) NULL,
@@ -474,6 +476,7 @@ CREATE TABLE IF NOT EXISTS `patrol_setting` (
   `repeat_hours`     INT          NOT NULL DEFAULT 24,
   `ineffective_hits` INT          NOT NULL DEFAULT 3 COMMENT '已封 IP 窗口内仍命中 ≥N 次判定封禁未生效',
   `mode`             VARCHAR(16)  NOT NULL DEFAULT 'dry-run',
+  `notify`           JSON         NULL COMMENT '通知：{enabled,feishu_url,min_would_block,max_items}',
   `updated_by`       VARCHAR(64)  NULL,
   `updated_at`       DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`)

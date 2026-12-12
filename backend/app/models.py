@@ -472,6 +472,10 @@ class PatrolSetting(Base):
     # 说明封禁没有真正生效（封错设备 / 规则未覆盖 / 设备侧仍是观察模式）。
     ineffective_hits: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
     mode: Mapped[str] = mapped_column(String(16), nullable=False, default="dry-run")
+    # 通知配置（JSON）：{enabled, feishu_url, min_would_block, max_items}。
+    # 单独一列而不是平铺四个字段：通知渠道以后会加（钉钉/企微/邮件），
+    # 每次加渠道都 ALTER TABLE 不现实。
+    notify: Mapped[Any | None] = mapped_column(JSON, nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
@@ -520,8 +524,13 @@ class PatrolCandidate(Base):
     streams: Mapped[str | None] = mapped_column(String(64), nullable=True)   # 命中流，逗号分隔
     hits: Mapped[int] = mapped_column(Integer, nullable=False, default=0)     # 窗口内命中条数：告警类为事件数，撞库候选为访问条数
     severity: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
-    # [{key, name, count}] —— 前端直接展示命中原因，不必再查字典
+    # [{key, name, count, weight, desc, threshold, evidence:[…]}] —— 前端直接展示
+    # 命中原因，不必再查字典；evidence 是「凭什么命中」的原始片段（路径/载荷）。
     rules: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    # 证据样本：路径、账号数、载荷片段等。与 rules 分开存，是因为老前端/老数据
+    # 只读 rules 也不受影响，且 samples 还给摘要 top_ips 复用。
+    samples: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    evidence: Mapped[Any | None] = mapped_column(JSON, nullable=True)
     # would_block / skipped_internal / skipped_whitelist / skipped_existing / skipped_repeat
     decision: Mapped[str] = mapped_column(String(24), nullable=False, default="would_block")
     decision_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)

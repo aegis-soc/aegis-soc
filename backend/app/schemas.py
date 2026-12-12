@@ -85,6 +85,9 @@ class AlertOut(_Out):
     status: str
     process_msg: str | None = None
     received_at: datetime
+    # 原始报文：只在单条详情返回（列表里排除），否则一页 20 条会拖出几百 KB。
+    # 巡检告警的 raw_payload 是结构化证据（IP / 规则 / 证据片段），详情页要用。
+    raw_payload: str | None = None
 
 
 # ---------------- IOC 黑名单 ----------------
@@ -506,6 +509,9 @@ class PatrolCandidateOut(_Out):
     hits: int
     severity: int
     rules: Any = None
+    # 证据样本：路径 / 账号数 / 载荷片段。老记录没有这两列时为空，前端隐藏即可
+    samples: Any = None
+    evidence: Any = None
     decision: str
     decision_reason: str | None = None
     first_seen: datetime | None = None
@@ -593,6 +599,10 @@ class PatrolConfigIn(BaseModel):
     repeat_hours: int | None = Field(default=None, ge=1, le=720)
     ineffective_hits: int | None = Field(default=None, ge=1, le=1000)
     mode: str | None = Field(default=None, max_length=16)
+    # 通知：{enabled, feishu_url, min_would_block, max_items}。webhook 留空/掩码
+    # 表示不修改，clear_feishu=True 才清空（与 token 同一套约定）。
+    notify: dict[str, Any] | None = None
+    clear_feishu: bool | None = None
 
 
 class LogSourceUpdate(BaseModel):

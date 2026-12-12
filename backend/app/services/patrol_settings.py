@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -29,6 +30,17 @@ logger = logging.getLogger("aegis")
 AUTH_CHOICES = {"token", "bearer", "basic", "none", "raw"}
 MODES = {"dry-run", "assist", "auto"}
 TOKEN_MASK = "********"
+
+# 通知（默认关闭）：巡检结果进告警页 + 飞书卡片。
+# 为什么默认关：5 分钟一轮 × 24h = 288 条，没人主动打开就等于制造噪音；打开后
+# 也只在「有真正待处置 IP」时才发（见 min_would_block），不是每轮都发。
+DEFAULT_NOTIFY: dict[str, Any] = {
+    "enabled": False,
+    "feishu_url": "",        # 飞书自定义机器人 webhook
+    "min_would_block": 1,    # 待封 IP 少于这个数就不通知（0 = 只要跑完就发）
+    "max_items": 10,         # 卡片/告警里最多列几个 IP
+}
+NOTIFY_MASK = "********"
 
 # 零信任流「真机实测」字段映射（2026-11-26 真机 Fields 面板）：
 #   request_method / request_uri / request_user_agent / response_status /
@@ -295,6 +307,7 @@ class PatrolConfig:
     # 已封仍命中：窗口内命中达到这个次数才判定「封禁未生效」，避免零星误报
     ineffective_hits: int = 3
     mode: str = "dry-run"
+    notify: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_NOTIFY))
     source: str = "env"             # env / db
     updated_by: str | None = None
     updated_at: Any = None
@@ -446,6 +459,39 @@ def _value_mapping(raw: Any) -> dict[str, dict[str, str]]:
     return dict(list(out.items())[:8])
 
 
+def _safe_int(value: Any, low: int, high: int, default: int) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if low <= parsed <= high else default
+
+
+def _notify(raw: Any, fallback: dict[str, Any] | None = None) -> dict[str, Any]:
+    """收敛通知配置：非法值一律回默认，不让一条脏配置把巡检拦下来。
+
+    通知只是「跑完之后的事」，任何配置错误都不该影响判定与落库——所以这里
+    不像必填字段那样抛 BizError，只做保守归位。
+    """
+    base = dict(DEFAULT_NOTIFY)
+    if isinstance(fallback, dict):
+        base.update({k: v for k, v in fallback.items() if k in base})
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw or "{}")
+        except json.JSONDecodeError:
+            raw = {}
+    if not isinstance(raw, dict):
+        return base
+    return {
+        "enabled": bool(raw.get("enabled", base["enabled"])),
+        "feishu_url": str(raw.get("feishu_url", base["feishu_url"]) or "").strip()[:512],
+        "min_would_block": _safe_int(raw.get("min_would_block", base["min_would_block"]),
+                                     0, 200, 1),
+        "max_items": _safe_int(raw.get("max_items", base["max_items"]), 1, 50, 10),
+    }
+
+
 def env_defaults(base: Any = None) -> PatrolConfig:
     """环境变量给出的默认值（也是老部署的兼容路径）。"""
     base = base or default_settings
@@ -465,6 +511,12 @@ def env_defaults(base: Any = None) -> PatrolConfig:
         repeat_hours=int(getattr(base, "patrol_repeat_hours", 24) or 24),
         ineffective_hits=int(getattr(base, "patrol_ineffective_hits", 3) or 3),
         mode=(getattr(base, "patrol_mode", "dry-run") or "dry-run").strip().lower(),
+        notify=_notify({
+            "enabled": bool(getattr(base, "patrol_notify_enabled", False)),
+            "feishu_url": getattr(base, "patrol_notify_feishu_url", "") or "",
+            "min_would_block": getattr(base, "patrol_notify_min_would_block", 1),
+            "max_items": getattr(base, "patrol_notify_max_items", 10),
+        }),
         source="env",
     )
 
@@ -499,6 +551,7 @@ def load(db: Session | None = None, base: Any = None) -> PatrolConfig:
             repeat_hours=int(row.repeat_hours or fallback.repeat_hours),
             ineffective_hits=int(row.ineffective_hits or fallback.ineffective_hits),
             mode=(row.mode or fallback.mode).strip().lower(),
+            notify=_notify(row.notify, fallback.notify),
             source="db",
             updated_by=row.updated_by,
             updated_at=row.updated_at,
@@ -506,6 +559,16 @@ def load(db: Session | None = None, base: Any = None) -> PatrolConfig:
     finally:
         if own_session:
             db.close()
+
+
+def mask_webhook(url: str) -> str:
+    """webhook 只回「主机 + 尾 6 位」：URL 里的 token 等同凭据，不能明文回页面。"""
+    url = (url or "").strip()
+    if not url:
+        return ""
+    host = urllib.parse.urlparse(url).netloc
+    tail = url[-6:]
+    return f"{host}…{tail}" if host else f"…{tail}"
 
 
 def public(cfg: PatrolConfig) -> dict[str, Any]:
@@ -525,6 +588,13 @@ def public(cfg: PatrolConfig) -> dict[str, Any]:
         "repeat_hours": cfg.repeat_hours,
         "ineffective_hits": cfg.ineffective_hits,
         "mode": cfg.mode,
+        "notify": {
+            "enabled": bool(cfg.notify.get("enabled")),
+            "feishu_set": bool(cfg.notify.get("feishu_url")),
+            "feishu_hint": mask_webhook(cfg.notify.get("feishu_url", "")),
+            "min_would_block": _safe_int(cfg.notify.get("min_would_block"), 0, 200, 1),
+            "max_items": _safe_int(cfg.notify.get("max_items"), 1, 50, 10),
+        },
         "source": cfg.source,
         "token_set": bool(cfg.token),
         "token_hint": mask_token(cfg.token),
@@ -607,6 +677,22 @@ def save(db: Session, data: dict[str, Any], operator: str = "system",
     row.ineffective_hits = _clamp(data.get("ineffective_hits", current.ineffective_hits),
                                   1, 1000, "封禁失效判定阈值", 3)
     row.mode = mode
+    # 通知：整体不传就保持原值；传了就合并。webhook 留空/掩码 = 不修改，
+    # 与 token 同一套约定，避免「改个阈值把 webhook 冲掉」。
+    incoming_notify = data.get("notify")
+    current_notify = dict(current.notify)
+    merged_notify = {**current_notify,
+                     **(incoming_notify if isinstance(incoming_notify, dict) else {})}
+    if data.get("clear_feishu"):
+        merged_notify["feishu_url"] = ""
+    elif isinstance(incoming_notify, dict):
+        incoming_url = str(incoming_notify.get("feishu_url") or "").strip()
+        if incoming_url in ("", NOTIFY_MASK):
+            merged_notify["feishu_url"] = current_notify.get("feishu_url", "")
+    notify_url = str(merged_notify.get("feishu_url") or "").strip()
+    if notify_url and not notify_url.startswith(("http://", "https://")):
+        raise BizError("飞书 Webhook 需以 http:// 或 https:// 开头", 400, 400)
+    row.notify = _notify(merged_notify)
     row.updated_by = operator
     row.updated_at = utcnow()
     db.add(row)

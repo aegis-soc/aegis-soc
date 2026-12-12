@@ -9,8 +9,10 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from datetime import timedelta
+
 from app.common import BizError, client_ip, ok, paginate
-from app.database import get_db
+from app.database import get_db, utcnow
 from app.deps import require_perms
 from app.models import PatrolCandidate, PatrolRun, SystemUser
 from app.schemas import (
@@ -22,7 +24,7 @@ from app.schemas import (
 )
 from app.services import patrol_settings
 from app.services.audit import write_audit
-from app.services.patrol import load_config, mcp_probe, mcp_status, run_patrol
+from app.services.patrol import load_config, mcp_probe, mcp_status, rule_catalog, run_patrol
 
 router = APIRouter(tags=["日志巡检"])
 
@@ -116,6 +118,40 @@ def probe_mcp(
     return ok(mcp_probe(draft, db))
 
 
+@router.post("/patrols/notify/test")
+def test_notify(
+    db: Session = Depends(get_db),
+    _=Depends(require_perms("system:*")),
+):
+    """发一条测试卡片：用固定假数据，不读日志、不落库、不影响巡检记录。
+
+    为什么要测：webhook 的失败模式（token 过期、机器人被移出群、签名校验）
+    往往只有真正发一次才暴露，等到第一次真告警才发现就晚了。
+    """
+    from app.services import patrol_notify
+
+    cfg = load_config(db)
+    url = str(cfg.notify.get("feishu_url") or "").strip()
+    if not url:
+        raise BizError("尚未保存飞书 Webhook 地址", 400, 400)
+    now = utcnow()
+    items = [{
+        "ip": "203.0.113.9", "hits": 37, "severity": 4, "streams": ["WAF"],
+        "decision": "would_block", "reason": "通过全部闸门（测试数据，不会真的封禁）",
+        "rules": [{
+            "key": "waf_reject", "name": "WAF 拒绝高频", "count": 12,
+            "threshold": "窗口内 ≥5 次 REJECT", "desc": "同一 IP 窗口内被 WAF 多次 REJECT",
+            "evidence": ["/admin/login"],
+        }],
+        "samples": [],
+    }]
+    ok_sent, detail = patrol_notify.send_feishu(
+        url, patrol_notify.build_card(items, 1, 0, now - timedelta(minutes=5), now))
+    if not ok_sent:
+        raise BizError(f"飞书发送失败：{detail}", 400, 400)
+    return ok({"sent": True})
+
+
 @router.get("/patrols/mcp/status")
 def check_mcp(
     db: Session = Depends(get_db),
@@ -123,6 +159,18 @@ def check_mcp(
 ):
     """MCP 连通性自检：返回服务端信息、协议版本、工具与流清单。"""
     return ok(mcp_status(db))
+
+
+@router.get("/patrols/rules")
+def list_rules(
+    _=Depends(require_perms("inspection:read")),
+):
+    """全部规则清单（名称/权重/说明/门槛），供页面「规则说明」弹层渲染。
+
+    放在 ``/patrols/{run_id}`` 之前声明：否则 ``rules`` 会被当成 run_id 解析成
+    422，而不是 404——这种顺序错误在联调时很难看出来。
+    """
+    return ok(rule_catalog())
 
 
 @router.get("/patrols/latest")

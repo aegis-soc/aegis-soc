@@ -62,6 +62,8 @@ export const api = {
   patrolMcpStatus: () => http.get('/patrols/mcp/status', { timeout: 60000 }),
   patrolConfig: () => http.get('/patrols/config'),
   patrolConfigSave: (data) => http.put('/patrols/config', data),
+  patrolRules: () => http.get('/patrols/rules'),
+  patrolNotifyTest: () => http.post('/patrols/notify/test', null, { timeout: 20000 }),
   patrolMcpTest: (data) => http.post('/patrols/mcp/test', data, { timeout: 60000 }),
   banLayerStats: (params) => http.get('/ioc/stats/ban-layers', { params }),
 

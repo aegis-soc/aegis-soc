@@ -49,6 +49,29 @@
           <el-tag v-for="(c, i) in (current.ioc_candidates || [])" :key="i" size="small" style="margin: 2px">{{ c.ioc_type }}:{{ c.value }}</el-tag>
         </el-descriptions-item>
       </el-descriptions>
+
+      <!-- 巡检告警：raw_payload 里就是「哪些 IP、凭哪条规则、证据是什么」，
+           直接摊开成表，不必让人去翻 JSON -->
+      <template v-if="patrolItems.length">
+        <div class="ev-title">{{ t('alerts.detail.evidence', { n: patrolItems.length }) }}</div>
+        <el-table :data="patrolItems" size="small" border max-height="420">
+          <el-table-column label="IP" width="128">
+            <template #default="{ row }"><span class="mono">{{ row.ip }}</span></template>
+          </el-table-column>
+          <el-table-column :label="t('alerts.detail.rule')" min-width="300">
+            <template #default="{ row }">
+              <div v-for="r in row.rules || []" :key="r.key" class="ev-rule">
+                <el-tag size="small" type="danger" effect="plain">
+                  {{ r.name }}<span v-if="r.count"> ×{{ r.count }}</span>
+                </el-tag>
+                <span class="ev-threshold">{{ r.threshold }}</span>
+                <div v-for="(item, i) in r.evidence || []" :key="i" class="ev-sample mono">{{ item }}</div>
+              </div>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div v-if="current.process_msg" class="ev-note">{{ current.process_msg }}</div>
+      </template>
     </el-dialog>
 
     <el-dialog v-model="testVisible" :title="t('alerts.test.title')" width="480px">
@@ -68,7 +91,7 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { fmtDateTime as fmt } from '../utils/time'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
@@ -114,7 +137,18 @@ async function load() {
     total.value = data.total
   } catch (e) { /* 拦截器已提示 */ } finally { loading.value = false }
 }
-function detail(row) { current.value = row; detailVisible.value = true }
+function detail(row) {
+  current.value = row
+  detailVisible.value = true
+  // 列表接口不返回 raw_payload（体积），详情要单独取一次；巡检告警的证据就在这里
+  api.alert(row.id).then((full) => { current.value = full }).catch(() => {})
+}
+const patrolItems = computed(() => {
+  if (current.value?.source_system !== 'patrol') return []
+  try {
+    return JSON.parse(current.value.raw_payload || '{}').items || []
+  } catch (e) { return [] }
+})
 async function submitTest() {
   const ips = testForm.ip.split(',').map((s) => s.trim()).filter(Boolean)
   try {
@@ -129,3 +163,11 @@ async function submitTest() {
 }
 onMounted(load)
 </script>
+
+<style scoped>
+.ev-title { margin: 16px 0 8px; font-size: 13px; font-weight: 500; }
+.ev-rule { padding: 2px 0 4px; }
+.ev-threshold { font-size: 12px; color: var(--el-text-color-secondary); margin-left: 6px; }
+.ev-sample { font-size: 12px; color: var(--el-text-color-regular); margin-top: 2px; word-break: break-all; }
+.ev-note { margin-top: 8px; font-size: 12px; color: var(--el-text-color-secondary); }
+</style>

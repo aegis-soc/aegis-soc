@@ -117,7 +117,15 @@
       </div>
 
       <div class="table-card" style="margin-bottom: 16px">
-        <div class="card-title">{{ t('patrol.streams.title') }}</div>
+        <div class="card-title" style="display: flex; align-items: center; gap: 8px">
+          <span>{{ t('patrol.streams.title') }}</span>
+          <el-button link type="primary" size="small" @click="openRules">
+            {{ t('patrol.rule.open') }}
+          </el-button>
+          <el-tooltip :content="t('patrol.rule.openHint')" placement="top">
+            <el-icon style="cursor: help; color: var(--el-text-color-secondary)"><InfoFilled /></el-icon>
+          </el-tooltip>
+        </div>
         <div class="stream-row">
           <div v-for="s in summary.streams || []" :key="s.name" class="stream-chip" :class="{ 'stream-bad': s.error }">
             <span class="stream-name">{{ s.name }}</span>
@@ -136,9 +144,15 @@
         </div>
         <div v-if="(summary.rules || []).length" class="rule-row">
           <span class="text-muted" style="font-size: 12px">{{ t('patrol.streams.hitRules') }}</span>
-          <el-tag v-for="r in summary.rules" :key="r.key" size="small" :type="ruleType(r.key)" effect="plain">
-            {{ r.name }} × {{ r.count }}
-          </el-tag>
+          <el-tooltip v-for="r in summary.rules" :key="r.key" :content="ruleTip(r)" placement="top">
+            <el-tag size="small" :type="ruleType(r.key)" effect="plain">
+              {{ r.name }} × {{ r.count }}
+            </el-tag>
+          </el-tooltip>
+        </div>
+        <div v-if="summary.notify?.enabled" class="notify-line">
+          <span class="notify-dot" :class="summary.notify.written ? 'ok' : 'skip'"></span>
+          <span>{{ notifyText }}</span>
         </div>
       </div>
 
@@ -146,6 +160,11 @@
         <div class="card-title">{{ t('patrol.candidates.title') }}</div>
         <div class="text-muted" style="font-size: 12px; margin-bottom: 8px">{{ t('patrol.candidates.scope') }}</div>
         <el-table :data="run.candidates" v-loading="loading" size="small" :empty-text="t('patrol.candidates.empty')">
+          <el-table-column type="expand" width="36">
+            <template #default="{ row }">
+              <RuleEvidence :rules="row.rules || []" :type-map="RULE_TYPE" />
+            </template>
+          </el-table-column>
           <el-table-column prop="ip_value" :label="t('patrol.col.ip')" width="176">
             <template #default="{ row }">
               <span class="mono">{{ row.ip_value }}</span>
@@ -178,9 +197,11 @@
           </el-table-column>
           <el-table-column :label="t('patrol.col.reason')" min-width="240">
             <template #default="{ row }">
-              <el-tag v-for="r in row.rules || []" :key="r.key" size="small" :type="ruleType(r.key)" style="margin: 2px 4px 2px 0">
-                {{ r.name }}<span v-if="r.count > 1"> ×{{ r.count }}</span>
-              </el-tag>
+              <el-tooltip v-for="r in row.rules || []" :key="r.key" :content="ruleTip(r)" placement="top">
+                <el-tag size="small" :type="ruleType(r.key)" style="margin: 2px 4px 2px 0">
+                  {{ r.name }}<span v-if="r.count > 1"> ×{{ r.count }}</span>
+                </el-tag>
+              </el-tooltip>
             </template>
           </el-table-column>
           <el-table-column :label="t('patrol.col.decision')" width="160">
@@ -206,6 +227,11 @@
         <el-alert type="info" :closable="false" show-icon
                   :title="t('patrol.accounts.tip')" style="margin-bottom: 12px" />
         <el-table :data="summary.accounts" size="small">
+          <el-table-column type="expand" width="36">
+            <template #default="{ row }">
+              <RuleEvidence :rules="row.rules || []" />
+            </template>
+          </el-table-column>
           <el-table-column :label="t('patrol.accounts.account')" width="190">
             <template #default="{ row }">
               <span class="mono">{{ row.account }}</span>
@@ -227,9 +253,11 @@
           <el-table-column prop="auth_count" :label="t('patrol.accounts.auth')" width="100" align="right" />
           <el-table-column :label="t('patrol.col.reason')" min-width="240">
             <template #default="{ row }">
-              <el-tag v-for="r in row.rules || []" :key="r.key" size="small" type="warning" effect="plain" style="margin: 2px 4px 2px 0">
-                {{ r.name }}<span v-if="r.count > 1"> ×{{ r.count }}</span>
-              </el-tag>
+              <el-tooltip v-for="r in row.rules || []" :key="r.key" :content="ruleTip(r)" placement="top">
+                <el-tag size="small" type="warning" effect="plain" style="margin: 2px 4px 2px 0">
+                  {{ r.name }}<span v-if="r.count > 1"> ×{{ r.count }}</span>
+                </el-tag>
+              </el-tooltip>
             </template>
           </el-table-column>
           <el-table-column :label="t('patrol.accounts.action')" width="220">
@@ -358,6 +386,38 @@
                        :current-page="page" @current-change="(p) => { page = p; loadRuns() }" />
       </div>
     </div>
+
+    <el-dialog v-model="rulesVisible" :title="t('patrol.rule.title')" width="860px">
+      <el-alert type="info" :closable="false" show-icon :title="t('patrol.rule.tip')"
+                style="margin-bottom: 12px" />
+      <el-tabs default-active="ip">
+        <el-tab-pane :label="t('patrol.rule.ip')" name="ip">
+          <el-table :data="ruleCatalog.ip || []" size="small" max-height="440">
+            <el-table-column :label="t('patrol.rule.name')" min-width="160">
+              <template #default="{ row }">
+                <el-tag size="small" :type="ruleType(row.key)" effect="plain">{{ row.name }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="threshold" :label="t('patrol.rule.threshold')" width="210" />
+            <el-table-column prop="weight" :label="t('patrol.rule.weight')" width="70" align="right" />
+            <el-table-column prop="desc" :label="t('patrol.rule.desc')" min-width="280" />
+          </el-table>
+        </el-tab-pane>
+        <el-tab-pane :label="t('patrol.rule.account')" name="account">
+          <el-table :data="ruleCatalog.account || []" size="small" max-height="440">
+            <el-table-column :label="t('patrol.rule.name')" min-width="160">
+              <template #default="{ row }"><el-tag size="small" effect="plain">{{ row.name }}</el-tag></template>
+            </el-table-column>
+            <el-table-column prop="threshold" :label="t('patrol.rule.threshold')" width="210" />
+            <el-table-column prop="weight" :label="t('patrol.rule.weight')" width="70" align="right" />
+            <el-table-column prop="desc" :label="t('patrol.rule.desc')" min-width="280" />
+          </el-table>
+        </el-tab-pane>
+      </el-tabs>
+      <template #footer>
+        <el-button @click="rulesVisible = false">{{ t('common.action.close') }}</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="mcpVisible" :title="t('patrol.mcp.title')" width="720px">
       <template v-if="mcpInfo">
@@ -507,6 +567,36 @@
           </el-col>
         </el-row>
 
+        <el-divider content-position="left">{{ t('patrol.cfg.notify') }}</el-divider>
+        <el-form-item :label="t('patrol.cfg.notifyEnabled')">
+          <el-switch v-model="form.notify.enabled" />
+          <span class="form-hint" style="margin-left: 10px">{{ t('patrol.cfg.notifyEnabledHint') }}</span>
+        </el-form-item>
+        <el-form-item :label="t('patrol.cfg.feishu')">
+          <el-input v-model="form.notify.feishu_url" clearable
+                    :placeholder="notifySet ? t('patrol.cfg.feishuSet', { hint: notifyHint }) : 'https://open.feishu.cn/open-apis/bot/v2/hook/...'" />
+          <el-checkbox v-if="notifySet" v-model="form.clear_feishu" style="margin-top: 4px">
+            {{ t('patrol.cfg.clearFeishu') }}
+          </el-checkbox>
+          <div class="form-hint">{{ t('patrol.cfg.feishuHint') }}</div>
+        </el-form-item>
+        <el-row :gutter="12">
+          <el-col :span="12">
+            <el-form-item :label="t('patrol.cfg.minWouldBlock')">
+              <el-input-number v-model="form.notify.min_would_block" :min="0" :max="200" controls-position="right" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item :label="t('patrol.cfg.maxItems')">
+              <el-input-number v-model="form.notify.max_items" :min="1" :max="50" controls-position="right" />
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-form-item :label="t('patrol.cfg.notifyTest')">
+          <el-button size="small" :loading="notifyTesting" @click="testNotify">{{ t('patrol.cfg.notifyTestBtn') }}</el-button>
+          <span class="form-hint" style="margin-left: 10px">{{ t('patrol.cfg.notifyTestHint') }}</span>
+        </el-form-item>
+
         <el-collapse style="margin-top: 4px">
           <el-collapse-item :title="t('patrol.cfg.advanced')" name="adv">
             <el-form-item :label="t('patrol.cfg.searchTool')">
@@ -561,6 +651,11 @@
         <div class="detail-block">
           <div class="detail-label">{{ t('patrol.detail.candidates') }}</div>
           <el-table :data="detail.candidates || []" size="small" :empty-text="t('patrol.detail.none')">
+            <el-table-column type="expand" width="36">
+              <template #default="{ row }">
+                <RuleEvidence :rules="row.rules || []" :type-map="RULE_TYPE" />
+              </template>
+            </el-table-column>
             <el-table-column prop="ip_value" :label="t('patrol.col.ip')" width="130">
               <template #default="{ row }"><span class="mono">{{ row.ip_value }}</span></template>
             </el-table-column>
@@ -593,6 +688,7 @@ import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Connection, InfoFilled, Setting, VideoPlay, Warning } from '@element-plus/icons-vue'
 import { api } from '../api'
+import RuleEvidence from '../components/RuleEvidence.vue'
 import { fmtDateTime as fmtTime, fmtShort } from '../utils/time'
 
 const { t, te } = useI18n()
@@ -625,6 +721,14 @@ const cfgUpdatedBy = ref('')
 const cfgUpdatedAt = ref('')
 const streamLoading = ref(false)
 const streamOptions = ref([])
+// 规则说明弹层：清单从后端拿（/patrols/rules），前端不复制一份字典——
+// 规则改了页面不跟着改，解释就会过期，比没有解释更误导。
+const rulesVisible = ref(false)
+const ruleCatalog = ref({ ip: [], account: [] })
+// 通知：webhook 同 token 一样只回掩码，留空 = 不修改
+const notifySet = ref(false)
+const notifyHint = ref('')
+const notifyTesting = ref(false)
 const form = reactive({
   enabled: false,
   mcp_url: '',
@@ -641,6 +745,8 @@ const form = reactive({
   ineffective_hits: 3,
   max_records: 2000,
   timeout_seconds: 30,
+  notify: { enabled: false, feishu_url: '', min_would_block: 1, max_items: 10 },
+  clear_feishu: false,
 })
 const detailVisible = ref(false)
 const detail = ref(null)
@@ -670,6 +776,7 @@ const RULE_TYPE = {
   slow_scan: 'warning', slow_bruteforce: 'warning', persistent_source: 'warning',
   scan_sensitive_file: 'danger', scan_multi_vector: 'danger',
   scan_dir_bruteforce: 'warning', scan_db_panel: 'warning',
+  web_attack_payload: 'danger',
 }
 const DECISION_TYPE = {
   would_block: 'danger', skipped_whitelist: 'info',
@@ -685,6 +792,37 @@ function pick(namespace, value) {
 function ruleType(key) { return RULE_TYPE[key] || 'info' }
 function decisionText(key) { return pick('patrol.decision', key) }
 function decisionType(key) { return DECISION_TYPE[key] || 'info' }
+
+function ruleMeta(key) {
+  const all = [...(ruleCatalog.value.ip || []), ...(ruleCatalog.value.account || [])]
+  return all.find((r) => r.key === key) || {}
+}
+// 一个标签能回答三件事：这条规则在说什么、门槛是多少、这轮命中几次
+function ruleTip(rule) {
+  const meta = ruleMeta(rule.key)
+  const parts = [rule.desc || meta.desc].filter(Boolean)
+  const threshold = rule.threshold || meta.threshold
+  if (threshold) parts.push(t('patrol.rule.thresholdTip', { v: threshold }))
+  if (meta.weight) parts.push(t('patrol.rule.weightTip', { n: meta.weight }))
+  if ((rule.count || 0) > 1) parts.push(t('patrol.rule.countTip', { n: rule.count }))
+  return parts.join(' · ') || rule.name
+}
+async function loadRules() {
+  try { ruleCatalog.value = await api.patrolRules() } catch (e) { /* 拦截器已提示 */ }
+}
+async function openRules() {
+  rulesVisible.value = true
+  if (!(ruleCatalog.value.ip || []).length) await loadRules()
+}
+const notifyText = computed(() => {
+  const info = summary.value.notify || {}
+  if (!info.enabled) return ''
+  if (!info.written) return info.skipped || t('patrol.notify.skipped')
+  if (info.sent) return t('patrol.notify.sent', { n: info.items || 0 })
+  return t('patrol.notify.writtenOnly', {
+    n: info.items || 0, err: info.error || info.skipped_push || '',
+  })
+})
 // 间隔按秒给：封禁入库与日志往往只差几秒，按分钟四舍五入会把「封前 8 秒」
 // 显示成「封后 0 分钟」——正负都分不出来，结论会反。
 function gapOf(row) {
@@ -784,9 +922,19 @@ async function openConfig() {
       ineffective_hits: cfg.ineffective_hits ?? 3,
       max_records: cfg.max_records || 2000,
       timeout_seconds: Math.round(cfg.timeout_seconds || 30),
+      notify: {
+        enabled: !!cfg.notify?.enabled,
+        // 明文 webhook 不回来：留空表示「不修改」，只有勾 clear_feishu 才清空
+        feishu_url: '',
+        min_would_block: cfg.notify?.min_would_block ?? 1,
+        max_items: cfg.notify?.max_items ?? 10,
+      },
+      clear_feishu: false,
     })
     cfgTokenSet.value = !!cfg.token_set
     cfgTokenHint.value = cfg.token_hint || ''
+    notifySet.value = !!cfg.notify?.feishu_set
+    notifyHint.value = cfg.notify?.feishu_hint || ''
     cfgSource.value = cfg.source || 'env'
     cfgUpdatedBy.value = cfg.updated_by || ''
     cfgUpdatedAt.value = cfg.updated_at || ''
@@ -808,7 +956,9 @@ function draftPayload() {
     ineffective_hits: form.ineffective_hits,
     max_records: form.max_records,
     timeout_seconds: form.timeout_seconds,
+    notify: { ...form.notify },
   }
+  if (form.clear_feishu) payload.clear_feishu = true
   if (form.mcp_token) payload.mcp_token = form.mcp_token
   if (form.clear_token) payload.clear_token = true
   return payload
@@ -858,6 +1008,14 @@ async function saveConfig() {
   } catch (e) { /* 拦截器已提示 */ } finally { cfgSaving.value = false }
 }
 
+async function testNotify() {
+  notifyTesting.value = true
+  try {
+    await api.patrolNotifyTest()
+    ElMessage.success(t('patrol.toast.notifySent'))
+  } catch (e) { /* 拦截器已提示 */ } finally { notifyTesting.value = false }
+}
+
 async function testMcp() {
   mcpLoading.value = true
   try {
@@ -890,7 +1048,7 @@ async function openDetail(row) {
 }
 
 onMounted(async () => {
-  await Promise.all([loadLatest(), loadRuns(), loadLayers()])
+  await Promise.all([loadLatest(), loadRuns(), loadLayers(), loadRules()])
   // 首页「封禁未生效」提示条带 ?ineffective=1 跳过来：直接展开时间线，
   // 不再让用户自己找哪个卡片能点。
   if (route.query.ineffective) ineffectiveVisible.value = true
@@ -908,4 +1066,9 @@ onMounted(async () => {
 .unit { margin-left: 6px; font-size: 12px; color: var(--el-text-color-secondary); }
 .clickable { cursor: pointer; }
 .clickable:hover { color: var(--el-color-primary); }
+/* 通知结果：这轮发没发出去必须能看出来——否则「配了通知」和「真的发了」分不清 */
+.notify-line { display: flex; align-items: center; gap: 6px; margin-top: 10px; font-size: 12px; color: var(--el-text-color-secondary); }
+.notify-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--el-color-info); }
+.notify-dot.ok { background: var(--el-color-success); }
+.notify-dot.skip { background: var(--el-color-warning); }
 </style>

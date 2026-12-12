@@ -93,7 +93,8 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 | `intel_hit` | 情报命中 | `tags` 含 intel/netpolice/malicious 或 `ti_score ≥ 60` | 4 |
 | `scan_sensitive_file` | 敏感文件探测 | 请求 `.env` / `.git/config` / 整站备份包等正常业务不会访问的路径 | 4 |
 | `scan_multi_vector` | 多向量扫描 | 同 IP 命中 ≥ 3 个探测器类别，且含配置或备份类 | 4 |
-| `scan_dir_bruteforce` | 目录爆破 | 同 IP 同一类别内 ≥ 6 个不同路径 | 4 |
+| `scan_dir_bruteforce` | 目录爆破 | 同一源 IP 对同一类别探测大量不同路径 | 4 |
+| `web_attack_payload` | URL 攻击载荷 | 参数里出现 SQL 注入 / XSS / 命令执行等载荷特征，**单条即判** | 5 |
 
 字段名通过 `FIELD_ALIASES`（`backend/app/services/patrol.py`）匹配，例如源 IP 依次尝试
 `src_ip / source_ip / client_ip / remote_addr / srcaddr / attacker_ip / sip / ip`。
@@ -158,6 +159,39 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 **已知边界**：跨窗不累计扫描类别。极慢的扫描器（每 5 分钟只探 1 条 URL、持续
 数小时）单窗凑不满 3 类 / 6 路径，只能靠 `slow_scan` 的条数累计兜底；若要精确，
 需要把 `scan_categories` 一并写进 `patrol_ip_round`。
+
+## 4.3 URL 攻击载荷（`web_attack_payload`，单条即判）
+
+上面的四条判「路径像不像扫描」，这一条判「参数里带的是不是攻击载荷」。两者
+必须分开：扫描可以是误操作（运维点 `/phpinfo.php`），而 `union select` 出现在
+参数里没有任何正常业务解释——所以这条**不要求频次**，一条就进候选。
+
+**与设备的关系**：设备（WAF/IPS）自己的规则命中时，这条只做交叉验证（设备说
+XSS + 参数里真有 `<script>` = 确认）；设备没认出来或认出来却放行时，这条是唯一
+依据——「WAF 放行了注入请求」正是最该处置的场景。
+
+**特征库**在 `backend/app/services/url_payload.py`，归到 `attack_cat` 受控词表：
+
+| 归类 | 标签（`label`） | 判据 |
+|---|---|---|
+| `sqli` | `union_select` / `select_from` / `tautology` / `time_based` / `db_meta` / `db_file` | `union…select`、`select…from`、`' or 1=1`、`sleep(5)`、`information_schema`、`load_file(` 等**组合**特征 |
+| `xss` | `script_tag` / `js_proto` / `dom_handler` / `svg_tag` / `cookie_theft` | `<script`、`javascript:`、`onerror=`、`<svg`、`document.cookie` |
+| `exploit` | `cmd_sep` / `cmd_subst` / `backtick` / `jndi` / `ssti` / `traversal` / `php_wrapper` / `ssrf_meta` / `java_serial` / `deser_obj` | `;whoami`、`$(…)`、`${jndi:`、`{{7*7}}`、`../../` 两次以上、`php://`、`169.254.169.254`、`ro0AB` |
+
+**必须解码**：设备与攻击者都会编码，`union%20select`、`%253Cscript`（双重编码）、
+`/**/` 插注释——只看原文永远匹配不到。这里做两次 `unquote` + 去注释 + 转小写，
+**不循环到稳定**（三层以上编码几乎见不到，循环解码反而会让正常参数里的 `%25` 反复展开）。
+
+**为什么必须拼 `query`**：WAF 的 `r_url` 实测常常只有路径，参数在 `query` 列里；
+只判 `url` 会让这条规则在 WAF 流上永远空转。取数在 `FIELD_ALIASES["query"]`
+（`uri_query` / `query_string` / `request_args`…，**不收裸 `query`**，避免与巡检自身
+的查询参数混淆）。
+
+**误报边界**（都有测试兜着）：搜索框里打 `select`、下载带 `../report.pdf` 单个相对
+路径、外链跳转，均不命中；URL 短于 8 字符不判；单 URL 最多记 5 条命中。
+
+**证据**：命中片段（前后 24 字符）写进候选的 `evidence`，页面上展开就能看到
+`sqli/union_select: …union select 1,2,…`，不需要回 Graylog 也能判断。
 
 ## 4.1 账号规则表（仅访问类）
 
@@ -411,6 +445,7 @@ PATROL_INEFFECTIVE_HITS=3              # 已封 IP 窗口内仍命中 ≥N 次 �
 | 鉴权方式 | 默认 `token`（Graylog），可切 `bearer` / `basic` / `raw` / 不鉴权 |
 | 三流映射 | 每行一个角色（IPS/WAF/ZTNA）；点「从 Graylog 拉取流清单」后可下拉选，也可粘贴 stream id；选中的 id 不在清单里会提示 |
 | 巡检节奏 | 间隔（60~3600s）、窗口重叠、重复标记小时数、单轮条数上限 |
+| 通知 | 开关、飞书 Webhook、通知阈值（待处置 IP 少于 N 个不发）、最多列出几个；有「发一条测试卡片」 |
 | 高级 | 检索/流清单工具名、参数模板、超时 |
 
 保存前可点 **「测试连接」**：用当前表单草稿（不落库）真实握手一次，返回服务端名称、传输方式、工具清单，并把流清单灌进下拉框。
@@ -433,10 +468,24 @@ Beat 固定每分钟唤醒一次，真正的间隔由任务内部按「距上轮
 | GET | `/api/v1/patrols/{id}` | `inspection:read` | 指定批次明细 |
 | GET | `/api/v1/patrols/mcp/status` | `inspection:read` | MCP 连通性、工具与流清单 |
 | GET | `/api/v1/patrols/config` | `inspection:read` | 当前生效配置（token 只回掩码） |
-| PUT | `/api/v1/patrols/config` | `system:*` | 保存配置（地址/token/三流/节奏），写审计 |
+| PUT | `/api/v1/patrols/config` | `system:*` | 保存配置（地址/token/三流/节奏/通知），写审计 |
 | POST | `/api/v1/patrols/mcp/test` | `system:*` | 保存前试连（草稿不落库） |
+| GET | `/api/v1/patrols/rules` | `inspection:read` | 规则清单：名称/权重/门槛/说明（页面「规则说明」用） |
+| POST | `/api/v1/patrols/notify/test` | `system:*` | 用已保存的飞书 Webhook 发一张测试卡片 |
 
 页面入口：左侧菜单 **日志巡检**（`/patrol`）。
+
+### 通知（告警页 + 飞书）
+
+开关打开后，一轮巡检结束时若「待处置 IP」（`would_block`）达到阈值：
+
+1. 往 `alert_event` 写**一条**汇总告警（`source_system=patrol`，`alert_id=patrol-<run_id>`），
+   `raw_payload` 里是结构化证据（IP / 规则 / 门槛 / 证据片段）；告警详情页直接摊成表；
+2. 推一张飞书卡片（`patrol_notify.py`），带同样的证据；最多列 `max_items` 个 IP。
+
+**只写一条而不是每 IP 一条**：5 分钟一轮，按 IP 写会把告警页刷成流。**`ioc_candidates`
+刻意留空**：这批发已经过闸门判定，告警链路不得再封一次。**失败不影响判定**：飞书挂了
+只写进 `summary.notify`（页面显示「已写入告警页，未推送飞书：原因」），`run.status` 不变。
 
 ## 8. 接真实 MCP 时先做这三件事
 
@@ -464,7 +513,7 @@ Beat 固定每分钟唤醒一次，真正的间隔由任务内部按「距上轮
 | 项目 | 现状 | 计划 |
 |---|---|---|
 | 研判 | 仅确定性规则（L1） | P2 加 LLM 归并研判（只喂候选摘要，且校验返回 IP 必须在候选内） |
-| 处置 | dry-run | P1 接 policy：置信度分级 + 配额 + 熔断 + 飞书通知 |
+| 处置 | dry-run，`blocked` 恒为 0 | P1 接 policy：置信度分级 + 配额 + 熔断；**通知已就绪**（告警页 + 飞书，见 §7） |
 | 账号处置 | 只出异常清单 | 需要对接零信任/IAM 的锁账号接口；当前平台只有 IP 封禁能力，故刻意只提示 |
 | 账号阈值 | 代码常量（`ACCT_*`） | 按需迁到页面配置（与巡检阈值同表），量级稳定后再调 |
 | 跨窗累计（IP） | 已实现：`patrol_ip_round` + 1h/24h 多尺度（见 4.2） | — |

@@ -33,8 +33,8 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import utcnow
 from app.engines.validation import check_whitelist, validate_ioc
-from app.models import IocIndicator, PatrolCandidate, PatrolIpRound, PatrolRun
-from app.services import ip_verdict, patrol_settings, ua_probe, url_probe
+from app.models import AlertEvent, IocIndicator, PatrolCandidate, PatrolIpRound, PatrolRun
+from app.services import ip_verdict, patrol_notify, patrol_settings, ua_probe, url_payload, url_probe
 from app.services.mcp_client import McpError, McpHttpClient, mask_url, parse_tool_result
 from app.services.patrol_settings import PatrolConfig, SOURCE_HINTS
 
@@ -247,6 +247,10 @@ RULES: dict[str, tuple[str, int, str]] = {
     "scan_multi_vector": ("多向量扫描", 4, "同一源 IP 探测多个类别（后台/配置/备份/框架探针…），典型扫描器行为"),
     "scan_dir_bruteforce": ("目录爆破", 4, "同一源 IP 对同一类别探测大量不同路径"),
     "scan_db_panel": ("数据库面板扫描", 4, "同一源 IP 探测多个不同数据库管理面板（phpMyAdmin / Adminer / phpPgAdmin…）"),
+    # 载荷与形状的分界：上面四条要「一批请求的整体形状」，这条**单条即判**——
+    # union select / <script> / ${jndi: 出现在参数里，没有任何正常业务解释。
+    # 代价是误报面更大，所以特征走组合匹配 + 两次解码，见 url_payload.py。
+    "web_attack_payload": ("URL 攻击载荷", 5, "参数里出现 SQL 注入 / XSS / 命令执行等载荷，单条即事件（设备可能放行了）"),
     # 跨窗规则：单窗永远不达标，靠 patrol_ip_round 的 1h/24h 累计才看得见。
     # 这三条是「慢速攻击」的唯一出口——把攻击速率压到每窗 4 条即可躲过全部单窗阈值。
     "slow_scan": ("慢速扫描（跨窗）", 5, "24 小时内在多个窗口持续低频命中，累计条数超阈值"),
@@ -312,6 +316,57 @@ ACCT_AUTH_BURST_THRESHOLD = 10   # 同账号认证重定向次数（密码爆破
 ACCT_CROSS_DOMAIN_THRESHOLD = 8  # 同账号不同目标域数（正常员工会开多个应用，阈值放宽）
 IP_MULTI_ACCOUNT_THRESHOLD = 5   # 同源 IP 窗口内不同账号数（撞库/账号喷洒）
 ACCOUNT_MAX_FINDINGS = 50        # 单轮最多输出的账号异常条数
+
+# ---- 规则口径说明：给人看的一行门槛，不参与判定 ----
+# 页面上的「×12」不带门槛，人分不清「刚好达标」和「远超阈值」，也就排不出
+# 处置优先级。数字全部取自上方的常量，改阈值时这里跟着改一处即可。
+RULE_THRESHOLDS: dict[str, str] = {
+    "ips_observed": "动作=告警/审计，且严重度≠1/2",
+    "waf_observed": "动作=放行/仅记录",
+    "waf_reject": f"窗口内 ≥{WAF_REJECT_THRESHOLD} 次 REJECT",
+    "bruteforce_login": f"登录页 REJECT ≥{BRUTE_LOGIN_THRESHOLD} 次",
+    "waf_spoofed": "XFF 链尾 ≠ 直连源 IP",
+    "high_freq": f"窗口内 ≥{HIGH_FREQ_THRESHOLD} 条",
+    "multi_stream": "同 IP 出现在 ≥2 条日志流",
+    "intel_hit": "情报分 ≥60 或命中标记",
+    "scan_sensitive_file": "命中 .env / .git / 备份包等 1 条即算",
+    "scan_multi_vector": f"≥{SCAN_CATEGORIES_MIN} 类且含配置/备份类",
+    "scan_dir_bruteforce": f"同类 ≥{SCAN_PATHS_MIN} 条不同路径",
+    "scan_db_panel": f"≥{SCAN_DB_PANELS_MIN} 个不同数据库面板",
+    "web_attack_payload": "命中 1 条载荷特征即算",
+    "slow_scan": f"24h 累计 ≥{SLOW_SCAN_HITS} 条且 ≥{SLOW_SCAN_ROUNDS} 轮",
+    "slow_bruteforce": f"1h 内 REJECT 累计 ≥{SLOW_BF_REJECTS_1H}",
+    "persistent_source": f"24h 出现 ≥{PERSIST_ROUNDS} 轮且 ≥{PERSIST_HITS} 条",
+    "ip_multi_account": f"同 IP 访问 ≥{IP_MULTI_ACCOUNT_THRESHOLD} 个账号",
+}
+ACCOUNT_THRESHOLDS: dict[str, str] = {
+    "acct_multi_ip": f"≥{ACCT_MULTI_IP_THRESHOLD} 个源 IP",
+    "acct_multi_ua": f"≥{ACCT_MULTI_UA_THRESHOLD} 个 UA",
+    "acct_auth_burst": f"认证重定向 ≥{ACCT_AUTH_BURST_THRESHOLD} 次",
+    "acct_cross_domain": f"≥{ACCT_CROSS_DOMAIN_THRESHOLD} 个目标域",
+}
+
+
+def rule_meta(key: str) -> dict[str, Any]:
+    """单条规则的展示元数据：名称、权重、说明、门槛。"""
+    table, thresholds = ((ACCOUNT_RULES, ACCOUNT_THRESHOLDS) if key in ACCOUNT_RULES
+                         else (RULES, RULE_THRESHOLDS))
+    name, weight, desc = table[key]
+    return {"key": key, "name": name, "weight": weight, "desc": desc,
+            "threshold": thresholds.get(key, "")}
+
+
+def rule_catalog() -> dict[str, list[dict[str, Any]]]:
+    """全部规则清单：页面「规则说明」弹层直接渲染，不必在前端复制一份字典。
+
+    前端复制字典是更糟的选择——规则改了页面不跟着改，运营看到的就是过期的
+    解释，比没有解释更误导。
+    """
+    return {
+        "ip": [rule_meta(key) for key in RULES],
+        "account": [rule_meta(key) for key in ACCOUNT_RULES],
+    }
+
 
 DEFAULT_STREAMS: list[dict[str, str]] = [
     {"name": "IPS", "label": "IPS 入侵防御", "stream_id": "", "query": ""},
@@ -668,6 +723,17 @@ class Candidate:
     first_seen: datetime | None = None
     last_seen: datetime | None = None
     samples: list[str] = field(default_factory=list)
+    # 规则 → 证据（命中的路径 / 载荷片段 / 账号名 / XFF 原值…），每条规则最多 3 条。
+    # 为什么按规则分桶而不是只留一个 samples：运营看到「多向量扫描」需要知道
+    # 具体探了哪几类，看到「URL 攻击载荷」需要看到打的是什么，否则规则名只是
+    # 一个无法核对的结论。
+    evidence: dict[str, list[str]] = field(default_factory=dict)
+    # URL 载荷命中（url_payload.PayloadHit）：单条即判，标签去重后最多留 10 条。
+    payload_hits: list[Any] = field(default_factory=list)
+    # 计数型规则的代表性 URL：waf_reject / bruteforce_login 只在阈值达标时
+    # 才成为规则，那时循环已经走完了，所以要在当时留一个样本。
+    waf_example: str = ""
+    brute_example: str = ""
     decision: str = "would_block"
     decision_reason: str = ""
     # 「已封仍命中」时要能对比时间：封禁什么时候下发、封后日志什么时候又出现。
@@ -714,9 +780,25 @@ class Candidate:
         if key in RULES:
             self.rule_counts[key] = self.rule_counts.get(key, 0) + 1
 
+    def note(self, key: str, text: Any, limit: int = 3) -> None:
+        """给某条规则记一条证据；同一条文字不重复记，每条规则最多 ``limit`` 条。
+
+        证据只在页面展示，**不参与判定**：记不下就丢掉，绝不让它影响决策。
+        """
+        if not text:
+            return
+        item = str(text).strip()
+        if not item:
+            return
+        bucket = self.evidence.setdefault(key, [])
+        if len(bucket) >= limit or item in bucket:
+            return
+        bucket.append(item[:120])
+
     def rules_payload(self) -> list[dict[str, Any]]:
         return [
-            {"key": key, "name": RULES[key][0], "count": count}
+            {**rule_meta(key), "count": count,
+             "evidence": self.evidence.get(key, [])}
             for key, count in sorted(self.rule_counts.items(), key=lambda kv: -kv[1])
             if key in RULES
         ]
@@ -772,9 +854,29 @@ class AccountFinding:
         if key in ACCOUNT_RULES:
             self.rule_counts[key] = count
 
+    def evidence_for(self, key: str, limit: int = 3) -> list[str]:
+        """账号侧证据：直接取自聚合结果，不需要另外记录。
+
+        与 IP 候选的 ``evidence`` 分开写，是因为账号的判定原料就是这几个集合
+        （IP / UA / 域），取前几条即可核对，不存在「聚合后丢了原始值」的问题。
+        """
+        if key == "acct_multi_ip":
+            items = [f"{ip} ×{n}" for ip, n in
+                     sorted(self.ips.items(), key=lambda kv: -kv[1])]
+        elif key == "acct_multi_ua":
+            items = sorted(self.uas)
+        elif key == "acct_cross_domain":
+            items = sorted(self.domains)
+        elif key == "acct_auth_burst":
+            items = [f"认证重定向 {self.auth_count} 次"]
+        else:
+            items = []
+        return [str(i)[:120] for i in items[:limit]]
+
     def rules_payload(self) -> list[dict[str, Any]]:
         return [
-            {"key": key, "name": ACCOUNT_RULES[key][0], "count": count}
+            {**rule_meta(key), "count": count,
+             "evidence": self.evidence_for(key)}
             for key, count in sorted(self.rule_counts.items(), key=lambda kv: -kv[1])
             if key in ACCOUNT_RULES
         ]
@@ -885,6 +987,9 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         seen_at = _parse_time(_first(record, FIELD_ALIASES["timestamp"]), window_end)
         # url 一次取出：扫描特征与登录页爆破判定共用（三流都有 url / r_url / request_uri）
         url_value = str(_first(record, FIELD_ALIASES["url"]) or "").strip()
+        # 查询串单独取：WAF 的 r_url 实测常常只有路径，注入载荷在 query 列里；
+        # 只判 url 会让载荷检测在 WAF 流上永远空转。
+        query_value = str(_first(record, FIELD_ALIASES["query"]) or "").strip()
 
         if _nature_of_stream(stream, natures) == "access":
             # 访问类（全量访问日志）：不按 IP 计数、不进 IP 候选，只记
@@ -922,19 +1027,30 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         # IPS 侧"未拦截"（告警/审计）本身就是缺口；严重度缺失（0）时也计入
         if stream == "IPS" and action in {"observe", "audit"} and severity not in (1, 2):
             candidate.add_rule("ips_observed")
+            candidate.note("ips_observed",
+                           f"{rule_name or '未给规则名'} · action={action}"
+                           + (f" · {url_value[:60]}" if url_value else ""))
         if stream == "WAF":
             if action in {"observe", "pass"}:
                 candidate.add_rule("waf_observed")
+                candidate.note("waf_observed",
+                               f"{rule_name or '未给规则名'} · action={action}"
+                               + (f" · {url_value[:60]}" if url_value else ""))
             elif action == "reject":
                 candidate.waf_rejects += 1
+                if not candidate.waf_example and url_value:
+                    candidate.waf_example = url_value[:120]
                 if "login" in url_value.lower():
                     candidate.brute_logins += 1
+                    if not candidate.brute_example and url_value:
+                        candidate.brute_example = url_value[:120]
             xff = _first(record, ip_verdict.xff_aliases())
             # 伪造判定统一到研判层：ip_verdict 已给出 xff_conflict（L3 公网 + XFF
             # 声明了别的公网 IP）时直接采信；没有研判字段（旧记录/未跑判定）才
             # 回退到「XFF 链尾 ≠ 原始 L3」的历史启发式。
             if "xff_conflict" in str(record.get("spoof_reason") or ""):
                 candidate.spoofed = True
+                candidate.note("waf_spoofed", f"XFF 冲突 · {str(record.get('spoof_reason'))[:80]}")
             elif xff and not candidate.spoofed:
                 last_hop = str(xff).split(",")[-1].strip()
                 # 与原始 L3 直连源比较：配白名单后 ip_value 已是 XFF 推导客户端，
@@ -942,8 +1058,10 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                 l3_value = str(record.get("source_ip") or raw_ip)
                 if last_hop and last_hop != l3_value:
                     candidate.spoofed = True   # XFF 链最后一个 ≠ 直连 L3 → 疑似伪造
+                    candidate.note("waf_spoofed", f"XFF 链尾 {last_hop} / 直连 {l3_value}")
         if has_intel_signal(record):
             candidate.add_rule("intel_hit")
+            candidate.note("intel_hit", rule_name or "情报字段命中")
         # URL 扫描特征：这里只收集证据，判定放到循环后统一做（要看整体形状，
         # 单条 /admin 不能判）。访问类流在上面的分支已 continue，不会走到这里。
         if url_value:
@@ -958,6 +1076,12 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
             strong = url_probe.strong_path(path, url_value)
             if strong:
                 candidate.scan_strong.add(strong)
+        # 载荷特征：与上面的「形状」判定相反——**单条即事件**。
+        # 只对告警类流跑（访问类已在上面 continue），只读 URL/query，不改其他判定。
+        for hit in url_payload.scan(url_value, query_value):
+            if len(candidate.payload_hits) < 10 and all(
+                    h.label != hit.label for h in candidate.payload_hits):
+                candidate.payload_hits.append(hit)
 
     # 访问类唯一的 IP 侧信号：一个源 IP 对多个账号发起访问（撞库/账号喷洒）。
     # 风险在 IP，可交给封禁链路；同一 IP 若有告警类命中则合并，不另开一条。
@@ -979,18 +1103,24 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         candidate.rule_counts["ip_multi_account"] = account_count
         if len(candidate.samples) < 3:
             candidate.samples.append(f"{account_count} 个账号")
+        for account in sorted(stat["accounts"])[:3]:
+            candidate.note("ip_multi_account", account)
 
     candidates: list[Candidate] = []
     for candidate in bucket.values():
         if candidate.hits >= HIGH_FREQ_THRESHOLD:
             candidate.add_rule("high_freq")
+            candidate.note("high_freq", f"窗口内 {candidate.hits} 条 / 流 {','.join(sorted(candidate.streams))}")
         if len(candidate.streams) >= 2:
             candidate.add_rule("multi_stream")
+            candidate.note("multi_stream", " / ".join(sorted(candidate.streams)))
         # 计数型规则：达阈值才升级，计数值写进 rule_counts 供告警详情展示
         if candidate.waf_rejects >= WAF_REJECT_THRESHOLD:
             candidate.rule_counts["waf_reject"] = candidate.waf_rejects
+            candidate.note("waf_reject", f"{candidate.waf_rejects} 次 REJECT · {candidate.waf_example or '无样本'}")
         if candidate.brute_logins >= BRUTE_LOGIN_THRESHOLD:
             candidate.rule_counts["bruteforce_login"] = candidate.brute_logins
+            candidate.note("bruteforce_login", f"{candidate.brute_logins} 次登录页 REJECT · {candidate.brute_example or '无样本'}")
         if candidate.spoofed:
             candidate.add_rule("waf_spoofed")
         # URL 扫描特征：判「形状」，不判单条路径。四个条件各自独立：
@@ -1001,15 +1131,29 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         # ④ ≥2 个不同数据库面板产品：正常只用自己那一个，扫描器才挨个试。
         if candidate.scan_strong:
             candidate.rule_counts["scan_sensitive_file"] = len(candidate.scan_strong)
+            for path in sorted(candidate.scan_strong):
+                candidate.note("scan_sensitive_file", path)
         if (len(candidate.scan_categories) >= SCAN_CATEGORIES_MIN
                 and candidate.scan_categories & url_probe.SENSITIVE_CATEGORIES):
             candidate.rule_counts["scan_multi_vector"] = len(candidate.scan_categories)
-        for paths in candidate.scan_paths.values():
+            candidate.note("scan_multi_vector", " / ".join(sorted(candidate.scan_categories)))
+        for category, paths in candidate.scan_paths.items():
             if len(paths) >= SCAN_PATHS_MIN:
                 candidate.rule_counts["scan_dir_bruteforce"] = max(
                     candidate.rule_counts.get("scan_dir_bruteforce", 0), len(paths))
+                for path in sorted(paths)[:3]:
+                    candidate.note("scan_dir_bruteforce", f"{category} · {path}")
         if len(candidate.scan_db_panels) >= SCAN_DB_PANELS_MIN:
             candidate.rule_counts["scan_db_panel"] = len(candidate.scan_db_panels)
+            for panel in sorted(candidate.scan_db_panels):
+                candidate.note("scan_db_panel", panel)
+        # 载荷规则：命中数即计数值（单条已足够，不要求频次）
+        if candidate.payload_hits:
+            candidate.rule_counts["web_attack_payload"] = len(candidate.payload_hits)
+            for hit in candidate.payload_hits:
+                candidate.note("web_attack_payload", f"{hit.category}/{hit.evidence}")
+            if len(candidate.samples) < 3:
+                candidate.samples.append(candidate.payload_hits[0].evidence[:80])
         # 证据样本：命中的路径写进 samples，运营能直接看到扫了哪些文件
         if (candidate.scan_categories or candidate.scan_strong) and len(candidate.samples) < 3:
             evidence = sorted(candidate.scan_strong) or sorted(
@@ -1200,10 +1344,14 @@ def _apply_history_rules(candidate: Candidate, stat: HistoryStat) -> None:
     """把跨窗命中写进 ``rule_counts``；count 用轮次/次数，前端直接展示形状。"""
     if stat.hits_24h >= SLOW_SCAN_HITS and stat.rounds_24h >= SLOW_SCAN_ROUNDS:
         candidate.rule_counts["slow_scan"] = stat.rounds_24h
+        candidate.note("slow_scan", f"24h {stat.hits_24h} 条 / {stat.rounds_24h} 轮")
     if stat.waf_1h >= SLOW_BF_REJECTS_1H:
         candidate.rule_counts["slow_bruteforce"] = stat.waf_1h
+        candidate.note("slow_bruteforce", f"1h 内 REJECT {stat.waf_1h} 次")
     if stat.rounds_24h >= PERSIST_ROUNDS and stat.hits_24h >= PERSIST_HITS:
         candidate.rule_counts["persistent_source"] = stat.rounds_24h
+        candidate.note("persistent_source",
+                       f"24h 出现 {stat.rounds_24h} 轮 / {stat.hits_24h} 条")
 
 
 def apply_history(db: Session, candidates: list[Candidate], now: datetime,
@@ -2232,6 +2380,55 @@ def mcp_probe(draft: dict[str, Any], db=None) -> dict[str, Any]:
     return _status_payload(cfg, build_client(cfg), True, db)
 
 
+def _notify_run(db: Session, run: PatrolRun, candidates: list[Candidate],
+                cfg: PatrolConfig, start: datetime, end: datetime) -> dict[str, Any]:
+    """写一条巡检告警 + 推飞书卡片；失败只进返回值，绝不改 run 状态。
+
+    为什么只写一条汇总告警，而不是每个 IP 一条：巡检是周期任务，5 分钟一轮，
+    按 IP 写会在告警页里堆成流；一张卡片 + 一条告警把「本轮哪些 IP 要处置、
+    凭哪条规则、证据是什么」一次讲完，需要细看时点进巡检页。
+    """
+    max_items = int(cfg.notify.get("max_items") or 10)
+    min_would = int(cfg.notify.get("min_would_block") or 0)
+    items = patrol_notify.candidates_payload(candidates, max_items)
+    would_block = sum(1 for c in candidates if c.decision == "would_block")
+    if not items:
+        return {"enabled": True, "written": False, "sent": False,
+                "skipped": "本轮无待处置 IP"}
+    if would_block < min_would:
+        return {"enabled": True, "written": False, "sent": False,
+                "skipped": f"待处置 {would_block} 个 < 阈值 {min_would}"}
+    top_severity = max((int(i["severity"] or 0) for i in items), default=0)
+    alert_id = f"patrol-{run.id}"
+    payload = patrol_notify.alert_payload(run.id, items, would_block, start, end)
+    db.add(AlertEvent(
+        alert_id=alert_id,
+        source_system="patrol",
+        title=patrol_notify.title_of(items)[:255],
+        severity=str(top_severity),
+        risk_level=patrol_notify.risk_level(top_severity),
+        src_ips=[i["ip"] for i in items],
+        # 刻意留空：告警链路不得再对这批发一次封禁（巡检已经过闸门判定）
+        ioc_candidates=[],
+        raw_payload=json.dumps(payload, ensure_ascii=False),
+        status="processed",
+        dedupe_key=alert_id,
+        process_msg="日志巡检产出：处置走巡检链路，不触发二次封禁",
+    ))
+    info: dict[str, Any] = {"enabled": True, "alert_id": alert_id, "written": True,
+                            "items": len(items), "would_block": would_block,
+                            "sent": False}
+    url = str(cfg.notify.get("feishu_url") or "").strip()
+    if not url:
+        info["skipped_push"] = "未配置飞书 Webhook（告警已写入告警页）"
+        return info
+    card = patrol_notify.build_card(items, would_block, run.id, start, end)
+    ok, detail = patrol_notify.send_feishu(url, card)
+    info["sent"] = ok
+    info["error"] = "" if ok else detail
+    return info
+
+
 def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system",
                now: datetime | None = None, client: McpHttpClient | None = None,
                cfg: PatrolConfig | None = None) -> PatrolRun:
@@ -2371,6 +2568,17 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
                  "这些时段的日志不会被判定，也不会进入跨窗累计"),
     }
 
+    # 通知：写告警 + 推飞书。放在 summary 之前算，页面才能显示「这轮发没发出去」；
+    # 失败不改 run.status——判定结果已经落库，通知只是出口。
+    notify_info: dict[str, Any] = {"enabled": False}
+    if cfg.notify.get("enabled"):
+        try:
+            notify_info = _notify_run(db, run, candidates, cfg, start, end)
+        except Exception as exc:          # 通知绝不把一轮巡检变成失败
+            logger.warning("巡检通知生成失败（不影响判定）：%s", exc)
+            notify_info = {"enabled": True, "written": False, "sent": False,
+                           "error": f"通知生成失败：{exc}"[:200]}
+
     run.summary = {
         "note": ("P0 只读巡检：不创建 IOC、不下发封禁。告警类日志（IPS/WAF/态感）"
                  "按 IP 计频次判封禁；访问类日志（零信任等全量访问）按账号研判，"
@@ -2441,6 +2649,7 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
                 "ip": c.ip, "hits": c.hits, "severity": c.severity,
                 "streams": sorted(c.streams), "rules": c.rules_payload(),
                 "decision": c.decision, "samples": c.samples,
+                "evidence": c.evidence,
                 "history": c.history_payload(),
                 # window = 本轮单窗就命中；history = 单窗没达标、由跨窗累计补建
                 "source": "history" if c.from_history else "window",
@@ -2451,6 +2660,7 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
             "tool": cfg.tool, "url": mask_url(cfg.url),
             "auth": cfg.auth, "config_source": cfg.source, "enabled": cfg.enabled,
         },
+        "notify": notify_info,
     }
 
     db.flush()  # run 已在上文 add + flush（拿 id 写留痕），这里只把 summary 一起落下去
@@ -2462,6 +2672,8 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
             hits=candidate.hits,
             severity=candidate.severity,
             rules=candidate.rules_payload(),
+            samples=candidate.samples or None,
+            evidence=candidate.evidence or None,
             decision=candidate.decision,
             decision_reason=candidate.decision_reason[:255] if candidate.decision_reason else None,
             first_seen=candidate.first_seen,

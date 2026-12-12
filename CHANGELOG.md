@@ -4,6 +4,26 @@
 
 ## [Unreleased]
 
+### 新增
+- **日志巡检从「只有规则名」做到「能给人判断」**（P0–P3 一次落地）：
+  - **规则说明可查**：`rules_payload` 每条规则带 `weight / desc / threshold`，
+    页面标签悬停解释、卡片右上「规则说明」弹层（数据来自 `GET /patrols/rules`，
+    前端不复刻字典，规则改了页面不会滞后）。
+  - **证据可展开**：候选与账号行可展开，按规则列出「凭什么命中」——具体路径、
+    载荷片段、XFF 原值、账号列表；`patrol_candidate` 补 `samples / evidence` 两列
+    （幂等补列），历史批次详情同样能看到，不再只有 `summary.top_ips`。
+  - **URL 攻击载荷规则 `web_attack_payload`**：新增 `services/url_payload.py`，
+    判参数里的 SQL 注入 / XSS / 命令执行 / 穿越 / SSRF / 反序列化载荷。与扫描规则
+    相反——**单条即判**（`union select` 没有正常业务解释），必须两次解码（`%253Cscript`、
+    `/**/`），且必须拼 `query` 列（WAF 的 `r_url` 常只有路径，只判 `url` 会永远空转）。
+    误报护栏：`select` 单独出现、单个 `../`、外链跳转、短 URL 都不判。
+  - **通知（告警页 + 飞书）**：巡检结束若有待处置 IP，写一条汇总告警
+    （`source_system=patrol`，`raw_payload` 带证据，详情页摊成表），并按配置推飞书
+    卡片；`ioc_candidates` 刻意留空避免二次封禁。Webhook 只回尾号，失败写进
+    `summary.notify` 不影响 `run.status`。默认关闭，阈值与「最多列出」可配。
+  - 测试：新增 `test_url_payload.py` / `test_patrol_evidence.py` /
+    `test_patrol_notify.py` / `test_patrol_api.py`，696 passed。
+
 ### 修复
 - **值映射保存后消失（真根因）**：`LogSourceUpdate` 入参模型里没有 `value_mapping`，
   pydantic 默认忽略未声明字段 —— 页面填完点保存拿到 200，库里一个键都没写，

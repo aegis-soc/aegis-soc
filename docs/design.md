@@ -73,7 +73,7 @@ Graylog/ElastAlert ──▶ POST /alerts/* ──▶ engines/policy.py 处置�
 
 ② 日志巡检链路（定时只读）
 beat(60s 唤醒) ──▶ run_patrol ──▶ 按配置间隔真跑 ──▶ mcp_client 拉三流日志
-  ──▶ 字段归一(field_mapping→value_mapping→内置别名) ──▶ L1 规则聚合(11 条)
+  ──▶ 字段归一(field_mapping→value_mapping→内置别名) ──▶ L1 规则聚合(17 条 IP + 4 条账号)
   ──▶ 闸门预判(白名单>已封>重复>would_block) ──▶ PatrolRun/Candidate 落库
 
 ③ LBA 行为分析链路（定时预聚合 + 页面秒开）
@@ -217,7 +217,7 @@ Graylog 原始列 → ① field_mapping(平台字段→厂商列, 页面可配)
 
 > 设计要点：**数字枚举（如绿盟 IPS action 1/3/8）必须显式配置 value_mapping，不做启发式猜测**；时间列解析与巡检/LBA 同口径（ts → FIELD_ALIASES['timestamp'] 别名兜底），避免列名出入导致全部记录兜底成当前时间。
 
-**L1 规则表（11 条，`RULES`）**：
+**L1 规则表（17 条 IP 规则 + 4 条账号规则，`RULES` / `ACCOUNT_RULES`）**：
 
 | key | 名称 | 触发条件 |
 |---|---|---|
@@ -225,13 +225,24 @@ Graylog 原始列 → ① field_mapping(平台字段→厂商列, 页面可配)
 | waf_observed | WAF 放行/仅记录 | WAF 动作=observe/pass |
 | waf_reject | WAF 拒绝高频 | 同 IP REJECT ≥ 5 |
 | bruteforce_login | 登录爆破 | 同 IP 登录页 REJECT ≥ 10 |
-| zt_multi_domain | 零信任多域名扫描 | 同 IP 不同 dst_domain ≥ 4（dst_domain 缺失时从 URI 派生） |
-| zt_dir_scan | 零信任目录扫描 | 不同 URI ≥ 20 且不同路径前缀 ≥ 15 |
-| waf_spoofed | WAF 伪造源 IP | XFF 链尾 ≠ 直连 IP |
-| ztna_burst | 零信任认证爆破 | redirect_auth 次数 ≥ 10（**不依赖 status_code**——网关对认证失败也回 200） |
+| waf_spoofed | WAF 伪造源 IP | XFF 链尾 ≠ 直连 L3 |
 | high_freq | 高频访问 | 同 IP 日志条数 ≥ 50 |
-| multi_stream | 跨流命中 | 同 IP 出现在 ≥ 2 条流 |
+| multi_stream | 跨流命中 | 同 IP 出现在 ≥ 2 条告警类流 |
 | intel_hit | 情报命中 | 情报标签/威胁分 ≥ 60 |
+| scan_sensitive_file | 敏感文件探测 | `.env` / `.git/config` / 整站备份包，单条即判 |
+| scan_multi_vector | 多向量扫描 | ≥ 3 类且含配置/备份类 |
+| scan_dir_bruteforce | 目录爆破 | 同类 ≥ 6 条不同路径 |
+| scan_db_panel | 数据库面板扫描 | ≥ 2 个不同面板产品 |
+| web_attack_payload | URL 攻击载荷 | 参数含 sqli/xss/rce 载荷特征，**单条即判**（`url_payload.py`） |
+| slow_scan / slow_bruteforce / persistent_source | 跨窗慢速 | 24h 累计条数/轮次、1h REJECT 累计（`patrol_ip_round`） |
+| ip_multi_account | 同源多账号 | 一个源 IP 对 ≥ 5 个账号发起访问（访问类唯一 IP 侧信号） |
+
+账号维度（访问类，只提示不封 IP）：`acct_multi_ip` / `acct_multi_ua` / `acct_auth_burst` / `acct_cross_domain`。
+
+每条规则带 `weight / desc / threshold`，页面悬停与「规则说明」弹层直接展示；候选的**证据**
+（命中的路径 / 载荷片段 / XFF 原值 / 账号列表）按规则分桶存进 `patrol_candidate.evidence`，
+展开行即可核对。巡检结束可写一条汇总告警（`source_system=patrol`）并推飞书卡片，
+`ioc_candidates` 留空以避免二次封禁；推送失败只记 `summary.notify`，不影响本轮结果。
 
 **闸门预判顺序**：白名单 → 已封存在 → 重复（repeat_hours 默认 24h）→ would_block。内网/保留地址（`ipaddress.is_global`）不计候选仅计数。单轮候选上限 200。
 

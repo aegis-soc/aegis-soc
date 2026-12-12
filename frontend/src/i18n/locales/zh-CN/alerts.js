@@ -20,6 +20,8 @@ export default {
     processMsg: '处置说明',
     srcIp: '源 IP',
     iocCandidates: 'IOC 候选',
+    evidence: '巡检证据（{n} 个待处置 IP）',
+    rule: '命中规则与证据',
   },
   test: {
     title: '提交通用测试告警',

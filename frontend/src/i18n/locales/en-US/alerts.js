@@ -20,6 +20,8 @@ export default {
     processMsg: 'Handling note',
     srcIp: 'Source IPs',
     iocCandidates: 'IOC candidates',
+    evidence: 'Patrol evidence ({n} actionable IPs)',
+    rule: 'Rules and evidence',
   },
   test: {
     title: 'Send a generic test alert',

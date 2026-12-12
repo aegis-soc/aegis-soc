@@ -109,7 +109,9 @@ def list_alerts(
     stmt = stmt.order_by(AlertEvent.received_at.desc())
     rows, total = paginate(stmt, db, page, page_size)
     return ok({
-        "items": [AlertOut.model_validate(r).model_dump(mode="json") for r in rows],
+        "items": [AlertOut.model_validate(r).model_dump(mode="json",
+                                                         exclude={"raw_payload"})
+                  for r in rows],
         "total": total, "page": page, "page_size": page_size,
     })
 
