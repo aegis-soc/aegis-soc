@@ -186,10 +186,19 @@ XSS + 参数里真有 `<script>` = 确认）；设备没认出来或认出来却
 
 | 源 | 请求的 URL 列 | 请求的查询串列 | 说明 |
 |---|---|---|---|
-| WAF | `r_url`（默认映射） | `query` | 列名不同时在字段映射里指到 `url` / `query` |
+| WAF | `r_url`（默认映射） | `query` | 现场确认：这台 WAF 的 `r_url` **不含 `?参数`**，也没有参数列 |
 | ZTNA | `request_uri`（默认映射） | `query` | 访问类流**不跑**载荷判定（见下） |
 | IPS | `url` | `query` | 设备没有 URL 列时该规则自然空转，试取页会显示 `×0` |
 | NTA | `url` | `query` | 同上 |
+
+> **WAF 上的已知缺口（2026-12-13 现场确认）**：`r_url` 只有路径，取不到参数。
+> 后果是**参数级载荷**（注入 / XSS / 命令执行）在这条流上看不见，只能依赖设备
+> 自己的规则名（`r_protextion_name`）——设备认出来并放行的注入，平台无感。
+> 路径级特征不受影响：`/../../etc/passwd` 照样命中 `web_attack_payload`，
+> `/.env` 照样命中 `scan_sensitive_file`。
+> 补法只有两条：设备开放参数列（`r_args` / `uri_query` 之类）并映射到 `query`，
+> 或改从带完整请求行的日志源（反向代理 / 全流量）取 `url`。已确认「可以漏」，
+> 不做近似推断——从路径猜参数只会造误报。
 
 别名池（`FIELD_ALIASES`）：URL 认 `url / r_url / request_uri / uri / http_url /
 cs_uri_stem`；查询串认 `uri_query / query_string / request_query / cs_uri_query /
