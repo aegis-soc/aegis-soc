@@ -11,6 +11,28 @@ cd "$(cd "$(dirname "$0")/.." && pwd)" || exit 1
 PORT="${FRONTEND_PORT:-8080}"
 say() { printf '\n\033[1m== %s ==\033[0m\n' "$*"; }
 mark() { printf '   %-34s %s\n' "$1" "$2"; }
+env_get() { grep -E "^$1=" .env 2>/dev/null | tail -1 | sed 's/^[^=]*=//' | tr -d '"'\'''; }
+
+say "0. 构建戳的源头（页面上的号码不是凭空来的）"
+# 这两行的值会被 compose 原样送进 build.args，再烤进镜像和 index.html。
+# 它们是**安装那一刻**写进去的，git pull 不会让它们自己变——所以「一直是同一个号」
+# 十有八九就是这里过期了，不是 docker 缓存作妖。
+env_commit="$(env_get AEGIS_GIT_COMMIT)"
+env_time="$(env_get AEGIS_BUILD_TIME)"
+mark ".env AEGIS_GIT_COMMIT" "${env_commit:-（未设置：构建时会变 unknown）}"
+mark ".env AEGIS_BUILD_TIME" "${env_time:-（未设置：前端用构建时刻，但会被缓存冻住）}"
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  head_sha="$(git rev-parse --short HEAD)"
+  mark "磁盘 HEAD" "$head_sha"
+  if [ -n "$env_commit" ] && [ "${env_commit:0:7}" != "${head_sha:0:7}" ]; then
+    mark "结论" "构建戳是旧的（页面显示 $env_commit，磁盘是 $head_sha）"
+    printf '   → 跑 bash scripts/deploy.sh，它会刷新这两行再重建\n'
+  elif [ -n "$env_commit" ]; then
+    mark "结论" "构建戳与磁盘一致（若页面仍显示旧号 → 镜像没重建，看第 2/3 节）"
+  fi
+else
+  mark "git" "不是 git 目录，无法比对（手工拷代码的话，构建戳只能靠人维护）"
+fi
 
 say "1. 部署目录与磁盘代码"
 mark "目录" "$(pwd)"
@@ -57,8 +79,11 @@ mark "入口引用的 JS" "$(curl -s --max-time 5 "http://127.0.0.1:${PORT}/" | 
 
 say "5. 结论怎么看"
 cat <<'TIP'
+   ⓪ 第 0 节的 .env 与磁盘 HEAD 不一致 → 构建戳过期，bash scripts/deploy.sh 刷新后重建
    ① 源码不含 uiBuild        → git pull 没成功（看 1. 的未提交改动 / 分支）
    ② 源码有、容器 grep 不到  → 镜像没重建：docker compose build frontend && docker compose up -d
    ③ 容器有、curl 没有       → 你访问的不是这套 stack（端口 / 另装的 nginx / 旧容器）
    ④ curl 有、浏览器没有     → 浏览器缓存：Ctrl+Shift+R 强刷，或用无痕窗口复验
+   ⑤ 戳是全的但时间不更新    → docker 缓存了构建时间那一层：必须每次注入新的 BUILD_TIME
+                                （deploy.sh 已经这么做，别再手敲 docker compose build）
 TIP

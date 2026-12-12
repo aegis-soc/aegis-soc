@@ -265,6 +265,14 @@ cd backend && pytest -q
 原则：**代码可以覆盖，`.env` 与 `mysql-data` 卷永远不动**。一次升级只有四步——备份、取新代码、跑迁移、重建镜像。
 `docker compose restart` 不算升级：镜像里才是代码，`restart` 只是重启旧镜像。
 
+> **只想升级、不想逐步走**：`bash scripts/deploy.sh`（或 `make deploy`）一条命令做完
+> 10.2 → 10.5——pull、刷新构建戳、跑迁移、重建 api/frontend、起容器，最后把
+> 「磁盘 HEAD / api 的 commit / 界面构建戳」三项摆出来比对，不齐就退 1。
+>
+> 分步做也可以，但**必须在构建前刷新 `.env` 的构建戳**（见 10.4 的警告）：
+> `AEGIS_GIT_COMMIT` 是安装时写进去的，`git pull` 不会让它变。不刷新，页面上的
+> 「运行中的代码」永远显示安装时那个提交号——看着就像没升级成功。
+
 ### 10.1 升级前备份（别省这一步）
 
 ```bash
@@ -392,11 +400,28 @@ docker compose exec api python -m app.cli.backfill_lba_devices --rebuild
 
 ### 10.4 重建镜像并重启
 
+**先刷新构建戳**——这是「升级完还显示旧版本号」的唯一成因：
+
+```bash
+SHA=$(git rev-parse --short HEAD)
+BUILT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+sed -i "s|^AEGIS_GIT_COMMIT=.*|AEGIS_GIT_COMMIT=$SHA|" .env
+grep -q '^AEGIS_BUILD_TIME=' .env \
+  && sed -i "s|^AEGIS_BUILD_TIME=.*|AEGIS_BUILD_TIME=$BUILT|" .env \
+  || echo "AEGIS_BUILD_TIME=$BUILT" >> .env
+```
+
 ```bash
 docker compose build api frontend      # 2 GB 机型约 3–8 分钟
 docker compose up -d                   # 只重建有变化的容器
 docker compose restart nginx           # 仅当本次改过 deploy/nginx/*.conf
 ```
+
+> 少了刷新这一行会怎样：`.env` 里的 `AEGIS_GIT_COMMIT` 进 compose 的 `build.args`，
+> 再被 `ENV` 固化进镜像、被 vite 烤进 `index.html`。**页面显示的号码就是它的回声**。
+> 它不会自己变，所以「一直是 c4b4b74」通常不是 docker 缓存作妖，而是这个值过期了。
+> 构建时间同理：不注入新的 `AEGIS_BUILD_TIME`，写时间的那一层会被 docker 缓存，
+> 页面上的构建时间会永远停在首次构建那一刻（实测停在 14:07）。
 
 - `api` / `worker` / `beat` 三个服务共用同一后端镜像（`image: aegis-soc-backend:local`），`build api` 一次即可，`up -d` 会把三者一起换成新镜像；
 - `frontend` 用 `aegis-soc-frontend:local`，改过前端（`.vue` / 菜单 / 文案）必须 `build frontend`，仅 `restart` 看不到变化；
@@ -437,6 +462,49 @@ docker compose exec -T mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" aegis_
 
 > 升级不会碰 `mysql-data` 卷，也不会覆盖 `.env`；**只有 `docker compose down -v` 才清数据**，升级时不要加 `-v`。
 
+### 10.7 一条命令升级：`scripts/deploy.sh`
+
+```bash
+cd ~/aegis-soc
+bash scripts/deploy.sh              # 或 make deploy
+```
+
+它按顺序做五件事，任何一步失败都停下来说清楚原因：
+
+| 步骤 | 做什么 | 失败时 |
+|---|---|---|
+| 0 | 检查是否在部署目录、是否 git 仓库、`git status` 是否干净 | 不是 git 仓库直接拒跑——手工拷代码的目录永远不会「pull 到新代码」 |
+| 1 | `git pull --ff-only` | 本地有改动/分支分叉时提示 `stash → pull → pop` |
+| 2 | 把 `HEAD` 与当前 UTC 时间写回 `.env`，并 `export` 覆盖 | — |
+| 3 | 跑 `sql/migrate_*.sql`（幂等） | 老库重复执行报错只警告，`bootstrap` 会补列 |
+| 4 | `docker compose build api frontend` + `up -d` | 构建/启动失败即退出 |
+| 5 | 等 `/api/healthz` 就绪，比对三处构建戳 | 不齐则**退出码 1**，并指出是哪一层 |
+
+第 5 步的输出就是「部署到位了没有」的答案，不必再猜：
+
+```
+== 5. 三处对齐自证 ==
+   磁盘 HEAD                  e31b516
+   api 报的 commit            e31b516
+   api 进程启动于             2026-12-12T15:31:07+00:00
+   界面构建戳                 e31b516 2026-12-12T15:30:41Z
+   ✓ api = 磁盘 HEAD
+   ✓ 界面 = 磁盘 HEAD
+```
+
+三种典型不一致，指向三个不同的层：
+
+| 输出 | 断在哪 | 处置 |
+|---|---|---|
+| `api 跑的还是 c4b4b74` | 后端镜像没重建，或 `.env` 没刷新 | 看第 4 步日志；确认 `.env` 的 `AEGIS_GIT_COMMIT` 已变 |
+| `界面是 c4b4b74` | 前端镜像没重建 | `docker compose build frontend` 再跑一次脚本 |
+| `界面构建时间是 xx，本次注入 yy` | 写时间那层命中了 docker 缓存 | 用脚本（每次注入新 `BUILD_TIME`），别手敲 `build` |
+
+参数：`--no-pull`（只按当前磁盘代码重建）、`--skip-migrate`、`--port 8080`（默认读 `.env` 的 `FRONTEND_PORT`）。
+
+> 浏览器里那个标签页还挂着旧脚本，升级后第一次仍需 `Ctrl+Shift+R`。
+> 想复盘链路：`bash scripts/diagnose_ui.sh`，第 0 节直接把 `.env` 的构建戳与磁盘 `HEAD` 并排摆出来。
+
 ## 11. 版本显示与「检查更新」（只读）
 
 页面有两处能看到版本，数据都来自 `GET /api/v1/system/status`，前端不写死：
@@ -446,13 +514,18 @@ docker compose exec -T mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" aegis_
 | 左侧栏底部 | `v1.1.0 · 87222d6`（悬停看构建时间） |
 | 系统设置 → 标题旁 / 版本与升级卡片 | 版本、代码提交、构建时间 |
 
-**提交号从哪来**：镜像里没有 `.git`，所以由构建参数注入。`scripts/install.sh` 每次执行会读
-`git rev-parse --short HEAD` 写进 `.env` 的 `AEGIS_GIT_COMMIT`，再由 compose 传给 `build.args`。
-手工构建时想带上提交号：
+**提交号从哪来**：镜像里没有 `.git`，所以由构建参数注入。`scripts/install.sh` 安装时读一次
+`git rev-parse --short HEAD` 写进 `.env` 的 `AEGIS_GIT_COMMIT`，**`scripts/deploy.sh` 每次升级刷新它**，
+再由 compose 传给 `build.args`。手工构建时想带上提交号：
 
 ```bash
-AEGIS_GIT_COMMIT=$(git rev-parse --short HEAD) docker compose build api
+AEGIS_GIT_COMMIT=$(git rev-parse --short HEAD) \
+AEGIS_BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
+  docker compose build api frontend
 ```
+
+`AEGIS_BUILD_TIME` 不能省：后端写 `/app/.build_time`、前端烤进 `index.html` 的那一层，只有在这个
+参数**变化**时才会失效重建；不传就沿用缓存，页面的「构建时间」会一直停在首次构建那一刻。
 
 源码直跑（`uvicorn app.main:app`）时不需要任何配置，`version_info` 会自己读 `.git`；
 构建时间则取镜像里 `/app/.build_time`（Dockerfile 构建时写入）或源文件修改时间。
@@ -473,8 +546,9 @@ AEGIS_GIT_COMMIT=$(git rev-parse --short HEAD) docker compose build api
   不影响页面其它功能；
 - 国内直连不通时，在「运行配置 → 版本更新」把「GitHub API 地址」改成镜像前缀
   （如 `https://ghfast.top/https://api.github.com`），保存后几秒生效，不必改 `.env` 重启；
-- 有新版时给出**手工升级命令**（第一行注释提示先切到自己的部署目录），其中包含刷新
-  `.env` 里 `AEGIS_GIT_COMMIT` 的那两行——**不刷新，页面会继续显示旧提交号，看着像没升级**；
+- 有新版时给出**手工升级命令**——现在只有一行 `bash scripts/deploy.sh`：它把「刷新
+  `.env` 构建戳 → 重建 → 自证」打包了。旧版这里给的是一串 `sed`，正是因为 `.env` 里的
+  `AEGIS_GIT_COMMIT` 不刷新，页面会继续显示旧提交号，看着像没升级；
 - 按钮不会下载、不会重建容器、不写数据库；仅系统管理员（`system:*`）可触发。
 
 ## 12. 怎么确认「现在跑的是最新版本」
@@ -548,6 +622,32 @@ hash 资源保持 `immutable`——正确的组合是「入口每次回源，资
 
 `docker compose restart frontend` 是不够的：前端镜像是 `nginx + 编译好的 dist`，
 `restart` 只是把同一个旧镜像里的 nginx 拉起来，`dist` 还是旧的。
+
+### 12.2 构建戳为什么会「一直是同一个号」
+
+「运行中的代码」和「界面构建」看起来是两个独立的值，其实**同源**：都来自 `.env` 的
+`AEGIS_GIT_COMMIT`（compose → `build.args` → 后端 `ENV` / vite `define`）。所以：
+
+- 它错，两个一起错，页面上的黄条「界面与后端不是同一次构建」**不会**亮——黄条只比这两个值，
+  同源就永远一致；
+- 真正的外部参照只有一个：**磁盘上的 `git HEAD`**。这也就是 `deploy.sh` 第 5 步要拿它做基准。
+
+因此「一直是 c4b4b74」的排查顺序是：
+
+```bash
+git rev-parse --short HEAD                  # ① 磁盘代码到底在哪
+grep '^AEGIS_GIT_COMMIT=' .env              # ② 戳还停在安装那一刻吗
+bash scripts/diagnose_ui.sh                 # ③ 把四层一次摆出来（第 0 节就是①②对比）
+```
+
+| ①与② | 含义 | 处置 |
+|---|---|---|
+| 相同 | 戳是诚实的，代码确实没更新 | 查 `git pull` 为什么没生效（非 git 目录 / 有本地改动 / 分支不对） |
+| 不同 | 戳过期，页面在说谎 | `bash scripts/deploy.sh`（刷新 + 重建） |
+
+构建时间「一直停在 14:07」同理但它更隐蔽：那一层只写了 `date`，docker 感知不到时间变化，
+前一层（`COPY app` / `COPY src`）没变就整层命中缓存，时间就冻住了。现在两层都改成
+「注入的 `AEGIS_BUILD_TIME` 变了才重写」，而 `deploy.sh` 每次注入当前时间。
 
 **巡检报告也带版本**：报告标题旁标 `1.0.0 · a398d0d`，说明这份结论是哪一版代码算出来的；
 历史报告若没有这个标记（旧版生成），会显示「旧版本生成」——判定口径可能已经变了，

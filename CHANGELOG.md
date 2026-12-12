@@ -4,6 +4,32 @@
 
 ## [Unreleased]
 
+### 修复
+- **升级完页面还显示旧提交号（一直是 `c4b4b74`）、构建时间停在 14:07**：
+  两个独立成因，都会让「已升级」看起来像「没升级」。
+  - **提交号是安装时写死的**：`.env` 的 `AEGIS_GIT_COMMIT` 只在 `install.sh` 安装那一次
+    写入，`git pull` 不会让它变；compose 又原样把它送进 `build.args`，于是每次重建都把
+    旧号重新烤进镜像与 `index.html`。页面上的「运行中的代码 / 界面构建」就是它的回声。
+  - **构建时间被 docker 缓存冻住**：写时间的那层只有 `RUN date`，docker 感知不到时间
+    变化，前一层（`COPY app` / `COPY src`）没变就整层命中缓存，时间永远停在首次构建。
+  - 新增 **`scripts/deploy.sh`（`make deploy`）**：pull → 刷新 `.env` 构建戳 → 跑迁移 →
+    `build api frontend` → `up -d` → **三处对齐自证**（磁盘 HEAD / api 报的 commit /
+    界面构建戳 + 时间），不齐则退出码 1 并指出断在哪层。支持 `--no-pull`、
+    `--skip-migrate`、`--port`、`--commit`（非 git 目录手工拷代码时显式给戳）。
+  - `backend/Dockerfile` 增加 `ARG BUILD_TIME`，声明在 `COPY app` **之后**：参数变只让
+    「写 `.build_time`」这一层失效，pip 与代码层照旧命中缓存；`frontend/Dockerfile` 把
+    `GIT_COMMIT` / `BUILD_TIME` 两个 ARG 从文件顶部移到 `npm run build` 之前——留在顶部
+    会让每次升级都重装一遍 `node_modules`。构建日志里会打印本次构建戳。
+  - `docker-compose.yml` 给 api 传 `BUILD_TIME`；`install.sh` 首次安装也写
+    `AEGIS_BUILD_TIME`（并 export，保证紧随其后的 `up -d --build` 用得上）。
+  - 系统设置「有新版」时给的升级命令，从五行 `sed` 换成一行 `bash scripts/deploy.sh`
+    ——手动抄命令正是这个坑最初被踩的地方。
+  - `scripts/diagnose_ui.sh` 新增第 0 节：把 `.env` 的构建戳与磁盘 `HEAD` 并排摆出来，
+    不一致就直接指到 `deploy.sh`；结论清单补「时间不更新 = 缓存了时间层」。
+  - 文档：`docs/install.md` 10.4 先刷新构建戳（含反面说明）、新增 10.7 一条命令升级、
+    §11 构建戳来源、§12.2「为什么一直是同一个号」（界面与后端同源，黄条不会亮，只有
+    磁盘 HEAD 是外部参照）。
+
 ### 新增
 - **候选 IP 可点开「该 IP 历史判定」**（用户问「历史的候选 IP 如何看」）：候选取的是
   每轮独立落库，24h 近 288 轮，逐轮点历史批次既翻不动，也看不出「连续 20 轮都是

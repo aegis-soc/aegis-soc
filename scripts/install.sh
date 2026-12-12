@@ -268,7 +268,9 @@ if [[ -n "$NPM_REGISTRY" ]]; then
 fi
 
 # 版本信息：镜像里没有 .git，构建时把提交号注入进去，
-# 页面「系统设置 → 运行状态」才能显示真实版本而不是 unknown
+# 页面「系统设置 → 运行状态」才能显示真实版本而不是 unknown。
+# 注意：这里写进 .env 的值**只代表安装那一刻**，之后 git pull 不会让它变。
+# 升级必须跑 scripts/deploy.sh（它会刷新这两行再重建），否则页面会一直显示旧提交号。
 if command -v git >/dev/null 2>&1 && git rev-parse --git-dir >/dev/null 2>&1; then
   COMMIT="$(git rev-parse --short HEAD 2>/dev/null || true)"
   TAG="$(git describe --tags --abbrev=0 2>/dev/null || true)"
@@ -279,6 +281,12 @@ if command -v git >/dev/null 2>&1 && git rev-parse --git-dir >/dev/null 2>&1; th
   if [[ -n "$TAG" ]]; then
     set_env AEGIS_GIT_TAG "$TAG"
   fi
+  # 构建时间也落一份：后端写 .build_time、前端烤进 index.html。
+  # 不给值的话两层都会用「构建时刻」，但那一层会被 docker 缓存冻住，
+  # 于是页面的构建时间永远停在某一天——实测踩过。
+  set_env AEGIS_BUILD_TIME "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  export AEGIS_GIT_COMMIT="$COMMIT" AEGIS_GIT_TAG="$TAG"
+  export AEGIS_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 fi
 
 # ---------- 4. 启动 ----------

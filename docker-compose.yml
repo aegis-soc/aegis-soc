@@ -17,6 +17,9 @@ x-backend-common: &backend-common
       PIP_TRUSTED_HOST: ${AEGIS_PIP_TRUSTED_HOST:-}
       GIT_COMMIT: ${AEGIS_GIT_COMMIT:-}
       GIT_TAG: ${AEGIS_GIT_TAG:-}
+      # 构建时间：每次不同才能让写 .build_time 的那层失效。由 deploy.sh 注入；
+      # 直连 compose build 时为空，退回构建时刻（但会被缓存冻住，见 deploy.sh 注释）。
+      BUILD_TIME: ${AEGIS_BUILD_TIME:-}
   env_file:
     - .env
   volumes:

@@ -14,9 +14,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 ARG PIP_INDEX_URL=
 ARG PIP_TRUSTED_HOST=
 
-# 版本信息：提交号由 install.sh / CI 通过构建参数注入（镜像里没有 .git）。
-# 构建时间不放进 ARG——那会让每次构建都变一个参数、缓存全失效；
-# 改成写一个文件，容器里直接读，见 app/services/version_info.py。
+# 版本信息：提交号由 scripts/deploy.sh（或 install.sh / CI）通过构建参数注入，
+# 镜像里没有 .git。直接用 ENV 固化，运行时 version_info.py 读环境变量即可。
 ARG GIT_COMMIT=
 ARG GIT_TAG=
 ENV AEGIS_GIT_COMMIT=$GIT_COMMIT \
@@ -40,8 +39,15 @@ COPY workers ./workers
 # 缺失时 geoip 按可降级设计返回空归属地，不阻断启动。
 COPY data ./data
 
-# 构建时间落在镜像里，页面「运行状态」据此显示
-RUN date -u +%Y-%m-%dT%H:%M:%SZ > /app/.build_time && cat /app/.build_time
+# 构建时间落在镜像里，页面「运行状态」据此显示。
+#
+# 这里刻意用 ARG 而不是只写 `date`：`RUN date` 的输出不会被 docker 感知，
+# 只要前一层（COPY app）没变，这一层就命中缓存，时间于是**冻在首次构建那一刻**——
+# 实测就出现过「界面构建时间一直停在 14:07」，怎么重建都不动。
+# BUILD_TIME 由 deploy.sh 每次注入一个新值；参数变 → 这一层失效 → 时间真实。
+# 声明在 COPY 之后：ARG 只影响引用它的 RUN，不会连累上面的 pip 层。
+ARG BUILD_TIME=
+RUN printf '%s\n' "${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" > /app/.build_time && cat /app/.build_time
 
 # 主密钥目录：compose 用命名卷挂在这里（首挂会继承本节点的属主与权限）。
 # 先建好再收紧权限，避免卷被初始化成 755 之后别人还能读。

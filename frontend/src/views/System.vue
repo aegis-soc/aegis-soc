@@ -490,17 +490,15 @@ function roleLabel(code) {
 
 // 手工升级命令：只给「有新版」时展示，复制即用。刻意不显示一键按钮——
 // 让 api 容器去重建自己，等于把 docker.sock 交给 web 进程，风险不对等。
-// 里面那两行 sed 是踩过坑的：.env 的 AEGIS_GIT_COMMIT 是安装时写死的，pull 之后
-// 不刷新它，页面「运行中的代码」还显示旧提交号，人就会以为没升级成功。
+// 命令收成一条 scripts/deploy.sh：以前这里是一串 sed（刷新 .env 的构建戳）——
+// 那段之所以存在，是因为 .env 的 AEGIS_GIT_COMMIT 是安装时写死的，pull 之后
+// 不刷新它就一直是旧号。现在刷新、重建、自证都进了脚本，页面上不再让人抄五行 shell。
 const upgradeCmd = computed(() => [
   '# 先 cd 到部署目录（下例假设 ~/aegis-soc）',
   'cd ~/aegis-soc',
-  'git pull --ff-only',
-  '# 刷新构建戳：不写这一步，页面显示的仍是旧提交号（看着像没升级）',
-  'SHA=$(git rev-parse --short HEAD)',
-  'grep -q "^AEGIS_GIT_COMMIT=" .env && sed -i "s|^AEGIS_GIT_COMMIT=.*|AEGIS_GIT_COMMIT=$SHA|" .env || echo "AEGIS_GIT_COMMIT=$SHA" >> .env',
-  "for f in sql/migrate_*.sql; do docker compose exec -T mysql sh -c 'mysql -uroot -p\"$MYSQL_ROOT_PASSWORD\" aegis_soc' < \"$f\"; done",
-  'docker compose build api frontend && docker compose up -d',
+  '# 一条命令：pull → 刷新构建戳 → 重建 api/frontend → 起来 → 三处对齐自证',
+  'bash scripts/deploy.sh',
+  '# 它当场比对「磁盘 HEAD / api 的 commit / 界面构建戳」，不齐会红字退出并指出是哪层',
   '# 建完在浏览器按一次 Ctrl+Shift+R（只有升级后第一次需要）',
 ].join('\n'))
 
