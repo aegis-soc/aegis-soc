@@ -310,12 +310,12 @@ RULE_SCOPE: dict[str, tuple[str, str]] = {
     "high_freq": ("alert", "告警类日志"),
     "multi_stream": ("alert", "告警类日志"),
     "intel_hit": ("alert", "告警类日志"),
-    "scan_sensitive_file": ("with_url", "带 URL 的告警日志"),
-    "scan_multi_vector": ("with_url", "带 URL 的告警日志"),
-    "scan_dir_bruteforce": ("with_url", "带 URL 的告警日志"),
-    "scan_db_panel": ("with_url", "带 URL 的告警日志"),
-    "webshell_access": ("with_url", "带 URL 的告警日志"),
-    "web_attack_payload": ("with_url", "带 URL 的告警日志"),
+    "scan_sensitive_file": ("with_url_alert", "带 URL 的告警日志"),
+    "scan_multi_vector": ("with_url_alert", "带 URL 的告警日志"),
+    "scan_dir_bruteforce": ("with_url_alert", "带 URL 的告警日志"),
+    "scan_db_panel": ("with_url_alert", "带 URL 的告警日志"),
+    "webshell_access": ("with_url_alert", "带 URL 的告警日志"),
+    "web_attack_payload": ("with_url_alert", "带 URL 的告警日志"),
     # 跨窗规则的原料是每轮留痕（IP 快照），不是日志条数——量纲不同，单位单列
     "slow_scan": ("ledger", "24h 留痕 IP"),
     "slow_bruteforce": ("ledger", "24h 留痕 IP"),
@@ -444,7 +444,11 @@ def rule_meta(key: str, thresholds: dict[str, dict[str, int]] | None = None
     else:
         threshold = fixed.get(key, "")
     return {"key": key, "name": name, "weight": weight, "desc": desc,
-            "threshold": threshold}
+            "threshold": threshold,
+            # 扫的是哪批日志：五条 WAF 规则共用同一批数据，说明里不写清楚，
+            # 运营看到「各扫 1 条」会以为是五条规则各拉了一次。
+            "scope": (ACCOUNT_SCOPE_LABEL if key in ACCOUNT_RULES
+                      else RULE_SCOPE.get(key, ("alert", "告警类日志"))[1])}
 
 
 def rule_catalog(thresholds: dict[str, dict[str, int]] | None = None
@@ -471,9 +475,18 @@ def empty_scan_stat() -> dict[str, Any]:
         "records": 0,      # 参与判定的日志条数（已裁剪到新增区间）
         "alert": 0,        # 其中告警类
         "access": 0,       # 其中访问类
-        "with_url": 0,     # 告警类里带 url / query 的（URL 规则的全部原料）
+        # 带 url / query 的必须分两类记：URL 规则只在告警类上跑，访问类在
+        # 队列前面就 continue 了。只记总数会让「六条 URL 规则扫 1,638 命中 0」
+        # 看起来像「全站路径都干净」，实际那 1,638 条一条都没进过 URL 规则。
+        "with_url": 0,        # 合计（展示用）
+        "with_url_alert": 0,  # 其中告警类：URL 规则真正的原料
         "streams": {},     # 按流分：IPS / WAF / ZTNA / NTA ...
         "skipped": {"no_ip": 0, "proxy": 0, "non_public": 0, "whitelist": 0},
+        # 口径自证：窗口多长、每流上限多少、哪些流被打断——「为何只扫了 3 条」
+        # 这三个数不写出来，就只能靠人记得配置。
+        "window_seconds": 0,
+        "per_stream_limit": 0,
+        "streams_truncated": [],
     }
 
 
@@ -481,34 +494,100 @@ def _rule_scanned(scope: str, scan: dict[str, Any], ledger_ips: int) -> tuple[in
     """规则作用域的扫描量：(数量, 单位)。"""
     if scope.startswith("stream:"):
         return int(scan["streams"].get(scope.split(":", 1)[1], 0)), "条"
-    if scope in {"alert", "access", "with_url"}:
+    if scope in {"alert", "access", "with_url", "with_url_alert"}:
         return int(scan.get(scope, 0)), "条"
     if scope == "ledger":
         return ledger_ips, "个 IP"
     return int(scan.get("records", 0)), "条"
 
 
+# 每条规则**至少多少条原料**才可能命中：key -> (下限, 人话)。形状规则按页面
+# 阈值现算，不在这里写死。这张表存在的唯一目的，是让「命中 0」能自证——
+# 5 分钟窗口里只有 4 条告警、规则要 50 条，命中必然是 0，这不是「日志干净」，
+# 也不代表规则坏了。把门槛和原料并排摆出来，值班员不用记住常量就能判断。
+RULE_FLOOR: dict[str, tuple[int, str]] = {
+    "waf_reject": (WAF_REJECT_THRESHOLD, f"同源 ≥{WAF_REJECT_THRESHOLD} 次 REJECT"),
+    "bruteforce_login": (BRUTE_LOGIN_THRESHOLD,
+                         f"同源登录页 REJECT ≥{BRUTE_LOGIN_THRESHOLD} 次"),
+    "high_freq": (HIGH_FREQ_THRESHOLD, f"同源 ≥{HIGH_FREQ_THRESHOLD} 条"),
+    "multi_stream": (2, "同 IP 跨 ≥2 条流"),
+    "intel_hit": (1, "单条命中情报即可"),
+    "waf_spoofed": (1, "单条 XFF 冲突即可"),
+    "scan_sensitive_file": (1, "单条命中敏感文件即可"),
+    "scan_multi_vector": (SCAN_CATEGORIES_MIN, f"≥{SCAN_CATEGORIES_MIN} 类探测器"),
+    "scan_dir_bruteforce": (SCAN_PATHS_MIN, f"同类 ≥{SCAN_PATHS_MIN} 条不同路径"),
+    "scan_db_panel": (SCAN_DB_PANELS_MIN, f"≥{SCAN_DB_PANELS_MIN} 个面板产品"),
+    "web_attack_payload": (1, "单条命中载荷特征即可"),
+    "webshell_access": (1, "单条后门文件名即可"),
+    # 跨窗规则的原料是留痕 IP：一条都算，门槛在 24h 累计上
+    "slow_scan": (1, "24h 累计判定，单 IP 即可"),
+    "slow_bruteforce": (1, "1h REJECT 累计，单 IP 即可"),
+    "persistent_source": (1, "24h 轮次累计，单 IP 即可"),
+    "ip_multi_account": (IP_MULTI_ACCOUNT_THRESHOLD,
+                         f"同 IP ≥{IP_MULTI_ACCOUNT_THRESHOLD} 个账号"),
+}
+ACCOUNT_FLOOR: dict[str, tuple[int, str]] = {
+    "acct_multi_ip": (ACCT_MULTI_IP_THRESHOLD, f"≥{ACCT_MULTI_IP_THRESHOLD} 个源 IP"),
+    "acct_multi_ua": (ACCT_MULTI_UA_THRESHOLD, f"≥{ACCT_MULTI_UA_THRESHOLD} 个 UA"),
+    "acct_auth_burst": (ACCT_AUTH_BURST_THRESHOLD,
+                        f"认证重定向 ≥{ACCT_AUTH_BURST_THRESHOLD} 次"),
+    "acct_cross_domain": (ACCT_CROSS_DOMAIN_THRESHOLD,
+                          f"≥{ACCT_CROSS_DOMAIN_THRESHOLD} 个目标域"),
+}
+
+
+def _rule_floor(key: str, thresholds: dict[str, dict[str, int]] | None = None
+                ) -> tuple[int, str]:
+    """规则本轮所需的最低原料量 ``(条数下限, 人话)``。"""
+    if key in ("ips_observed", "waf_observed"):
+        shape = _shape(key, thresholds)
+        # 四维取「或」：一条日志最多贡献 1 个目标 / 端口 / 域名，所以条数下限
+        # 就是四个维度门槛里最小的那个（维度之间可以叠加，不会更高）。
+        floor = min(shape["targets"], shape["ports"], shape["domains"], shape["hits"])
+        return floor, (f"需铺开：{shape['targets']} 目标 / {shape['ports']} 端口 / "
+                       f"{shape['domains']} 域名 / 同源 {shape['hits']} 条")
+    table = ACCOUNT_FLOOR if key in ACCOUNT_RULES else RULE_FLOOR
+    return table.get(key, (1, ""))
+
+
 def rule_scan_rows(scan: dict[str, Any], ledger_ips: int,
                    rule_hits: dict[str, int],
-                   account_rule_hits: dict[str, int]) -> list[dict[str, Any]]:
+                   account_rule_hits: dict[str, int],
+                   thresholds: dict[str, dict[str, int]] | None = None
+                   ) -> list[dict[str, Any]]:
     """逐条规则「扫了多少条、命中几个」——页面执行日志里的规则表。
 
     命中 0 也保留：**这正是这张表的价值**。看到「WebShell 访问：扫 0 条」就
     知道本轮没取到 url 列，而不是真的没人访问后门；看到「扫 1200 条、命中 0」
     才说明规则没问题、是日志干净。两者处置完全不同。
+
+    ``short``（原料不足）是第三种状态，必须单列：扫到了、但条数低于规则门槛，
+    命中 0 是**算术必然**。没有这一列，「高频访问：扫 4 条、命中 0」会被读成
+    「没有高频攻击」，实际是这条规则本轮根本没机会开口。
     """
     rows: list[dict[str, Any]] = []
+    truncated = {str(name).upper() for name in (scan.get("streams_truncated") or [])}
     for key, (name, weight, _desc) in RULES.items():
         scope, scope_label = RULE_SCOPE.get(key, ("alert", "告警类日志"))
         scanned, unit = _rule_scanned(scope, scan, ledger_ips)
+        floor, floor_text = _rule_floor(key, thresholds)
+        hit = int(rule_hits.get(key, 0))
         rows.append({"key": key, "name": name, "weight": weight, "kind": "ip",
                      "scope": scope_label, "scanned": scanned, "unit": unit,
-                     "hits": int(rule_hits.get(key, 0))})
+                     "hits": hit, "floor": floor, "floor_text": floor_text,
+                     # 没扫到（scanned=0）另有一种含义，不重复标「原料不足」
+                     "short": bool(scanned and hit == 0 and scanned < floor),
+                     "truncated": scope.split(":", 1)[1] in truncated
+                     if scope.startswith("stream:") else False})
     for key, (name, weight, _desc) in ACCOUNT_RULES.items():
         scanned, unit = _rule_scanned("access", scan, ledger_ips)
+        floor, floor_text = _rule_floor(key, thresholds)
+        hit = int(account_rule_hits.get(key, 0))
         rows.append({"key": key, "name": name, "weight": weight, "kind": "account",
                      "scope": ACCOUNT_SCOPE_LABEL, "scanned": scanned, "unit": unit,
-                     "hits": int(account_rule_hits.get(key, 0))})
+                     "hits": hit, "floor": floor, "floor_text": floor_text,
+                     "short": bool(scanned and hit == 0 and scanned < floor),
+                     "truncated": False})
     # 命中的排前面（同分保持规则表原序）：值班员第一屏只看「这轮到底中了什么」
     rows.sort(key=lambda r: 0 if r["hits"] else 1)
     return rows
@@ -1260,10 +1339,16 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         # 归类只吃 url_value，注释写着「路径 + query 一起归类」但根本没拼——参数
         # 里的探针（?s=/index/\think\app）既进不了类别，也留不下证据。
         full_url = url_payload.join_url(url_value, query_value)
+        is_access = _nature_of_stream(stream, natures) == "access"
         if scan is not None and (url_value or query_value):
             scan["with_url"] += 1
+            # 访问类带 URL 不等于「URL 规则扫过」——它们在下面立刻 continue，
+            # 一条都不会进入扫描/载荷判定。混在一起计会把 ZTNA 的全量访问日志
+            # 算成 URL 规则的扫描量，让「命中 0」看起来像「路径都干净」。
+            if not is_access:
+                scan["with_url_alert"] += 1
 
-        if _nature_of_stream(stream, natures) == "access":
+        if is_access:
             # 访问类（全量访问日志）：不按 IP 计数、不进 IP 候选，只记
             # 「源 IP → 账号集合」供撞库判定；账号研判在 build_account_findings。
             if scan is not None:
@@ -2933,6 +3018,13 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
         # 还是「阈值定高了」——调参全靠猜。
         shape_diag: dict[str, Any] = {}
         scan = empty_scan_stat()
+        # 口径自证：扫描量的分母必须写在页面上——「只扫了 3 条」到底是窗口短、
+        # 流被打断，还是设备本来就没几条，全靠这三个数字区分。
+        # 用统计区间（agg_start→end）而不是取数区间：条数已经裁过重叠段，
+        # 拿 6 分钟去解释 5 分钟的量，等于又造了一个对不上的数。
+        scan["window_seconds"] = max(0, int((end - agg_start).total_seconds()))
+        scan["per_stream_limit"] = int(cfg.max_records or 0)
+        scan["streams_truncated"] = [s["name"] for s in stream_status if s.get("truncated")]
         trace.add(f"开始规则判定：{len(RULES)} 条 IP 规则 + {len(ACCOUNT_RULES)} 条账号规则，"
                   f"送入 {len(records):,} 条日志", phase="judge", scanned=len(records))
         _flush_trace(db, run, trace)
@@ -2979,9 +3071,28 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
                 account_rule_hits[key] = account_rule_hits.get(key, 0) + 1
         ledger_ips = len(ledger)
         skipped_total = sum(scan["skipped"].values())
+        scan_rows = rule_scan_rows(scan, ledger_ips, rule_hits, account_rule_hits,
+                                   thresholds=cfg.thresholds)
+        window_min = round(scan["window_seconds"] / 60, 1)
         trace.add(f"判定完成：{len(candidates)} 个候选 IP / {len(account_findings)} 个异常账号；"
-                  f"告警类 {scan['alert']:,} 条 · 访问类 {scan['access']:,} 条 · "
-                  f"带 URL {scan['with_url']:,} 条 · 跳过 {skipped_total:,} 条", phase="judge")
+                  f"窗口 {window_min} 分钟 · 告警类 {scan['alert']:,} 条 · "
+                  f"访问类 {scan['access']:,} 条 · 带 URL（告警/访问）"
+                  f"{scan['with_url_alert']:,}/{scan['with_url']:,} 条 · "
+                  f"跳过 {skipped_total:,} 条", phase="judge")
+        # 自检：本轮「扫到了但条数不够门槛」的规则逐条报出来。命中 0 有三种原因
+        # （没扫到 / 原料不足 / 日志真的干净），只有第三种才算「功能正常且无攻击」。
+        # 不报这一行，前两种会被当成第三种，验证就失去意义。
+        starved = [r for r in scan_rows if r["short"]]
+        if starved:
+            detail = "；".join(f"{r['name']} {r['scanned']:,} {r['unit']}（{r['floor_text']}）"
+                              for r in starved[:6])
+            trace.add(f"口径自检：{len(starved)} 条规则本轮原料未达门槛，命中 0 属预期，"
+                      f"不代表日志干净 · {detail}"
+                      + ("…" if len(starved) > 6 else ""), phase="judge", level="warn")
+        if scan["streams_truncated"]:
+            trace.add(f"口径自检：{', '.join(scan['streams_truncated'])} 打满单轮上限 "
+                      f"{scan['per_stream_limit']:,} 条，条数类判定只覆盖窗口的一部分",
+                      phase="judge", level="warn")
         if skipped_total:
             # 跳过原因必须写清楚：全是白名单/内网刷屏，和「设备没数据」看起来一样空
             detail = " / ".join(f"{label} {value:,}" for label, value in (
@@ -3094,7 +3205,7 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
             # 执行日志：规则的「扫了多少 / 命中几个」+ 本轮扫描量（含跳过原因）。
             # 与 steps 配合，回答「候选 0 是没攻击，还是压根没扫到」。
             "scan": scan,
-            "rule_scan": rule_scan_rows(scan, ledger_ips, rule_hits, account_rule_hits),
+            "rule_scan": scan_rows,
             # 形状规则（IPS 未阻断 / WAF 放行）的诊断：候选为 0 时人能分清
             # 「没攻击」还是「没达标」，页面据此提示，也方便按现场数据调阈值
             "shape_observe": shape_diag,

@@ -89,8 +89,8 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 | 落点 | 内容 | 回答什么 |
 |---|---|---|
 | `patrol_run.steps` | 按发生顺序的流水：`{i, ms, phase, level, msg}` | 这轮**跑到哪一步**（取数 → 裁剪 → 判定 → 闸门 → 落库 → 通知） |
-| `summary.rule_scan` | 每条规则 `{name, scope, scanned, unit, hits}` | 每条规则**扫了多少、命中几个** |
-| `summary.scan` | `{records, alert, access, with_url, streams, skipped{...}}` | 送入判定的条数，以及**为什么有些没送进去** |
+| `summary.rule_scan` | 每条规则 `{name, scope, scanned, unit, hits, floor, floor_text, short, truncated}` | 每条规则**扫了多少、命中几个、够不够门槛** |
+| `summary.scan` | `{records, alert, access, with_url, with_url_alert, streams, skipped{...}, window_seconds, per_stream_limit, streams_truncated}` | 送入判定的条数、**口径**（窗口多长/每流上限），以及**为什么有些没送进去** |
 
 流水示例（页面上是终端风格，`+` 后面是相对开始的秒数）：
 
@@ -99,8 +99,9 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 + 0.01s [config] 配置：3 个数据源 · 模式 dry-run · 单轮上限 500 条 · 阈值 IPS 3/4/3/8 · WAF 3/4/3/8
 + 0.01s [fetch ] 数据源 IPS：取回 8 条 · 0 ms
 + 0.01s [clip  ] 区间裁剪：13 条全部落在新增区间
-+ 0.01s [judge ] 开始规则判定：18 条 IP 规则 + 4 条账号规则，送入 13 条日志
-+ 0.03s [judge ] 判定完成：2 个候选 IP / 0 个异常账号；告警类 10 条 · 访问类 3 条 · 带 URL 10 条 · 跳过 0 条
++ 0.01s [judge ] 开始规则判定：22 条 IP 规则 + 4 条账号规则，送入 13 条日志
++ 0.03s [judge ] 判定完成：2 个候选 IP / 0 个异常账号；窗口 5.0 分钟 · 告警类 10 条 · 访问类 3 条 · 带 URL（告警/访问）10/13 条 · 跳过 0 条
++ 0.03s [judge ] 口径自检：3 条规则本轮原料未达门槛，命中 0 属预期，不代表日志干净 · 高频访问 10 条（同源 ≥50 条）；WAF 拒绝高频 5 条（同源 ≥5 次 REJECT）；登录爆破 5 条（同源登录页 REJECT ≥10 次）
 + 0.03s [rule  ] 命中 IPS 告警未阻断（多点/高频）：1 个 IP
 + 0.03s [gate  ] 闸门：可封 2
 + 0.03s [notify] 通知：未启用
@@ -116,17 +117,41 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 | `stream:IPS` | `ips_observed` | IPS 流本轮条数 |
 | `stream:WAF` | `waf_observed` / `waf_reject` / `bruteforce_login` / `waf_spoofed` | WAF 流本轮条数 |
 | `alert` | `high_freq` / `multi_stream` / `intel_hit` | 告警类合计（IPS+WAF+态感） |
-| `with_url` | 四条 `scan_*` / `webshell_access` / `web_attack_payload` | 告警类里**带 url 或 query** 的条数 |
+| `with_url_alert` | 四条 `scan_*` / `webshell_access` / `web_attack_payload` | 告警类里**带 url 或 query** 的条数 |
 | `access` | `ip_multi_account` + 四条账号规则 | 访问类条数 |
 | `ledger` | `slow_scan` / `slow_bruteforce` / `persistent_source` | 本轮留痕 IP 数（单位「个 IP」，不是日志条数） |
+
+**URL 规则只吃告警类**：访问类（零信任全量日志）带 url 也一样在循环前面 `continue`，
+一条都不会进扫描/载荷判定。所以 `with_url`（合计，展示用）和 `with_url_alert`
+（规则原料）必须分开记——混成一个数会出现「六条 URL 规则扫 1,638 条命中 0」，
+那 1,638 条其实一条都没进过 URL 规则，看着却像全站路径都干净。
 
 **「未扫到」（`scanned = 0`）是这张表最有用的一格**：看到「WebShell 访问：未扫到」，
 说明本轮没取到 `url` / `query` 列（去数据源页配字段映射），**不是没人访问后门**；
 看到「扫 1200 条 · 命中 0」才是真的日志干净。两者处置完全不同，混在一起看就会
 把「规则空转」当成「平安无事」。
 
+**第三种状态：「原料不足」（`short = true`）**。扫到了，但条数低于该规则的门槛，
+命中 0 是算术必然。典型场景是 5 分钟窗口内告警类只有 4 条，而 `high_freq` 要 50 条、
+`waf_reject` 要 5 次、`bruteforce_login` 要 10 次——三条规则这轮根本没机会开口。
+页面在命中列标「原料不足」并给出「实际条数 / 门槛」，流水里另起一行「口径自检」把
+这类规则逐个点名。没有这一层，「扫 4 条 · 命中 0」会被读成「没有攻击」。
+
 同理 `summary.scan.skipped` 把没进判定的原因拆开——无源 IP / 私网代理 / 非公网 /
 白名单。「拉了 3000 条、只判了 40 条」这种状态，不拆开看和「设备没数据」长得一样。
+
+### 口径自证：窗口、上限、截断
+
+「扫描量为什么这么少」本身是可验证的，前提是把分母写出来：
+
+| 字段 | 含义 | 页面位置 |
+|---|---|---|
+| `scan.window_seconds` | 本轮统计窗口长度（增量区间，不含 60s 回看） | 执行日志顶部芯片「窗口 N 分钟」 |
+| `scan.per_stream_limit` | 单流单轮上限 | 芯片「每流上限 N 条」 |
+| `scan.streams_truncated` | 打满上限的流名 | 该流规则行标「上限截断」+ 行底色，流水再报一行 |
+
+三者配合才能区分三种「少」：窗口只有 5 分钟（正常）、流被上限打断（数据不完整）、
+设备本来就没几条告警（正常）。只看一个数字，任何解释都只是猜测。
 
 ### 进度（running）
 

@@ -109,15 +109,31 @@
                 </template>
               </el-table-column>
               <el-table-column prop="scope" :label="t('patrol.exec.scope')" width="150" />
-              <el-table-column :label="t('patrol.exec.scanned')" width="130" align="right">
+              <el-table-column :label="t('patrol.exec.scanned')" width="168" align="right">
                 <template #default="{ row }">
                   <span v-if="row.scanned" class="mono">{{ row.scanned.toLocaleString() }} {{ row.unit }}</span>
                   <span v-else class="exec-zero">{{ t('patrol.exec.notScanned') }}</span>
+                  <!-- 打满单轮上限的流：条数只覆盖窗口一部分，不能让「1,638 条」
+                       被当成完整量，也不该让「命中 0」显得可疑 -->
+                  <el-tooltip v-if="row.truncated" effect="dark" placement="top"
+                              :content="t('patrol.exec.truncatedTip', { n: perStreamLimit.toLocaleString() })">
+                    <el-tag size="small" type="info" effect="plain"
+                            style="margin-left: 6px">{{ t('patrol.exec.truncated') }}</el-tag>
+                  </el-tooltip>
                 </template>
               </el-table-column>
-              <el-table-column :label="t('patrol.exec.hits')" width="90" align="right">
+              <el-table-column :label="t('patrol.exec.hits')" width="132" align="right">
                 <template #default="{ row }">
+                  <!-- 命中 0 有两种：扫到了但原料不够门槛（算术必然），和日志真的干净。
+                       不标出来，「高频访问 4 条 / 命中 0」会被当成「没有高频攻击」。 -->
                   <span :class="{ 'exec-hit': row.hits }">{{ row.hits || '—' }}</span>
+                  <el-tooltip v-if="row.short" effect="dark" placement="top"
+                              :content="t('patrol.exec.starvedTip', {
+                                have: row.scanned.toLocaleString(), unit: row.unit,
+                                floor: row.floor, text: row.floor_text })">
+                    <el-tag size="small" type="warning" effect="plain"
+                            style="margin-left: 6px">{{ t('patrol.exec.starved') }}</el-tag>
+                  </el-tooltip>
                 </template>
               </el-table-column>
               <el-table-column prop="weight" :label="t('patrol.exec.weight')" width="72" align="right" />
@@ -477,6 +493,7 @@
                 <el-tag size="small" :type="ruleType(row.key)" effect="plain">{{ row.name }}</el-tag>
               </template>
             </el-table-column>
+            <el-table-column prop="scope" :label="t('patrol.rule.scope')" width="130" />
             <el-table-column prop="threshold" :label="t('patrol.rule.threshold')" width="210" />
             <el-table-column prop="weight" :label="t('patrol.rule.weight')" width="70" align="right" />
             <el-table-column prop="desc" :label="t('patrol.rule.desc')" min-width="280" />
@@ -488,6 +505,7 @@
             <el-table-column :label="t('patrol.rule.name')" min-width="160">
               <template #default="{ row }"><el-tag size="small" effect="plain">{{ row.name }}</el-tag></template>
             </el-table-column>
+            <el-table-column prop="scope" :label="t('patrol.rule.scope')" width="130" />
             <el-table-column prop="threshold" :label="t('patrol.rule.threshold')" width="210" />
             <el-table-column prop="weight" :label="t('patrol.rule.weight')" width="70" align="right" />
             <el-table-column prop="desc" :label="t('patrol.rule.desc')" min-width="280" />
@@ -936,10 +954,23 @@ const scanChips = computed(() => {
   const s = summary.value.scan
   if (!s || !s.records) return []
   const chips = [t('patrol.exec.chipRecords', { n: s.records.toLocaleString() })]
+  // 窗口与单流上限必须和条数并排显示：「只扫了 3 条」可能只是窗口 5 分钟，
+  // 而不是取数坏了。这两个数不写出来，验证时就没法把「少」和「错」分开。
+  if (s.window_seconds) {
+    chips.push(t('patrol.exec.chipWindow', { n: Math.round(s.window_seconds / 60) }))
+  }
+  if (s.per_stream_limit) {
+    chips.push(t('patrol.exec.chipLimit', { n: s.per_stream_limit.toLocaleString() }))
+  }
   chips.push(t('patrol.exec.chipSplit', {
     alert: (s.alert || 0).toLocaleString(), access: (s.access || 0).toLocaleString(),
   }))
-  chips.push(t('patrol.exec.chipUrl', { n: (s.with_url || 0).toLocaleString() }))
+  // 带 URL 拆成告警/访问：URL 规则只吃告警类，访问类那部分（零信任全量日志）
+  // 一条都没进过 URL 规则，混成一个数会让「扫 1,638 命中 0」误解为路径干净。
+  chips.push(t('patrol.exec.chipUrl', {
+    alert: (s.with_url_alert || 0).toLocaleString(),
+    access: ((s.with_url || 0) - (s.with_url_alert || 0)).toLocaleString(),
+  }))
   const skip = s.skipped || {}
   const total = Object.values(skip).reduce((a, b) => a + b, 0)
   if (total) {
@@ -952,7 +983,12 @@ const scanChips = computed(() => {
   }
   return chips
 })
-function ruleRowClass({ row }) { return row.hits ? 'exec-row-hit' : '' }
+const perStreamLimit = computed(() => Number(summary.value.scan?.per_stream_limit || 0))
+function ruleRowClass({ row }) {
+  if (row.hits) return 'exec-row-hit'
+  // 打满上限的流：行底色提示「这行条数不完整」，避免拿它当完整分母
+  return row.truncated ? 'exec-row-warn' : ''
+}
 // 运行中让日志跟着走：新增一行就滚到底，否则看到的水远是第一条
 watch(() => steps.value.length, async () => {
   if (!execOpen.value.includes('exec')) return
@@ -1318,6 +1354,7 @@ onMounted(async () => {
 .exec-zero { font-size: 11px; color: var(--el-color-warning); }
 .exec-hit { font-weight: 600; color: var(--el-color-danger); }
 :deep(.exec-row-hit) { background: var(--el-color-danger-light-9); }
+:deep(.exec-row-warn) { background: var(--el-color-info-light-9); }
 .exec-log { background: #1e1e1e; color: #d4d4d4; border-radius: 6px; padding: 8px 10px; max-height: 260px; overflow: auto; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.7; }
 .exec-line { display: flex; gap: 10px; }
 .exec-ms { flex: 0 0 60px; text-align: right; color: #6a9955; }

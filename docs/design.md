@@ -241,10 +241,21 @@ Graylog 原始列 → ① field_mapping(平台字段→厂商列, 页面可配)
 账号维度（访问类，只提示不封 IP）：`acct_multi_ip` / `acct_multi_ua` / `acct_auth_burst` / `acct_cross_domain`。
 
 **执行日志**：`patrol_run.steps`（JSON）按顺序记每一步（`{i, ms, phase, level, msg}`），
-`summary.rule_scan` 记每条规则的 `{scope, scanned, unit, hits}`，`summary.scan` 记
-`{records, alert, access, with_url, streams, skipped{no_ip,proxy,non_public,whitelist}}`。
-规则作用域由 `RULE_SCOPE` 映射（`stream:IPS` / `alert` / `with_url` / `access` / `ledger`），
+`summary.rule_scan` 记每条规则的 `{scope, scanned, unit, hits, floor, floor_text, short, truncated}`，
+`summary.scan` 记 `{records, alert, access, with_url, with_url_alert, streams,
+skipped{no_ip,proxy,non_public,whitelist}, window_seconds, per_stream_limit, streams_truncated}`。
+规则作用域由 `RULE_SCOPE` 映射（`stream:IPS` / `alert` / `with_url_alert` / `access` / `ledger`），
 所以「未扫到」（`scanned=0`）能区分「没取到列」与「日志干净」——这是解释「候选 0」的唯一依据。
+
+`with_url` 与 `with_url_alert` 必须分开：URL 规则只对告警类生效，访问类（零信任全量日志）
+带 url 也在循环前面 `continue`。混成一个数会让 URL 规则的扫描量虚高成访问日志总量，
+把「一条都没扫到」显示成「扫了上千条、命中 0」——看起来像路径都干净。
+
+`short`（原料不足）是「命中 0」的第三种解释：扫到了但条数低于规则门槛（`_rule_floor`
+按阈值现算），命中为 0 是算术必然。页面据此标「原料不足」，流水另起一行「口径自检」
+逐个点名。`window_seconds / per_stream_limit / streams_truncated` 给出扫描量的分母，
+使「为什么只扫了几条」可在页面上自证，不必回头翻配置或代码。
+
 `run` 一开始写成 `status=running` 并提前 commit，之后每阶段追加流水再提交，页面轮询
 `/patrols/latest` 即可看到进度；任何未预料异常由兜底改写成 `failed` 并保留流水。
 列表接口不返回 `steps`（20 份流水只是白占带宽），详情与 latest 才带。
