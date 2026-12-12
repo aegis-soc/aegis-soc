@@ -253,7 +253,8 @@
           </el-table-column>
           <el-table-column prop="ip_value" :label="t('patrol.col.ip')" width="176">
             <template #default="{ row }">
-              <span class="mono">{{ row.ip_value }}</span>
+              <span class="mono ip-link" :title="t('patrol.ipHistory.tip')"
+                    @click.stop="openIpHistory(row.ip_value)">{{ row.ip_value }}</span>
               <el-tag v-if="row.history?.from_history" size="small" type="warning" effect="plain" style="margin-left: 6px">
                 {{ t('patrol.col.sourceHistory') }}
               </el-tag>
@@ -790,7 +791,10 @@
               </template>
             </el-table-column>
             <el-table-column prop="ip_value" :label="t('patrol.col.ip')" width="130">
-              <template #default="{ row }"><span class="mono">{{ row.ip_value }}</span></template>
+              <template #default="{ row }">
+                <span class="mono ip-link" :title="t('patrol.ipHistory.tip')"
+                      @click.stop="openIpHistory(row.ip_value)">{{ row.ip_value }}</span>
+              </template>
             </el-table-column>
             <el-table-column prop="hits" :label="t('patrol.col.hits')" width="80" align="right" />
             <el-table-column :label="t('patrol.detail.reason')" min-width="160">
@@ -811,6 +815,136 @@
         </div>
       </template>
     </el-drawer>
+
+    <!-- 该 IP 历史：候选是每轮独立落库的，同一 IP 24h 内有几十到近三百行。
+         逐轮翻历史批次看不出「连续 20 轮都判已封」这种模式，按 IP 反向聚合才能
+         回答「为什么上轮没封」——是被白名单挡住、24h 内标过，还是压根没跑到。 -->
+    <el-drawer v-model="ipVisible" :title="t('patrol.ipHistory.title')" size="940px">
+      <div v-loading="ipLoading" class="ip-hist">
+        <template v-if="ipData">
+          <div class="ip-hist-head">
+            <span class="mono ip-hist-ip">{{ ipData.ip }}</span>
+            <el-tag v-if="ipData.whitelisted" size="small" type="info" effect="plain">
+              {{ t('patrol.ipHistory.whitelistTag', { match: ipData.whitelist_match || '—' }) }}
+            </el-tag>
+            <el-tag v-if="ipData.currently_blocked" size="small" type="danger" effect="plain">
+              {{ t('patrol.ipHistory.blockingTag') }}
+            </el-tag>
+            <span class="text-muted" style="font-size: 12px">
+              {{ t('patrol.ipHistory.window', { h: ipData.hours, since: fmtTime(ipData.since) }) }}
+            </span>
+          </div>
+
+          <el-alert v-if="ipVerdict.text" :type="ipVerdict.type" :closable="false" show-icon
+                    :title="ipVerdict.text" style="margin-bottom: 12px" />
+
+          <div class="ip-hist-chips">
+            <span class="ip-chip">{{ t('patrol.ipHistory.rounds', { n: ipData.rounds, runs: ipData.runs_in_window }) }}</span>
+            <span class="ip-chip">{{ t('patrol.ipHistory.hitsTotal', { n: ipData.hits_total }) }}</span>
+            <span v-if="ipData.last_seen" class="ip-chip">
+              {{ t('patrol.ipHistory.seen', { first: fmtTime(ipData.first_seen), last: fmtTime(ipData.last_seen) }) }}
+            </span>
+            <span v-if="ipData.bans.length" class="ip-chip">
+              {{ t('patrol.ipHistory.banCount', { n: ipData.bans.length }) }}
+            </span>
+          </div>
+
+          <div class="ip-hist-block">
+            <div class="detail-label">{{ t('patrol.ipHistory.distribution') }}</div>
+            <div v-if="ipData.decisions.length">
+              <el-tooltip v-for="d in ipData.decisions" :key="d.decision" placement="top"
+                          :content="t('patrol.ipHistory.filterHint')">
+                <el-tag size="small" :effect="ipFilter === d.decision ? 'dark' : 'plain'"
+                        :type="decisionType(d.decision)"
+                        style="margin: 0 6px 6px 0" class="ip-hist-dec"
+                        @click="ipFilter = ipFilter === d.decision ? '' : d.decision">
+                  {{ decisionText(d.decision) }} × {{ d.count }}
+                </el-tag>
+              </el-tooltip>
+            </div>
+            <span v-else class="text-muted" style="font-size: 12px">{{ t('patrol.ipHistory.noRounds') }}</span>
+          </div>
+
+          <div class="ip-hist-block">
+            <div class="detail-label">
+              {{ t('patrol.ipHistory.timeline') }}
+              <el-select v-model="ipFilter" size="small" clearable
+                         :placeholder="t('patrol.ipHistory.allDecisions')" style="width: 170px; margin-left: 8px">
+                <el-option v-for="d in ipData.decisions" :key="d.decision"
+                           :label="`${decisionText(d.decision)} (${d.count})`" :value="d.decision" />
+              </el-select>
+            </div>
+            <el-table :data="ipTimeline" size="small" max-height="420" :empty-text="t('patrol.ipHistory.empty')">
+              <el-table-column :label="t('patrol.ipHistory.colTime')" width="150">
+                <template #default="{ row }"><span class="mono">{{ fmtTime(row.created_at) }}</span></template>
+              </el-table-column>
+              <el-table-column :label="t('patrol.ipHistory.colRun')" width="96">
+                <template #default="{ row }">
+                  <el-tooltip placement="top"
+                              :content="t('patrol.ipHistory.runTip', { trigger: row.trigger, mode: row.mode, status: row.status })">
+                    <span class="mono text-muted">#{{ row.run_id }}</span>
+                  </el-tooltip>
+                </template>
+              </el-table-column>
+              <el-table-column :label="t('patrol.ipHistory.colDecision')" width="130">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="decisionType(row.decision)">{{ decisionText(row.decision) }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column :label="t('patrol.ipHistory.colWhy')" min-width="220">
+                <template #default="{ row }">
+                  <span style="font-size: 12px">{{ row.decision_reason || '—' }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column :label="t('patrol.col.hits')" width="76" align="right">
+                <template #default="{ row }"><span class="mono">{{ row.hits }}</span></template>
+              </el-table-column>
+              <el-table-column :label="t('patrol.ipHistory.colRules')" min-width="200">
+                <template #default="{ row }">
+                  <template v-if="(row.rules || []).length">
+                    <el-tag v-for="r in row.rules" :key="r.key" size="small" :type="ruleType(r.key)"
+                            style="margin: 2px 4px 2px 0">
+                      {{ r.name }}<span v-if="r.count > 1"> ×{{ r.count }}</span>
+                    </el-tag>
+                  </template>
+                  <span v-else class="text-muted">—</span>
+                </template>
+              </el-table-column>
+            </el-table>
+            <div v-if="ipData.truncated" class="text-muted" style="font-size: 12px; margin-top: 6px">
+              {{ t('patrol.ipHistory.truncated', { n: ipData.rounds_returned, total: ipData.rounds }) }}
+            </div>
+          </div>
+
+          <div class="ip-hist-block">
+            <div class="detail-label">{{ t('patrol.ipHistory.bans') }}</div>
+            <el-table v-if="ipData.bans.length" :data="ipData.bans" size="small" max-height="260">
+              <el-table-column :label="t('patrol.ipHistory.colBanTime')" width="150">
+                <template #default="{ row }"><span class="mono">{{ fmtTime(row.created_at) }}</span></template>
+              </el-table-column>
+              <el-table-column :label="t('patrol.ipHistory.colStatus')" width="130">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="banStatusType(row)" effect="plain">{{ banStatusText(row) }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="source_type" :label="t('patrol.ipHistory.colSource')" width="110" />
+              <el-table-column :label="t('patrol.ipHistory.colExpire')" width="150">
+                <template #default="{ row }">
+                  <span class="mono">{{ row.expire_at ? fmtTime(row.expire_at) : t('patrol.ipHistory.permanent') }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column :label="t('patrol.ipHistory.colRemark')" min-width="180">
+                <template #default="{ row }">
+                  <span style="font-size: 12px">{{ row.remark || '—' }}</span>
+                </template>
+              </el-table-column>
+            </el-table>
+            <span v-else class="text-muted" style="font-size: 12px">{{ t('patrol.ipHistory.noBans') }}</span>
+          </div>
+        </template>
+        <div v-else-if="!ipLoading" class="text-muted" style="font-size: 13px">{{ t('patrol.ipHistory.loadFailed') }}</div>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
@@ -822,7 +956,7 @@ import { ElMessage } from 'element-plus'
 import { Connection, InfoFilled, Setting, VideoPlay, Warning } from '@element-plus/icons-vue'
 import { api } from '../api'
 import RuleEvidence from '../components/RuleEvidence.vue'
-import { fmtDateTime as fmtTime, fmtShort } from '../utils/time'
+import { fmtDateTime as fmtTime, fmtShort, parseServerTime } from '../utils/time'
 
 const { t, te } = useI18n()
 const route = useRoute()
@@ -895,6 +1029,12 @@ const form = reactive({
 })
 const detailVisible = ref(false)
 const detail = ref(null)
+// 该 IP 历史（按 IP 反查逐轮判定）：候选行点 IP 打开。ipFilter 是判定筛选，
+// 数据不重复请求——一次拿回整个窗口的轮次，筛选只在前端做。
+const ipVisible = ref(false)
+const ipLoading = ref(false)
+const ipData = ref(null)
+const ipFilter = ref('')
 
 const summary = computed(() => run.value?.summary || {})
 const configuredStreams = computed(
@@ -1310,6 +1450,66 @@ async function openDetail(row) {
   detailVisible.value = true
 }
 
+// ---- 该 IP 历史 ----
+// 24h × 每 5 分钟一轮 ≈ 288 轮上限，一次拿回来在前端过滤比每次点筛选都请求划算
+const ipTimeline = computed(() => {
+  const rows = ipData.value?.timeline || []
+  return ipFilter.value ? rows.filter((r) => r.decision === ipFilter.value) : rows
+})
+// 一句结论：把「为什么没封」的三种成因直接写出来，不用人去数判定标签。
+// 顺序有讲究——白名单/生效中封禁是「正常不封」，dry-run 是「设计如此」，
+// 其余才可能是真的要去看。
+const ipVerdict = computed(() => {
+  const d = ipData.value
+  if (!d) return { type: 'info', text: '' }
+  if (!d.runs_in_window) {
+    return { type: 'warning', text: t('patrol.ipHistory.verdictNoRuns', { h: d.hours }) }
+  }
+  if (d.whitelisted) {
+    return { type: 'info', text: t('patrol.ipHistory.verdictWhitelist', { match: d.whitelist_match || '—' }) }
+  }
+  if (d.currently_blocked) {
+    return { type: 'success', text: t('patrol.ipHistory.verdictBlocked') }
+  }
+  if (d.ever_blockable && d.dry_run_only) {
+    return { type: 'warning', text: t('patrol.ipHistory.verdictDryRun', { n: d.decisions.find((x) => x.decision === 'would_block')?.count || 0 }) }
+  }
+  if (d.ever_blockable) {
+    return { type: 'warning', text: t('patrol.ipHistory.verdictMissed', { n: d.decisions.find((x) => x.decision === 'would_block')?.count || 0 }) }
+  }
+  return { type: 'info', text: t('patrol.ipHistory.verdictNone') }
+})
+
+async function openIpHistory(ip) {
+  ipVisible.value = true
+  ipLoading.value = true
+  ipData.value = null
+  ipFilter.value = ''
+  try {
+    ipData.value = await api.patrolIpHistory(ip, { hours: 24 })
+  } catch (e) {
+    ipData.value = null
+  } finally { ipLoading.value = false }
+}
+// 黑名单状态要按「时间」再判一次：status=active 但已过期的行，在天级扫描改状态前
+// 一直挂着 active，直接显示「已下发」会让人以为现在还在封。
+const BAN_STATUS = {
+  active: 'banActive', expired: 'banExpired', disabled: 'banDisabled',
+  rejected: 'banRejected', whitelisted: 'banWhitelisted',
+}
+function banExpired(row) {
+  const expire = parseServerTime(row.expire_at)
+  return !!expire && expire.getTime() <= Date.now()
+}
+function banStatusText(row) {
+  if (row.status === 'active' && banExpired(row)) return t('patrol.ipHistory.banExpired')
+  return t(`patrol.ipHistory.${BAN_STATUS[row.status] || 'banRejected'}`)
+}
+function banStatusType(row) {
+  if (row.status === 'active') return banExpired(row) ? 'info' : 'danger'
+  return row.status === 'rejected' ? 'warning' : 'info'
+}
+
 onMounted(async () => {
   await Promise.all([loadLatest(), loadRuns(), loadLayers(), loadRules()])
   // 首页「封禁未生效」提示条带 ?ineffective=1 跳过来：直接展开时间线，
@@ -1329,6 +1529,16 @@ onMounted(async () => {
 .unit { margin-left: 6px; font-size: 12px; color: var(--el-text-color-secondary); }
 .clickable { cursor: pointer; }
 .clickable:hover { color: var(--el-color-primary); }
+/* 候选表里的 IP 可点：点开该 IP 的历史判定。用虚线下划线示意可点，
+   不改成按钮——一屏几十行，按钮会喧宾夺主。 */
+.ip-link { cursor: pointer; border-bottom: 1px dashed var(--el-text-color-placeholder); }
+.ip-link:hover { color: var(--el-color-primary); border-bottom-color: var(--el-color-primary); }
+.ip-hist-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.ip-hist-ip { font-size: 16px; font-weight: 600; }
+.ip-hist-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.ip-chip { font-size: 12px; background: var(--el-fill-color-light); border-radius: 6px; padding: 4px 10px; }
+.ip-hist-block { margin-bottom: 16px; }
+.ip-hist-dec { cursor: pointer; }
 /* 通知结果：这轮发没发出去必须能看出来——否则「配了通知」和「真的发了」分不清 */
 .notify-line { display: flex; align-items: center; gap: 6px; margin-top: 10px; font-size: 12px; color: var(--el-text-color-secondary); }
 .notify-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--el-color-info); }

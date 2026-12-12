@@ -63,6 +63,9 @@ export const api = {
   patrolConfig: () => http.get('/patrols/config'),
   patrolConfigSave: (data) => http.put('/patrols/config', data),
   patrolRules: () => http.get('/patrols/rules'),
+  // 单个 IP 的逐轮判定：排查「为什么上轮没封」时按 IP 反查，不必逐轮翻历史
+  patrolIpHistory: (ip, params) =>
+    http.get(`/patrols/ip/${encodeURIComponent(ip)}/history`, { params }),
   patrolNotifyTest: () => http.post('/patrols/notify/test', null, { timeout: 20000 }),
   patrolMcpTest: (data) => http.post('/patrols/mcp/test', data, { timeout: 60000 }),
   banLayerStats: (params) => http.get('/ioc/stats/ban-layers', { params }),

@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from datetime import timedelta
@@ -14,7 +14,8 @@ from datetime import timedelta
 from app.common import BizError, client_ip, ok, paginate
 from app.database import get_db, utcnow
 from app.deps import require_perms
-from app.models import PatrolCandidate, PatrolRun, SystemUser
+from app.engines.validation import check_whitelist
+from app.models import IocIndicator, PatrolCandidate, PatrolRun, SystemUser
 from app.schemas import (
     PatrolCandidateOut,
     PatrolConfigIn,
@@ -227,6 +228,148 @@ def list_runs(
         "enabled": cfg.enabled,
         "interval_seconds": cfg.interval,
         "config_source": cfg.source,
+    })
+
+
+@router.get("/patrols/ip/{ip_value}/history")
+def ip_history(
+    ip_value: str,
+    hours: int = Query(24, ge=1, le=720, description="回看时长（小时）"),
+    limit: int = Query(300, ge=1, le=1000, description="最多返回多少轮"),
+    db: Session = Depends(get_db),
+    _=Depends(require_perms("inspection:read")),
+):
+    """单个 IP 在回看窗口内**每一轮**的判定——排查「为什么上轮没封」的唯一入口。
+
+    候选是每轮独立落库的（``patrol_candidate.run_id``），同一 IP 在 24h 内会有
+    几十到近三百行。逐轮点开历史批次翻太慢，而且看不出「连续 20 轮都是
+    skipped_repeat」这种模式，所以这里按 IP 反向聚合一次给全：
+
+    - ``timeline``：每轮的时间、判定、原因、命中数、命中规则（含跨窗补建标记）；
+    - ``decisions``：判定分布，直接回答「是被白名单挡住的，还是 24h 内标过，
+      还是压根没跑」；
+    - ``bans``：黑名单流水（不合并，逐次下发都在这儿），用来判断「封过没有、
+      到期没有、封了还在打」；
+    - ``runs_in_window``：窗口内一共跑了多少轮。**必须和 ``rounds`` 分开看**：
+      跑了 288 轮但只命中 3 轮 = 偶发；一轮没跑 = 系统没工作，两者处置完全不同。
+    """
+    ip_value = (ip_value or "").strip()
+    if not ip_value:
+        raise BizError("缺少 IP", 400, 400)
+    now = utcnow()
+    since = now - timedelta(hours=hours)
+
+    where = (PatrolCandidate.ip_value == ip_value, PatrolRun.created_at >= since)
+    total = (
+        db.query(func.count(PatrolCandidate.id))
+        .join(PatrolRun, PatrolRun.id == PatrolCandidate.run_id)
+        .filter(*where)
+        .scalar()
+    ) or 0
+    rows = (
+        db.query(PatrolCandidate, PatrolRun)
+        .join(PatrolRun, PatrolRun.id == PatrolCandidate.run_id)
+        .filter(*where)
+        .order_by(PatrolRun.created_at.desc(), PatrolRun.id.desc())
+        .limit(limit)
+        .all()
+    )
+
+    timeline: list[dict] = []
+    decisions: dict[str, int] = {}
+    hits_total = 0
+    first_seen = None
+    last_seen = None
+    for cand, run in rows:
+        decisions[cand.decision] = decisions.get(cand.decision, 0) + 1
+        hits_total += int(cand.hits or 0)
+        if cand.first_seen and (first_seen is None or cand.first_seen < first_seen):
+            first_seen = cand.first_seen
+        if cand.last_seen and (last_seen is None or cand.last_seen > last_seen):
+            last_seen = cand.last_seen
+        rules = cand.rules if isinstance(cand.rules, list) else []
+        hist = cand.history if isinstance(cand.history, dict) else {}
+        timeline.append({
+            "run_id": run.id,
+            "created_at": run.created_at,
+            "window_start": run.window_start,
+            "window_end": run.window_end,
+            "trigger": run.trigger,
+            "mode": run.mode,
+            "status": run.status,
+            "decision": cand.decision,
+            "decision_reason": cand.decision_reason,
+            "hits": int(cand.hits or 0),
+            "severity": int(cand.severity or 0),
+            "streams": [s for s in (cand.streams or "").split(",") if s],
+            # 规则只留三列：弹层里是「哪条规则、命中几次」，完整证据仍回详情看
+            "rules": [
+                {"key": r.get("key"), "name": r.get("name"), "count": r.get("count")}
+                for r in rules if isinstance(r, dict)
+            ],
+            "from_history": bool(hist.get("from_history")),
+            "first_seen": cand.first_seen,
+            "last_seen": cand.last_seen,
+        })
+
+    bans = (
+        db.query(IocIndicator)
+        .filter(
+            IocIndicator.ioc_type == "IP",
+            IocIndicator.normalized_value == ip_value,
+        )
+        .order_by(IocIndicator.created_at.desc())
+        .limit(50)
+        .all()
+    )
+    ban_rows = [{
+        "id": b.id,
+        "status": b.status,
+        "source_type": b.source_type,
+        "source_detail": b.source_detail,
+        "created_at": b.created_at,
+        "expire_at": b.expire_at,
+        "created_by": b.created_by,
+        "remark": b.remark,
+    } for b in bans]
+    # 生效中 = active 且未到期。只看 status 会把「已过期但还没被扫描改状态」
+    # 的行当成在封，这正是「为什么没再封」误判的来源。
+    currently_blocked = any(
+        b["status"] == "active" and (b["expire_at"] is None or b["expire_at"] > now)
+        for b in ban_rows
+    )
+    in_whitelist, matched = check_whitelist(db, ip_value)
+
+    return ok({
+        "ip": ip_value,
+        "hours": hours,
+        "since": since,
+        "now": now,
+        "rounds": total,
+        "rounds_returned": len(timeline),
+        "truncated": total > len(timeline),
+        "hits_total": hits_total,
+        "first_seen": first_seen,
+        "last_seen": last_seen,
+        # 判定分布按数量倒序：第一眼看「多数轮次是什么结论」
+        "decisions": [
+            {"decision": k, "count": v}
+            for k, v in sorted(decisions.items(), key=lambda kv: -kv[1])
+        ],
+        "ever_blockable": decisions.get("would_block", 0) > 0,
+        # 全部轮次都是 dry-run 时，「判了可封」也不会真的下发——这是 P0 只读的
+        # 设计，不是漏封。前端据此把「有可封轮次却没封」的区别讲清楚。
+        "dry_run_only": bool(timeline) and all(r["mode"] == "dry-run" for r in timeline),
+        "currently_blocked": currently_blocked,
+        "whitelisted": in_whitelist,
+        "whitelist_match": matched,
+        "bans": ban_rows,
+        "runs_in_window": int(
+            db.query(func.count(PatrolRun.id))
+            .filter(PatrolRun.created_at >= since)
+            .scalar() or 0
+        ),
+        "timeline": timeline,
     })
 
 

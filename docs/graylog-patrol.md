@@ -475,7 +475,32 @@ candidate.last_seen > existing.created_at   # 封禁之后还有日志
 `skipped_existing` 合并：前者要在报告里单列（`summary.ineffective`），后者属于正常去重。
 判据的命中次数在页面的「封禁失效阈值」里可调，默认 3 次。
 
-## 5.1 分层账本：两层封禁各封了多少
+## 5.1 按 IP 反查：这个 IP 每一轮被判了什么
+
+候选是**每轮独立落库**的（`patrol_candidate.run_id`），24 小时近 288 轮。想知道
+「这个 IP 上轮为什么没封」，逐轮点开历史批次既翻不动，也看不出「连续 20 轮都是
+`skipped_repeat`」这种模式。所以候选表里的 IP 可点，打开
+`GET /patrols/ip/{ip}/history` 聚合出来的抽屉：
+
+| 字段 | 回答什么 |
+|---|---|
+| `timeline[]` | 每轮的时间 / 批次 / 判定 / 原因 / 命中数 / 命中规则（含跨窗补建标记），新的在前 |
+| `decisions[]` | 判定分布（按数量倒序）——「为什么没封」多数时候就是一句「24h 内已标记」 |
+| `bans[]` | 黑名单流水（**不合并**，逐次下发都有），含 `status` 与 `expire_at` |
+| `runs_in_window` | 窗口内一共跑了多少轮。**必须与 `rounds` 分开看** |
+| `currently_blocked` | `status=active` **且未到期**才算在封 |
+| `dry_run_only` | 全部轮次都是 dry-run：判了「可封」也不会下发，属设计如此 |
+
+两条容易读错的：
+
+- **`rounds=0` 不等于「跑过但没攻击」**。`runs_in_window=0` 是巡检根本没跑（定时
+  任务/开关），`runs_in_window=288` 才是「跑了两天、这个 IP 一次都没进候选」。
+  页面按这个顺序给结论：没跑 > 白名单 > 当前在封 > dry-run 只读 > 真漏封。
+- **`status=active` 不等于「现在还在封」**。到期解封是天级扫描，改状态之前行一直
+  挂着 `active`；照 status 判会把「早就不封了」说成「还在封」，于是「为什么没再封」
+  永远解释不通。抽屉里的状态列在 `expire_at` 已过时显示「已过期」并降级为灰色。
+
+## 5.2 分层账本：两层封禁各封了多少
 
 产品的封禁链路是两层，账必须分开算：
 
@@ -646,6 +671,7 @@ Beat 固定每分钟唤醒一次，真正的间隔由任务内部按「距上轮
 | PUT | `/api/v1/patrols/config` | `system:*` | 保存配置（地址/token/三流/节奏/通知），写审计 |
 | POST | `/api/v1/patrols/mcp/test` | `system:*` | 保存前试连（草稿不落库） |
 | GET | `/api/v1/patrols/rules` | `inspection:read` | 规则清单：名称/权重/门槛/说明（页面「规则说明」用） |
+| GET | `/api/v1/patrols/ip/{ip}/history` | `inspection:read` | 单个 IP 在 `hours`（默认 24）内的逐轮判定 + 黑名单流水 |
 | POST | `/api/v1/patrols/notify/test` | `system:*` | 用已保存的飞书 Webhook 发一张测试卡片 |
 
 页面入口：左侧菜单 **日志巡检**（`/patrol`）。

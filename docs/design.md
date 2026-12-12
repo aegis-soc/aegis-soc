@@ -260,6 +260,21 @@ skipped{no_ip,proxy,non_public,whitelist}, window_seconds, per_stream_limit, str
 `/patrols/latest` 即可看到进度；任何未预料异常由兜底改写成 `failed` 并保留流水。
 列表接口不返回 `steps`（20 份流水只是白占带宽），详情与 latest 才带。
 
+**按 IP 反查**：`GET /patrols/ip/{ip}/history?hours=24` 把 `patrol_candidate` 与该 IP 的
+`ioc_indicator` 流水聚合成一份：`timeline[]`（每轮判定与原因）、`decisions[]`（分布）、
+`bans[]`（不合并的封禁流水）、`runs_in_window`（窗口内总轮数）、`currently_blocked`、
+`dry_run_only`。两个判据必须是算出来的而不是猜的：
+
+- `rounds=0` 有两种成因：`runs_in_window=0`（巡检没跑）与「跑了但没命中」。混在一起
+  会把「系统停了」读成「平安无事」，所以分列返回，页面按「没跑 > 白名单 > 在封 >
+  dry-run > 真漏封」顺序给一句结论。
+- `currently_blocked` 按 `status=active` **且 `expire_at` 未过**算，不能只看 status：
+  到期解封是天级扫描，改状态之前已过期的行一直挂着 `active`，会使「为什么没再封」
+  永远解释不通。前端状态列同样在 `expire_at` 已过时显示「已过期」。
+
+单 IP 一次 24h ≈ 288 轮，接口用 `limit`（默认 300）截断并回 `truncated`；判定筛选在
+前端做，避免每点一次标签再请求一次。
+
 每条规则带 `weight / desc / threshold`，页面悬停与「规则说明」弹层直接展示；候选的**证据**
 （命中的路径 / 载荷片段 / XFF 原值 / 账号列表）按规则分桶存进 `patrol_candidate.evidence`，
 展开行即可核对。巡检结束可写一条汇总告警（`source_system=patrol`）并推飞书卡片，
