@@ -477,6 +477,7 @@ CREATE TABLE IF NOT EXISTS `patrol_setting` (
   `ineffective_hits` INT          NOT NULL DEFAULT 3 COMMENT '已封 IP 窗口内仍命中 ≥N 次判定封禁未生效',
   `mode`             VARCHAR(16)  NOT NULL DEFAULT 'dry-run',
   `notify`           JSON         NULL COMMENT '通知：{enabled,feishu_url,min_would_block,max_items}',
+  `thresholds`       JSON         NULL COMMENT '形状阈值：{ips_observed:{targets,ports,domains,hits},waf_observed:{...}}',
   `updated_by`       VARCHAR(64)  NULL,
   `updated_at`       DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`)

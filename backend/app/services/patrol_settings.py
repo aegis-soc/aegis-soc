@@ -80,8 +80,10 @@ DEFAULT_OPTIONAL: dict[str, list[str]] = {
             "src_port", "url", "method", "query", "status_code", "content_type",
             "in_bytes", "out_bytes", "device_id", "site_id"],
     # WAF：方向与协议价值低（天生 inbound/http），会话与请求 ID 才是关联关键。
+    # dst_domain 是 waf_observed「多域名」维度的唯一来源：一台 WAF 后面挂多个
+    # 站点时，同一个源打多个 Host 才是「多站点探测」的形状。
     "waf": ["session_id", "rule_id", "method", "query", "status_code",
-            "dst_ip", "dst_port", "protocol", "in_bytes", "out_bytes",
+            "dst_ip", "dst_port", "dst_domain", "protocol", "in_bytes", "out_bytes",
             "content_type", "src_port", "device_id", "site_id"],
     # 零信任：关联主战场——会话、认证结果、分配地址、授权资源全在这里。
     "ztna": ["session_id", "auth_result", "outcome", "method", "query",
@@ -290,6 +292,22 @@ def field_status(stream: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+# ---------------------------------------------------------------- 形状阈值
+# 「单条告警不判、要看铺开多大」的两条规则共用同一组维度。阈值必须可配：
+# 不同环境的资产密度差别太大——一台对外只开 443 的 DMZ 网关，源打 4 个端口
+# 就已经是扫描；而一个多站点托管区，3 个目标域名可能只是正常巡检。
+# 默认值偏保守（宁可少报），现场按真实数据调；页面在「巡检设置 → 判定阈值」。
+SHAPE_RULES: tuple[str, ...] = ("ips_observed", "waf_observed")
+SHAPE_DIMENSIONS: tuple[str, ...] = ("targets", "ports", "domains", "hits")
+DEFAULT_SHAPE: dict[str, int] = {"targets": 3, "ports": 4, "domains": 3, "hits": 8}
+SHAPE_LIMITS: dict[str, tuple[int, int]] = {
+    "targets": (2, 50), "ports": (2, 200), "domains": (2, 50), "hits": (2, 1000),
+}
+DEFAULT_THRESHOLDS: dict[str, dict[str, int]] = {
+    rule: dict(DEFAULT_SHAPE) for rule in SHAPE_RULES
+}
+
+
 @dataclass
 class PatrolConfig:
     """一次巡检/一次连通性测试所需的全部有效配置。"""
@@ -311,6 +329,10 @@ class PatrolConfig:
     ineffective_hits: int = 3
     mode: str = "dry-run"
     notify: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_NOTIFY))
+    # 形状阈值：{规则key: {targets, ports, domains, hits}}，页面可配。
+    # 深拷贝默认值，避免调用方改一份把常量污染了。
+    thresholds: dict[str, dict[str, int]] = field(
+        default_factory=lambda: {k: dict(v) for k, v in DEFAULT_THRESHOLDS.items()})
     source: str = "env"             # env / db
     updated_by: str | None = None
     updated_at: Any = None
@@ -495,6 +517,29 @@ def _notify(raw: Any, fallback: dict[str, Any] | None = None) -> dict[str, Any]:
     }
 
 
+def _thresholds(raw: Any, fallback: dict[str, dict[str, int]] | None = None
+                ) -> dict[str, dict[str, int]]:
+    """收敛形状阈值：缺项补默认、越界回默认，结构与默认值永远一致。
+
+    为什么不像 backend 其它字段那样抛 BizError：阈值只影响「判不判」，配错一
+    个数字最多是这轮少报或略多报，不该把整轮巡检拦下来。页面上的输入框本身
+    有 min/max，接口层只需要保证不出现 0 或负数——那才会让规则变成「全判」。
+    """
+    out = {key: dict(dims) for key, dims in DEFAULT_THRESHOLDS.items()}
+    for source in (fallback or {}, raw if isinstance(raw, dict) else {}):
+        if not isinstance(source, dict):
+            continue
+        for key, dims in source.items():
+            if key not in out or not isinstance(dims, dict):
+                continue
+            for dim, value in dims.items():
+                if dim not in out[key]:
+                    continue
+                low, high = SHAPE_LIMITS[dim]
+                out[key][dim] = _safe_int(value, low, high, out[key][dim])
+    return out
+
+
 def env_defaults(base: Any = None) -> PatrolConfig:
     """环境变量给出的默认值（也是老部署的兼容路径）。"""
     base = base or default_settings
@@ -520,6 +565,7 @@ def env_defaults(base: Any = None) -> PatrolConfig:
             "min_would_block": getattr(base, "patrol_notify_min_would_block", 1),
             "max_items": getattr(base, "patrol_notify_max_items", 10),
         }),
+        thresholds=_thresholds(None),
         source="env",
     )
 
@@ -555,6 +601,7 @@ def load(db: Session | None = None, base: Any = None) -> PatrolConfig:
             ineffective_hits=int(row.ineffective_hits or fallback.ineffective_hits),
             mode=(row.mode or fallback.mode).strip().lower(),
             notify=_notify(row.notify, fallback.notify),
+            thresholds=_thresholds(getattr(row, "thresholds", None), fallback.thresholds),
             source="db",
             updated_by=row.updated_by,
             updated_at=row.updated_at,
@@ -591,6 +638,8 @@ def public(cfg: PatrolConfig) -> dict[str, Any]:
         "repeat_hours": cfg.repeat_hours,
         "ineffective_hits": cfg.ineffective_hits,
         "mode": cfg.mode,
+        # 形状阈值：页面「判定阈值」区直接回填这四个维度，省一次请求
+        "thresholds": {key: dict(dims) for key, dims in cfg.thresholds.items()},
         "notify": {
             "enabled": bool(cfg.notify.get("enabled")),
             "feishu_set": bool(cfg.notify.get("feishu_url")),
@@ -696,6 +745,11 @@ def save(db: Session, data: dict[str, Any], operator: str = "system",
     if notify_url and not notify_url.startswith(("http://", "https://")):
         raise BizError("飞书 Webhook 需以 http:// 或 https:// 开头", 400, 400)
     row.notify = _notify(merged_notify)
+    # 阈值：整体不传就保持原值，传了按键合并（页面只提交改过的规则也成立）
+    incoming_thresholds = data.get("thresholds")
+    row.thresholds = _thresholds(
+        {**(current.thresholds or {}),
+         **(incoming_thresholds if isinstance(incoming_thresholds, dict) else {})})
     row.updated_by = operator
     row.updated_at = utcnow()
     db.add(row)

@@ -104,7 +104,9 @@ def test_access_stream_multi_stream_not_triggered_by_volume():
     """跨流命中要靠告警类证据；访问类的条数不能把 IP 推成「跨流攻击」。"""
     now = utcnow()
     items = [access_log(f"z{i}", "45.33.30.21", user="emp-002") for i in range(60)]
-    items += [alert_log(f"w{i}", "45.33.30.21", action="permit") for i in range(3)]
+    # 8 条 WAF 放行：waf_observed 已是多点/高频口径，少于阈值就不会有候选，
+    # 这里凑够高频只为让「候选存在」这个前提成立
+    items += [alert_log(f"w{i}", "45.33.30.21", action="permit") for i in range(8)]
     candidates, _ = patrol.build_candidates(items, now)
     assert candidates
     # 访问类记录不参与 multi_stream 判定：只有 WAF 一条流

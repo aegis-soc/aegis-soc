@@ -37,16 +37,32 @@
   （如「多端口：4 个 · 22, 80, 443, 3389」），值班员一眼看到「凭什么封」。
   配套：IPS 默认复核字段补 `dst_domain`，`dst_domain` 进 `OPTIONAL_PRIORITY`
   第 ② 档（行为判定），否则多域名维度永远判不出来。
-- **口径收紧不是「看不见」**：巡检摘要新增 `ips_observe` 诊断
-  （`records / ips / judged / near_miss`），候选卡片上多一行「IPS 未阻断 N 条 /
-  M 个源 IP，K 个因铺开达标」，悬停列出未达标 IP 的「条数 · 目标 · 端口 · 域名」。
-  否则口径收紧后页面只剩一个「候选 0」，人分不清是没攻击还是阈值定高了。
+- **口径收紧不是「看不见」**：巡检摘要新增 `shape_observe` 诊断
+  （`records / ips / judged / near_miss`，先只覆盖 IPS，WAF 随后一并纳入），
+  候选表上方多一行「IPS 未阻断 N 条 / M 个源 IP，K 个因铺开达标」，悬停列出未达标
+  IP 的「条数 · 目标 · 端口 · 域名」。否则口径收紧后页面只剩一个「候选 0」，
+  人分不清是没攻击还是阈值定高了。
   增补测试：`test_single_ips_alert_is_not_a_candidate` /
   `test_ips_observe_triggers_on_any_spread_dimension`（四维参数化）/
-  `test_ips_observe_below_every_threshold_is_silent` / `test_ips_diag_tells_why_nothing_hit`，
-  717 passed。
-- **`waf_observed` 仍是单条即判**（用户只点了 IPS）：WAF 的「放行/仅记录」
-  同样有误报面，是否也改成「多点/高频」待现场数据确认后再动。
+  `test_ips_observe_below_every_threshold_is_silent` / `test_ips_diag_tells_why_nothing_hit`。
+- **`waf_observed` 同步收成「多点/高频」口径 + 两项阈值都做成页面配置**：
+  WAF 的「放行/仅记录」与 IPS 同属误报密集区，单条 pass 也常在正常业务或误判上，
+  继续单条即判等于把噪音从 IPS 挪到 WAF。现在两条规则共用同一套形状判定
+  （目标 IP / 端口 / 域名 / 同窗条数，任一达标），采集在循环内、判定在循环后，
+  闭环逻辑抽成 `_collect_shape` / `_settle_shape` + `SHAPE_FIELDS` 一张表（漏一个
+  属性名就是静默失效，三处共用可避免）。
+  - **阈值页面可配**：`patrol_setting.thresholds = {规则: {targets,ports,domains,hits}}`
+    （JSON 列，幂等补列），页面「巡检设置 → 判定阈值」两行四列，默认 3/4/3/8；
+    越界/0 值回默认（阈值变 0 会让规则「全判」，比配错更危险）。
+    `DEFAULT_THRESHOLDS`（`patrol_settings.py`）是唯一出厂默认，判定与文案共用。
+  - **规则说明跟着配置走**：`GET /patrols/rules` 与候选证据的 `threshold` 文案取生效值；
+    阈值挂在候选上，告警 / 飞书 / 落库四处不再各传一份，避免出现「页面 7、告警里 3」。
+  - 诊断升级为 `summary.shape_observe = {ips_observed|waf_observed: {name, records,
+    ips, judged, near_miss}}`，候选表上方并列显示两条规则的「看到多少 / 达标几个」，
+    悬停看未达标明细；WAF 默认复核字段补 `dst_domain`（多域名维度的唯一来源）。
+  - 测试：新增「单条 WAF 放行不进候选」「阈值由配置驱动」「配置往返 + 规则说明取生效值」
+    「越界/0 值回默认且不冲掉前次保存」；旧用例里依赖单条 WAF 产生候选的地方改成
+    5 次 REJECT 或 8 条放行（保留各自原意）。721 passed。
 
 ### 新增（续）
 - **`webshell_access`：WebShell 文件名单条即判**（第 18 条 IP 规则）：请求

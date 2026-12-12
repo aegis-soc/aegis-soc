@@ -476,6 +476,10 @@ class PatrolSetting(Base):
     # 单独一列而不是平铺四个字段：通知渠道以后会加（钉钉/企微/邮件），
     # 每次加渠道都 ALTER TABLE 不现实。
     notify: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    # 形状阈值（JSON）：{"ips_observed": {targets,ports,domains,hits}, "waf_observed": {...}}。
+    # 与 notify 一样单独一列：维度以后可能加（如 URL 数、规则数），平铺成列每加
+    # 一个都要 ALTER TABLE，且会把「判定口径」散落在模型层。
+    thresholds: Mapped[Any | None] = mapped_column(JSON, nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 

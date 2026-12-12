@@ -99,6 +99,8 @@ def update_patrol_config(
             "mcp_url": cfg.url, "auth": cfg.auth, "enabled": cfg.enabled,
             "mode": cfg.mode, "interval_seconds": cfg.interval,
             "streams": cfg.streams,
+            # 阈值决定「谁会被判」，放宽也是安全决策，必须留痕
+            "thresholds": cfg.thresholds,
             "token_changed": bool(data.get("mcp_token") or data.get("clear_token")),
         },
         client_ip=client_ip(request),
@@ -163,14 +165,18 @@ def check_mcp(
 
 @router.get("/patrols/rules")
 def list_rules(
+    db: Session = Depends(get_db),
     _=Depends(require_perms("inspection:read")),
 ):
     """全部规则清单（名称/权重/说明/门槛），供页面「规则说明」弹层渲染。
 
+    门槛按当前配置现算：IPS / WAF 的「多点/高频」阈值在页面上可调，弹层里必须
+    显示生效值，否则运营把目标 IP 从 3 调到 5 后看到的还是 3。
+
     放在 ``/patrols/{run_id}`` 之前声明：否则 ``rules`` 会被当成 run_id 解析成
     422，而不是 404——这种顺序错误在联调时很难看出来。
     """
-    return ok(rule_catalog())
+    return ok(rule_catalog(load_config(db).thresholds))
 
 
 @router.get("/patrols/latest")

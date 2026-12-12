@@ -116,13 +116,16 @@ def test_parse_severity(value, expected):
 
 def test_l1_rules_and_internal_ips_ignored():
     now = utcnow()
+    # WAF「放行/仅记录」按多点/高频口径判：单条不算，这里凑够 8 条（同窗高频）
     items = [
-        patrol._flatten(graylog_message("m1", "45.33.20.10", action="pass")),
-        patrol._flatten(graylog_message("m2", "45.33.20.10", action="log",
-                                        extra={"tags": ["threat_intel"]})),
-        # 内网地址不允许封禁，只计数不进候选
-        patrol._flatten(graylog_message("m3", "10.1.1.5", action="pass")),
+        patrol._flatten(graylog_message(f"m{i}", "45.33.20.10", action="pass",
+                                        extra={"dst_port": str(8000 + i)}))
+        for i in range(7)
     ]
+    items.append(patrol._flatten(graylog_message("m8", "45.33.20.10", action="log",
+                                                 extra={"tags": ["threat_intel"]})))
+    # 内网地址不允许封禁，只计数不进候选
+    items.append(patrol._flatten(graylog_message("m9", "10.1.1.5", action="pass")))
     for item in items:
         item.setdefault("_stream", "WAF")
     # 私网源不再计入"非公网噪声"，改由 proxy_unresolved 单列（C 方案降级分支）
@@ -134,8 +137,9 @@ def test_l1_rules_and_internal_ips_ignored():
     assert len(candidates) == 1
     top = candidates[0]
     assert top.ip == "45.33.20.10"
-    assert top.hits == 2
-    assert top.rule_counts["waf_observed"] == 2
+    assert top.hits == 8
+    assert top.rule_counts["waf_observed"] == 8
+    assert top.rule_counts["intel_hit"] == 1
     assert top.rule_counts["intel_hit"] == 1
 
 
@@ -354,17 +358,44 @@ def test_ips_observe_below_every_threshold_is_silent():
     assert candidates == []
 
 
+def test_single_waf_observe_is_not_a_candidate():
+    """WAF「放行/仅记录」同样单条不判：WAF 也有误报，看的是有没有铺开。"""
+    now = utcnow()
+    candidates, _ = patrol.build_candidates([_waf("45.33.21.10", action="pass")], now)
+    assert candidates == []
+    # 8 条同源放行（同窗高频）才成为规则
+    many = [_waf("45.33.21.10", action="pass", i=i) for i in range(8)]
+    candidates, _ = patrol.build_candidates(many, now)
+    assert candidates[0].rule_counts["waf_observed"] == 8
+
+
+def test_shape_thresholds_come_from_config():
+    """阈值可配：同一条日志在不同配置下结论不同，且未传的维度保持默认。"""
+    now = utcnow()
+    items = [{"src_ip": "45.33.21.20", "_stream": "IPS", "action": "observe",
+              "severity": 3, "dst_ip": "10.0.0.5", "dst_port": str(port)}
+             for port in ("22", "80")]      # 2 个目标端口，默认阈值 4 不达标
+    assert patrol.build_candidates(items, now)[0] == []
+    candidates, _ = patrol.build_candidates(
+        items, now, thresholds={"ips_observed": {"ports": 2}})
+    assert candidates[0].rule_counts["ips_observed"] == 2
+    # 只改一个维度，其它维度仍用默认值（3 目标 / 3 域名 / 8 条）
+    limit = patrol._shape("ips_observed", {"ips_observed": {"ports": 2}})
+    assert limit == {"targets": 3, "ports": 2, "domains": 3, "hits": 8}
+
+
 def test_ips_diag_tells_why_nothing_hit():
     """候选为 0 时页面要能说明「没达标」，否则口径收紧后就只剩一个 0。"""
     now = utcnow()
-    diag = {"records": 0, "ips": 0, "judged": 0, "near_miss": []}
+    diag: dict = {}
     items = [{"src_ip": "45.33.20.82", "_stream": "IPS", "action": "observe",
               "severity": 3, "rule_name": "Generic",
               "dst_ip": "10.0.0.5", "dst_port": "80"} for _ in range(3)]
-    candidates, _ = patrol.build_candidates(items, now, ips_diag=diag)
+    candidates, _ = patrol.build_candidates(items, now, shape_diag=diag)
     assert candidates == []
-    assert diag["records"] == 3 and diag["ips"] == 1 and diag["judged"] == 0
-    near = diag["near_miss"][0]
+    ips = diag["ips_observed"]
+    assert ips["records"] == 3 and ips["ips"] == 1 and ips["judged"] == 0
+    near = ips["near_miss"][0]
     assert near["ip"] == "45.33.20.82"
     assert (near["targets"], near["ports"], near["domains"]) == (1, 1, 0)
 
@@ -379,10 +410,12 @@ def test_gates_skip_whitelist_and_existing(client, monkeypatch):
                             normalized_value="45.33.20.32", status="active"))
         db.commit()
 
+        # 每台各 5 次 WAF REJECT：闸门判定要的是「候选存在」，所以用达标的形状；
+        # WAF「放行/仅记录」现在是多点/高频口径，单条不会产生候选。
         payloads = {"waf-1": [
-            graylog_message("w1", "45.33.20.31", action="pass"),
-            graylog_message("w2", "45.33.20.32", action="pass"),
-            graylog_message("w3", "45.33.20.33", action="pass"),
+            graylog_message(f"w{ip}{i}", ip, action="reject")
+            for ip in ("45.33.20.31", "45.33.20.32", "45.33.20.33")
+            for i in range(5)
         ]}
         run = patrol.run_patrol(db, trigger="manual", now=now, client=FakeClient(payloads))
 
@@ -443,11 +476,16 @@ def test_repeat_ip_marked_on_second_run(client, monkeypatch):
     fmt = "%Y-%m-%dT%H:%M:%S.000Z"
     # 两轮各用各的日志时间戳：第二轮的新增区间是 (t0, t0+5min]，
     # 若沿用第一轮的时间戳会被 overlap 裁剪掉（上一轮已统计，不重复计入）。
-    first_payload = {"waf-1": [graylog_message("r1", "45.33.20.51", action="pass",
-                                               timestamp=t0.strftime(fmt))]}
-    second_payload = {"waf-1": [graylog_message(
-        "r2", "45.33.20.51", action="pass",
-        timestamp=(t0 + timedelta(minutes=5)).strftime(fmt))]}
+    # 每轮 5 条 REJECT：WAF「放行/仅记录」已是多点/高频口径，单条不产生候选。
+    def payloads(prefix: str, at) -> dict[str, list[dict]]:
+        return {"waf-1": [
+            graylog_message(f"{prefix}{i}", "45.33.20.51", action="reject",
+                            timestamp=at.strftime(fmt))
+            for i in range(5)
+        ]}
+
+    first_payload = payloads("r1", t0)
+    second_payload = payloads("r2", t0 + timedelta(minutes=5))
     with SessionLocal() as db:
         patrol.run_patrol(db, trigger="cron", now=t0, client=FakeClient(first_payload))
         second = patrol.run_patrol(db, trigger="cron", now=t0 + timedelta(minutes=5),
@@ -459,7 +497,9 @@ def test_repeat_ip_marked_on_second_run(client, monkeypatch):
 
 def test_api_run_latest_and_list(client, auth_headers, monkeypatch):
     patch_settings(monkeypatch, patrol_streams=THREE_STREAMS)
-    payloads = {"waf-1": [graylog_message("a1", "45.33.20.61", action="pass")]}
+    # 5 次 REJECT 才能进候选（waf_observed 已是多点/高频口径，单条不算）
+    payloads = {"waf-1": [graylog_message(f"a{i}", "45.33.20.61", action="reject")
+                          for i in range(5)]}
     monkeypatch.setattr(patrol, "build_client", lambda *a, **k: FakeClient(payloads))
 
     run = client.post("/api/v1/patrols/run", headers=auth_headers)
@@ -496,10 +536,12 @@ def test_candidates_use_verdict_client_with_trusted_proxy():
     from app.services import ip_verdict
 
     cfg = ip_verdict.IpVerdictConfig(trusted_proxy_cidrs=("10.20.30.0/24",))
+    # 8 条同源记录（同窗高频）：WAF 的 observe 已是多点/高频口径，单条不产生候选
     recs = [
         {"src_ip": "10.20.30.10", "source_ip": "10.20.30.10",
          "xff_raw": "45.33.20.99, 10.20.30.10", "action": "observe", "severity": "high",
-         "_stream": "WAF", "ts": "2026-12-06 10:00:00"}
+         "_stream": "WAF", "ts": "2026-12-06 10:00:00", "dst_port": str(8000 + i)}
+        for i in range(8)
     ]
     ip_verdict.apply(recs, cfg)
     candidates, ignored = patrol.build_candidates(recs, utcnow(), verdict_cfg=cfg)

@@ -111,7 +111,8 @@ def _create_missing_tables() -> None:
     # 封禁失效检测：老库补巡检阈值列，缺列时 apply_gates 会读不到配置
     ensure_columns(engine, "patrol_setting",
                    {"ineffective_hits": "INT NOT NULL DEFAULT 3",
-                    "notify": "JSON NULL"})
+                    "notify": "JSON NULL",
+                    "thresholds": "JSON NULL"})
     # 跨窗判定：老库补候选的跨窗统计快照列与留痕表（表由 create_all 建，列需显式补）
     # 证据样本：samples/evidence 缺列时老库写入会被静默丢弃（SQLAlchemy 只写模型声明的列，
     # 列不存在则 INSERT 报错），所以必须与模型同步补

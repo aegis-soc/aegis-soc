@@ -61,18 +61,6 @@
             <template v-if="(summary.ignored_non_public ?? 0) > 0">
               · {{ t('patrol.stat.invalidHint', { n: summary.ignored_non_public }) }}
             </template>
-            <!-- IPS 未阻断口径：候选为 0 时要能分清「没攻击」还是「没达标」 -->
-            <el-tooltip v-if="ipsObserve" placement="top">
-              <template #content>
-                <div style="margin-bottom: 4px">{{ t('patrol.stat.ipsObserveHint') }}</div>
-                <div v-for="line in ipsNearMiss" :key="line">{{ line }}</div>
-              </template>
-              <span class="stat-hint ips-note">
-                · {{ t('patrol.stat.ipsObserve',
-                      { n: ipsObserve.records, ips: ipsObserve.ips,
-                        judged: ipsObserve.judged }) }}
-              </span>
-            </el-tooltip>
           </div>
         </div>
         <div class="stat-card">
@@ -171,6 +159,17 @@
       <div class="table-card">
         <div class="card-title">{{ t('patrol.candidates.title') }}</div>
         <div class="text-muted" style="font-size: 12px; margin-bottom: 8px">{{ t('patrol.candidates.scope') }}</div>
+        <!-- 形状规则（IPS 未阻断 / WAF 放行）的诊断：候选为 0 时要能分清
+             「本轮真没攻击」和「有告警但没铺开」。悬停看未达标 IP 的明细。 -->
+        <div v-if="shapeNotes.length" class="shape-note" style="margin-bottom: 8px">
+          <el-tooltip v-for="note in shapeNotes" :key="note.key" placement="top">
+            <template #content>
+              <div style="margin-bottom: 4px">{{ t('patrol.shape.hint') }}</div>
+              <div v-for="line in note.details" :key="line">{{ line }}</div>
+            </template>
+            <span class="shape-chip">{{ note.text }}</span>
+          </el-tooltip>
+        </div>
         <el-table :data="run.candidates" v-loading="loading" size="small" :empty-text="t('patrol.candidates.empty')">
           <el-table-column type="expand" width="36">
             <template #default="{ row }">
@@ -579,6 +578,41 @@
           </el-col>
         </el-row>
 
+        <el-divider content-position="left">{{ t('patrol.cfg.thresholds') }}</el-divider>
+        <div class="form-hint" style="margin: -4px 0 10px">{{ t('patrol.cfg.thresholdsHint') }}</div>
+        <!-- 内层表单用 label-position=top：外层是 140px 左标签，四列并排会被压到没宽度 -->
+        <el-form label-position="top" size="small" class="shape-form">
+          <div v-for="rule in SHAPE_RULES" :key="rule" class="shape-form-row">
+            <div class="shape-form-title">{{ t(`patrol.cfg.shape.${rule}`) }}</div>
+            <el-row :gutter="8">
+              <el-col :span="6">
+                <el-form-item :label="t('patrol.cfg.thTargets')">
+                  <el-input-number v-model="form.thresholds[rule].targets" :min="2" :max="50"
+                                   controls-position="right" style="width: 100%" />
+                </el-form-item>
+              </el-col>
+              <el-col :span="6">
+                <el-form-item :label="t('patrol.cfg.thPorts')">
+                  <el-input-number v-model="form.thresholds[rule].ports" :min="2" :max="200"
+                                   controls-position="right" style="width: 100%" />
+                </el-form-item>
+              </el-col>
+              <el-col :span="6">
+                <el-form-item :label="t('patrol.cfg.thDomains')">
+                  <el-input-number v-model="form.thresholds[rule].domains" :min="2" :max="50"
+                                   controls-position="right" style="width: 100%" />
+                </el-form-item>
+              </el-col>
+              <el-col :span="6">
+                <el-form-item :label="t('patrol.cfg.thHits')">
+                  <el-input-number v-model="form.thresholds[rule].hits" :min="2" :max="1000"
+                                   controls-position="right" style="width: 100%" />
+                </el-form-item>
+              </el-col>
+            </el-row>
+          </div>
+        </el-form>
+
         <el-divider content-position="left">{{ t('patrol.cfg.notify') }}</el-divider>
         <el-form-item :label="t('patrol.cfg.notifyEnabled')">
           <el-switch v-model="form.notify.enabled" />
@@ -758,6 +792,11 @@ const form = reactive({
   max_records: 2000,
   timeout_seconds: 30,
   notify: { enabled: false, feishu_url: '', min_would_block: 1, max_items: 10 },
+  // 形状阈值：IPS 未阻断 / WAF 放行两条规则共用同一组维度（页面可调）
+  thresholds: {
+    ips_observed: { targets: 3, ports: 4, domains: 3, hits: 8 },
+    waf_observed: { targets: 3, ports: 4, domains: 3, hits: 8 },
+  },
   clear_feishu: false,
 })
 const detailVisible = ref(false)
@@ -781,17 +820,23 @@ const coverageDetail = computed(() => {
   return parts.join(' · ') || t('patrol.coverage.desc')
 })
 
-// IPS「告警未阻断」的诊断：候选卡片的提示行。IPS 有误报，单条告警不判，
+// 形状阈值：两条规则用同一组维度，页面按行渲染，键名与后端 SHAPE_RULES 一致
+const SHAPE_RULES = ['ips_observed', 'waf_observed']
+
+// 形状规则（IPS 未阻断 / WAF 放行）的诊断：这两条规则要求「铺开」才判，
 // 所以候选为 0 时必须让人分清「本轮真没攻击」和「有告警但没铺开」。
-const ipsObserve = computed(() => {
-  const d = summary.value.ips_observe
-  return d && d.records ? d : null
-})
-const ipsNearMiss = computed(() => (summary.value.ips_observe?.near_miss || []).map(
-  (n) => t('patrol.stat.ipsNearMiss', {
-    ip: n.ip, n: n.observed, targets: n.targets, ports: n.ports, domains: n.domains,
+const shapeNotes = computed(() => (summary.value.shape_observe
+  ? Object.entries(summary.value.shape_observe)
+  : []
+).filter(([, d]) => d && d.records).map(([key, d]) => ({
+  key,
+  text: t('patrol.shape.note', {
+    name: d.name, n: d.records, ips: d.ips, judged: d.judged,
   }),
-))
+  details: (d.near_miss || []).map((n) => t('patrol.shape.nearMiss', {
+    ip: n.ip, n: n.observed, targets: n.targets, ports: n.ports, domains: n.domains,
+  })),
+})))
 
 // 规则名由后端给出（r.name 已是可读中文），本地只维护「处置预判」枚举
 const RULE_TYPE = {
@@ -953,6 +998,10 @@ async function openConfig() {
         min_would_block: cfg.notify?.min_would_block ?? 1,
         max_items: cfg.notify?.max_items ?? 10,
       },
+      // 后端永远回全量四维（缺项补默认），这里直接覆盖；老后端没有该字段时保留默认
+      thresholds: Object.fromEntries(Object.entries(form.thresholds).map(([key, dims]) => [
+        key, { ...dims, ...(cfg.thresholds?.[key] || {}) },
+      ])),
       clear_feishu: false,
     })
     cfgTokenSet.value = !!cfg.token_set
@@ -981,6 +1030,10 @@ function draftPayload() {
     max_records: form.max_records,
     timeout_seconds: form.timeout_seconds,
     notify: { ...form.notify },
+    thresholds: {
+      ips_observed: { ...form.thresholds.ips_observed },
+      waf_observed: { ...form.thresholds.waf_observed },
+    },
   }
   if (form.clear_feishu) payload.clear_feishu = true
   if (form.mcp_token) payload.mcp_token = form.mcp_token
@@ -1095,4 +1148,10 @@ onMounted(async () => {
 .notify-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--el-color-info); }
 .notify-dot.ok { background: var(--el-color-success); }
 .notify-dot.skip { background: var(--el-color-warning); }
+/* 形状规则诊断：候选为 0 时说明「有告警但没铺开」，而不是让人以为没攻击 */
+.shape-note { display: flex; flex-wrap: wrap; gap: 8px; }
+.shape-chip { font-size: 12px; color: var(--el-text-color-secondary); background: var(--el-fill-color-light); border: 1px dashed var(--el-border-color); border-radius: 12px; padding: 2px 10px; cursor: help; }
+.shape-form-row { padding: 8px 0 2px; border-bottom: 1px dashed var(--el-border-color-lighter); }
+.shape-form-row:last-child { border-bottom: none; }
+.shape-form-title { font-size: 12px; font-weight: 600; color: var(--el-text-color-regular); margin-bottom: 6px; }
 </style>

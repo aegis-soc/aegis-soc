@@ -237,3 +237,49 @@ def test_run_patrol_uses_saved_config(client, auth_headers, monkeypatch):
     assert summary["mcp"]["url"] == "https://saved.lab/api/mcp"
     assert summary["mcp"]["config_source"] == "db"
     assert summary["streams"][0]["stream_id"] == "s-ips"
+
+
+# ---------------------------------------------------------------- 形状阈值（页面可配）
+def test_thresholds_default_partial_and_clamped(client):
+    """阈值：默认值可读、局部提交只改提交的维度、非法值回默认。"""
+    with SessionLocal() as db:
+        cfg = patrol_settings.load(db, base=settings)
+        assert cfg.thresholds["ips_observed"] == {
+            "targets": 3, "ports": 4, "domains": 3, "hits": 8}
+        assert cfg.thresholds["waf_observed"] == cfg.thresholds["ips_observed"]
+
+        saved = patrol_settings.save(db, {
+            "thresholds": {"ips_observed": {"targets": 5, "hits": 20}},
+        }, operator="admin")
+        need = saved.thresholds["ips_observed"]
+        assert (need["targets"], need["hits"]) == (5, 20)
+        assert need["ports"] == 4        # 没提交的维度保持原值
+        assert saved.thresholds["waf_observed"]["targets"] == 3   # 另一条不受影响
+
+        # 0 / 越界都不接受：阈值变 0 会让规则变成「全判」，比配错更危险
+        bad = patrol_settings.save(db, {
+            "thresholds": {"waf_observed": {"hits": 0, "ports": 9999}},
+        }, operator="admin")
+        assert bad.thresholds["waf_observed"]["hits"] == 8
+        assert bad.thresholds["waf_observed"]["ports"] == 4
+        assert bad.thresholds["ips_observed"]["targets"] == 5   # 前一次保存不被冲掉
+
+
+def test_api_thresholds_roundtrip_and_rule_text(client, auth_headers):
+    """接口往返 + 规则说明里的门槛必须是**生效值**（页面调了 3→7 要看得到）。"""
+    saved = client.put("/api/v1/patrols/config", headers=auth_headers, json={
+        "thresholds": {"ips_observed": {"targets": 7, "hits": 30}},
+    })
+    assert saved.status_code == 200
+    data = saved.json()["data"]
+    assert data["thresholds"]["ips_observed"]["targets"] == 7
+    assert data["thresholds"]["ips_observed"]["hits"] == 30
+
+    again = client.get("/api/v1/patrols/config", headers=auth_headers).json()["data"]
+    assert again["thresholds"]["ips_observed"]["targets"] == 7
+
+    rules = client.get("/api/v1/patrols/rules", headers=auth_headers).json()["data"]["ip"]
+    ips = next(r for r in rules if r["key"] == "ips_observed")
+    assert "≥7 目标 IP" in ips["threshold"] and "≥30 条" in ips["threshold"]
+    waf = next(r for r in rules if r["key"] == "waf_observed")
+    assert "≥3 目标 IP" in waf["threshold"]          # WAF 仍用默认值
