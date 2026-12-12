@@ -27,7 +27,7 @@
     </div>
 
     <el-row :gutter="12">
-      <el-col :span="6" v-for="card in kpiCards" :key="card.key">
+      <el-col :span="8" v-for="card in kpiCards" :key="card.key">
         <el-card shadow="never" class="kpi-card">
           <div class="kpi-num" :class="card.tone">{{ card.value }}</div>
           <div class="kpi-label">{{ card.label }}</div>
@@ -37,27 +37,21 @@
     </el-row>
 
     <el-row :gutter="12" style="margin-top: 12px">
-      <el-col :span="12">
+      <el-col :span="10">
         <el-card shadow="never">
           <template #header><span>{{ t('edge.actionChart') }}</span></template>
           <div ref="actionChartEl" class="chart-box"></div>
           <el-empty v-if="!actionData.length" :description="t('lba.report.noData')" />
         </el-card>
       </el-col>
-      <el-col :span="12">
+      <el-col :span="14">
         <el-card shadow="never">
-          <template #header><span>{{ t('edge.severityChart') }}</span></template>
-          <div ref="severityChartEl" class="chart-box"></div>
-          <el-empty v-if="!severityData.length" :description="t('lba.report.noData')" />
+          <template #header><span>{{ t('edge.trendChart') }}</span></template>
+          <div ref="trendChartEl" class="chart-box"></div>
+          <el-empty v-if="!trendData.length" :description="t('lba.report.noData')" />
         </el-card>
       </el-col>
     </el-row>
-
-    <el-card shadow="never" style="margin-top: 12px">
-      <template #header><span>{{ t('edge.trendChart') }}</span></template>
-      <div ref="trendChartEl" class="trend-box"></div>
-      <el-empty v-if="!trendData.length" :description="t('lba.report.noData')" />
-    </el-card>
 
     <el-card shadow="never" style="margin-top: 12px">
       <template #header>
@@ -165,13 +159,10 @@ const kpiCards = computed(() => {
       hint: proxyCount > 0 ? t('edge.kpi.srcIpsHint', { n: proxyCount }) : '' },
     { key: 'action', value: Object.keys(ov.action_breakdown || {}).length,
       label: t('edge.kpi.actions') },
-    { key: 'sev', value: Object.keys(ov.severity_breakdown || {}).length,
-      label: t('edge.kpi.severities') },
   ]
 })
 
 const actionData = computed(() => toChartData(overview.value.action_breakdown))
-const severityData = computed(() => toChartData(overview.value.severity_breakdown))
 const trendData = computed(() => (overview.value.trend || []).map((x) => ({ hour: x.hour, value: x.count })))
 
 function toChartData(breakdown) {
@@ -198,10 +189,8 @@ function ruleHint(row) {
 
 const PIE_COLORS = ['#5470c6', '#91cc75', '#fac858', '#ee6666', '#73c0de', '#3ba272', '#fc8452']
 let actionChart = null
-let severityChart = null
 let trendChart = null
 const actionChartEl = ref(null)
-const severityChartEl = ref(null)
 const trendChartEl = ref(null)
 
 function renderPie(el, instance, data) {
@@ -240,7 +229,6 @@ function renderTrend(el, instance, data) {
 async function renderCharts() {
   await nextTick()
   actionChart = renderPie(actionChartEl.value, actionChart, actionData.value)
-  severityChart = renderPie(severityChartEl.value, severityChart, severityData.value)
   trendChart = renderTrend(trendChartEl.value, trendChart, trendData.value)
 }
 
@@ -267,7 +255,7 @@ async function blockIp(ip) {
 }
 
 function onResize() {
-  actionChart?.resize(); severityChart?.resize(); trendChart?.resize()
+  actionChart?.resize(); trendChart?.resize()
 }
 
 // /analysis/:module 是同一路由只换 params，组件实例会被复用、onMounted 不再触发。
@@ -277,7 +265,7 @@ onMounted(load)
 onMounted(() => window.addEventListener('resize', onResize))
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize)
-  actionChart?.dispose(); severityChart?.dispose(); trendChart?.dispose()
+  actionChart?.dispose(); trendChart?.dispose()
 })
 watch(() => overview.value, () => { renderCharts() })
 </script>
@@ -289,8 +277,8 @@ watch(() => overview.value, () => { renderCharts() })
 .sub { font-size: 13px; color: #606266; margin-top: 6px; }
 .top-actions { display: flex; align-items: center; gap: 12px; }
 .kpi-card { text-align: center; }
+/* 动作饼图与趋势图同排：两者高度一致，卡片底部才对齐 */
 .chart-box { height: 260px; }
-.trend-box { height: 240px; }
 .window-desc { color: #909399; font-size: 12px; margin: 8px 4px 12px; }
 .kpi-num { font-size: 28px; font-weight: 600; line-height: 1.3; }
 .kpi-num.danger { color: #f56c6c; }

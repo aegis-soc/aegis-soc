@@ -14,7 +14,7 @@
 | 取回归一化 | `_fetch_stream()` 内 `_apply_field_mapping()` 把厂商字段名反写回契约字段，之后所有分析只读契约字段 |
 | 必填校验 | `required_fields` + `validate_required_fields()`：`ts`/`src_ip` 为阻断项，其余按源给建议 |
 
-因此边界分析报表只读 `src_ip`/`action`/`severity` 三个契约字段，不关心厂商原始列名。
+因此边界分析报表只读 `src_ip`/`action`/`dst_ip`/`rule`/`threat_type`/`url`/`ts` 这些契约字段，不关心厂商原始列名。**`severity` 不在其列**：它在 IPS/WAF 真机实测 0/20（占位符 `-`），又不是契约必填，据此画的「严重级别分布」永远是空的或全是 unknown，已于 2026-12-12 取消。
 
 ## 2. 为什么会新建预聚合表
 
@@ -34,7 +34,7 @@
 | `requests` | 事件数，按事件键去重（跨轮重叠不虚增） |
 | `src_ips` | JSON `{攻击IP: count}`——攻击 IP 数与 Top IP |
 | `actions` | JSON `{action 原值: count}`——动作分类汇总（取契约字段原值，不强制归一） |
-| `severities` | JSON `{severity 原值: count}`——级别分布 |
+| `severities` | **已停写，列保留仅为老库兼容**：severity 在真机实测 0/20（占位符 `-`），字段本身不是契约必填，页面已取消「严重级别分布」 |
 | `ip_detail` | JSON `{IP: {d:目标IP, a:动作桶, c:攻击分类, r:规则名}}`——Top IP 的「打哪 / 拦没拦住 / 什么攻击」 |
 | `event_keys` | 事件去重键（封顶 1000） |
 | `last_active` | 桶内最新事件时间 |
@@ -53,7 +53,7 @@
 
 - `edge_streams(cfg)`：只采 `purpose` 含 `edge`、在 `EDGE_SOURCES=(ips,waf,nta)` 内、已启用的源；零信任由 LBA 采集器负责，不重复拉。
 - `_norm_records()`：`_fetch_stream` 已按 field_mapping 归一化，这里只读契约字段，坏行（无 IP）跳过。
-- `_merge_group()`：按 (源, 小时桶) 增量合并，事件键 `时间+IP+action+severity+rule` 去重。
+- `_merge_group()`：按 (源, 小时桶) 增量合并，事件键 `时间+IP+action+级别+rule` 去重（级别已不采集，键里取占位常量 `unknown`，**保持与历史键一致**，否则升级后重叠窗口的老记录会被当成新事件再计一次）。
 - `run_collect()`：逐源采集，单源失败不影响其他源；被截断时回溯补拉（最多 10 轮）。
 
 ## 5. 报表口径 `edge_analysis.py`
@@ -65,7 +65,6 @@
 | `requests_total` | 窗口内桶 `requests` 之和 |
 | `src_ip_count` | 跨桶 `src_ips` 键去重数 |
 | `action_breakdown` | 跨桶 `actions` 按值累加，降序 |
-| `severity_breakdown` | 跨桶 `severities` 按值累加，降序 |
 | `top_ips` | `src_ips` 计数降序 Top 10（只含真实攻击源），每项带 `dst_ips` / `actions` / `categories` / `rules` |
 | `proxy_ips` | `proxy_ips` 计数降序 Top 10——未配可信代理网段时无法还原的私网代理源，单列展示、不进攻击榜 |
 | `proxy_ip_count` | 待还原代理源去重数；与 `src_ip_count` 口径不同，页面 KPI 会单独提示 |

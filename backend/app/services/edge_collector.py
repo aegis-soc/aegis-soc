@@ -7,7 +7,9 @@
 - 只采 ``purpose`` 含 ``edge`` 且已配置 stream_id 的源——「按用途标记」扩展：
   新设备接入后，在数据源页勾选「边界分析」用途即自动出现采集与菜单。
 - 聚合维度：``src_ips``（攻击 IP 计数）、``actions``（契约 action 原值汇总）、
-  ``severities``（severity 原值汇总），全部取字段映射后的平台契约字段。
+  ``ip_detail``（目标 IP / 动作桶 / 攻击分类，只给 Top 200 IP），全部取字段映射后
+  的平台契约字段。``severities`` 列保留但不写（老库兼容）：severity 在真机实测
+  0/20，页面已取消「严重级别分布」，继续累加只是空转。
 - 增量语义同 LBA：水位 = 已合并记录最大 seen_at，每轮 [watermark-OVERLAP, now]，
   重叠窗口靠 ``event_keys`` 去重，迟到记录不丢、边界重复不重计。
 """
@@ -78,10 +80,16 @@ def _bucket_of(seen_at: datetime) -> datetime:
 
 
 def _event_key(rec: dict[str, Any]) -> str:
-    """事件去重键：时间+源IP+动作+级别，跨轮重复可识别。"""
+    """事件去重键：时间+源IP+动作+级别+规则名，跨轮重复可识别。
+
+    级别已不再采集（真机 0/20，页面取消该图），这里用 ``rec.get("severity") or
+    "unknown"`` 取值——**保持与历史键完全一致的字符串**，否则升级后重叠窗口里的
+    老记录会被当成新事件再计一次（2 分钟内条数虚增）。
+    """
     raw = "|".join([
         str(int(rec["seen_at"].timestamp() * 1000)),
-        rec["src_ip"], rec["action"], rec["severity"], str(rec.get("rule") or ""),
+        rec["src_ip"], rec["action"], str(rec.get("severity") or "unknown"),
+        str(rec.get("rule") or ""),
     ])
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:32]
 
@@ -92,8 +100,8 @@ def _norm_records(records: list[dict[str, Any]], fallback: datetime,
     """原始记录 → 边界分析视图：只保留聚合需要的契约字段，坏行跳过。
 
     ``_fetch_stream`` 已按 field_mapping 把厂商字段反写回契约字段，这里只读
-    ``src_ip`` / ``dst_ip`` / ``action`` / ``severity`` / ``ts`` / ``url`` /
-    ``rule``，不关心原始列名。
+    ``src_ip`` / ``dst_ip`` / ``action`` / ``ts`` / ``url`` / ``rule`` /
+    ``threat_type``，不关心原始列名。
 
     IP 口径走 ``ip_verdict.display_ip``（C 方案）：配可信代理网段时用判定
     推导的真实客户端计数；没配时私网代理源标 ``proxy_ip`` 单列，不进攻击榜。
@@ -115,7 +123,6 @@ def _norm_records(records: list[dict[str, Any]], fallback: datetime,
             record, patrol.FIELD_ALIASES["timestamp"])
         seen_at = patrol._parse_time(time_text, fallback)
         action = str(patrol._first(record, patrol.FIELD_ALIASES["action"]) or "").strip()[:64]
-        severity = str(patrol._first(record, patrol.FIELD_ALIASES["severity"]) or "").strip()[:32]
         rule = str(patrol._first(record, patrol.FIELD_ALIASES["rule"]) or "").strip()[:128]
         dst_ip = str(patrol._first(record, patrol.FIELD_ALIASES["dst_ip"]) or "").strip()[:45]
         url = str(patrol._first(record, patrol.FIELD_ALIASES["url"]) or "").strip()[:512]
@@ -126,7 +133,7 @@ def _norm_records(records: list[dict[str, Any]], fallback: datetime,
         out.append({
             "seen_at": seen_at, "src_ip": src_ip,
             "proxy_ip": src_ip if is_proxy else "",
-            "action": action or "unknown", "severity": severity or "unknown",
+            "action": action or "unknown",
             "rule": rule,
             "dst_ip": dst_ip,
             "act": _action_bucket(patrol.normalize_action(action, value_map)),
@@ -166,7 +173,6 @@ def _merge_group(db: Session, source_code: str, bucket: datetime,
     src_ips = _load_json(row.src_ips, {})
     proxy_ips = _load_json(getattr(row, "proxy_ips", None), {})
     actions = _load_json(row.actions, {})
-    severities = _load_json(row.severities, {})
     detail = _load_json(getattr(row, "ip_detail", None), {})
     requests_delta = 0
     last_active = row.last_active
@@ -186,8 +192,6 @@ def _merge_group(db: Session, source_code: str, bucket: datetime,
             src_ips[ip] = src_ips.get(ip, 0) + 1
             _bump_detail(detail, ip, rec)
         actions[rec["action"]] = actions.get(rec["action"], 0) + 1
-        if rec["severity"] and rec["severity"] != "unknown":
-            severities[rec["severity"]] = severities.get(rec["severity"], 0) + 1
         if rec["seen_at"] > last_active:
             last_active = rec["seen_at"]
 
@@ -204,7 +208,6 @@ def _merge_group(db: Session, source_code: str, bucket: datetime,
     row.src_ips = _fit_json(src_ips)
     row.proxy_ips = _fit_json(proxy_ips)
     row.actions = _fit_json(actions)
-    row.severities = _fit_json(severities)
     row.ip_detail = _fit_json(_trim_detail(detail, src_ips))
     row.event_keys = _fit_json(keys[-KEYS_CAP:])
     row.last_active = max(row.last_active, last_active)

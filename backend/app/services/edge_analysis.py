@@ -3,8 +3,11 @@
 口径（2026-12-03 用户确认）：
 - 四个窗口 1h/24h/7d/30d 全部只读本地预聚合，不打 Graylog（秒开、不 timeout）；
 - 表空/采集器未跑 → source=store_empty，前端提示「数据生成中」；
-- 统计维度：攻击源 IP 数、action 原值分类汇总、severity 分布、请求总量、
-  按小时趋势、Top 攻击 IP（带目标 IP / 动作三分 / 攻击分类，可一键加黑）。
+- 统计维度：攻击源 IP 数、action 原值分类汇总、请求总量、按小时趋势、
+  Top 攻击 IP（带目标 IP / 动作三分 / 攻击分类，可一键加黑）。
+- 不出「严重级别分布」：severity 在 IPS/WAF 真机实测 0/20（占位符 ``-``），
+  字段本身不是契约必填，画出来的图永远是空的或全是 unknown，只会误导。
+  级别该由设备自己表达，平台不猜（2026-12-12 用户决定）。
 """
 from __future__ import annotations
 
@@ -140,14 +143,12 @@ def overview(db: Session | None = None, source_code: str = "", range_key: str = 
         src_ips: dict[str, int] = {}
         proxy_ips: dict[str, int] = {}
         actions: dict[str, int] = {}
-        severities: dict[str, int] = {}
         trend: dict[str, int] = {}
         requests = 0
         for row in rows:
             ips = _load_json(row.src_ips, {})
             proxies = _load_json(getattr(row, "proxy_ips", None), {})
             acts = _load_json(row.actions, {})
-            sevs = _load_json(row.severities, {})
             # 小时桶整体纳入（含边界桶）。明细存在桶级，无法按事件时间精确裁剪；
             # 宁可多算一小时也不漏攻击 IP，与页面「保守不放过」口径一致。
             delta = row.requests
@@ -158,8 +159,6 @@ def overview(db: Session | None = None, source_code: str = "", range_key: str = 
                 proxy_ips[ip] = proxy_ips.get(ip, 0) + int(cnt)
             for act, cnt in acts.items():
                 actions[act] = actions.get(act, 0) + int(cnt)
-            for sev, cnt in sevs.items():
-                severities[sev] = severities.get(sev, 0) + int(cnt)
             bucket_key = row.bucket.strftime("%Y-%m-%d %H:00")
             trend[bucket_key] = trend.get(bucket_key, 0) + delta
 
@@ -181,7 +180,6 @@ def overview(db: Session | None = None, source_code: str = "", range_key: str = 
             "requests_total": requests,
             "src_ip_count": len(src_ips),
             "action_breakdown": dict(sorted(actions.items(), key=lambda kv: -kv[1])),
-            "severity_breakdown": dict(sorted(severities.items(), key=lambda kv: -kv[1])),
             "top_ips": top_ips,
             "proxy_ips": top_proxy_ips,        # 待还原代理源，单列展示不进攻击榜
             "proxy_ip_count": len(proxy_ips),

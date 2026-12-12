@@ -719,7 +719,9 @@ class EdgeEventHourly(Base):
     - ``proxy_ips``：JSON {代理IP: count}——未配可信代理网段时无法还原的私网源，
       单列展示、不进攻击榜（C 方案降级分支）；
     - ``actions``：JSON {动作值: count}——取契约字段 action 原值汇总；
-    - ``severities``：JSON {级别: count}——按 severity 原值汇总；
+    - ``severities``：**已停写，列保留仅为老库兼容**。severity 在 IPS/WAF 真机
+      实测 0/20（占位符 ``-``），字段本身不是契约必填，页面已取消「严重级别
+      分布」——图永远是空的或全是 unknown，只会误导。老数据不迁移、不清理。
     - ``ip_detail``：JSON {IP: {d: {目标IP: count}, a: {动作桶: count},
       c: {攻击类别: count}, r: {规则名: count}}}——Top 源 IP 的「打哪、拦没拦住、
       是什么攻击」三个维度。键名压到一个字母是为了塞进同一行：30 天窗口下

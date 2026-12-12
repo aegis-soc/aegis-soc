@@ -35,20 +35,24 @@ def _rec(ip, seen_at, action="block", severity="high"):
 
 
 def test_norm_records_reads_contract_fields():
-    """字段映射后的契约字段 src_ip/action/severity 被正确归一。"""
+    """字段映射后的契约字段 src_ip/action/dst_ip 被正确归一。
+
+    severity 不再进归一结果：真机 0/20，页面已取消「严重级别分布」。
+    """
     records = [
         {"src_ip": "8.8.8.8", "ts": "2026-12-03 17:30:00",
-         "action": "block", "severity": "high"},
+         "action": "block", "severity": "high", "dst_ip": "10.0.0.5"},
         {"src_ip": "", "action": "block"},  # 无 IP 的坏行跳过
     ]
     out = edge_collector._norm_records(records, NOW)
     assert len(out) == 1
     assert out[0]["src_ip"] == "8.8.8.8"
-    assert out[0]["action"] == "block" and out[0]["severity"] == "high"
+    assert out[0]["action"] == "block" and out[0]["dst_ip"] == "10.0.0.5"
+    assert "severity" not in out[0]
 
 
 def test_merge_dedupes_overlapping_batches(db):
-    """两轮重叠：重复事件不重计；src_ips/actions/severities 按原值汇总。"""
+    """两轮重叠：重复事件不重计；src_ips/actions 按原值汇总。"""
     base = NOW - timedelta(minutes=3)
     recs = [_rec("8.8.8.8", base + timedelta(seconds=i)) for i in range(3)]
     recs.append(_rec("1.1.1.1", base + timedelta(seconds=50), action="alert", severity="low"))
@@ -57,7 +61,8 @@ def test_merge_dedupes_overlapping_batches(db):
     assert row.requests == 4
     assert json.loads(row.src_ips) == {"8.8.8.8": 3, "1.1.1.1": 1}
     assert json.loads(row.actions) == {"block": 3, "alert": 1}
-    assert json.loads(row.severities) == {"high": 3, "low": 1}
+    # severities 已停写（真机 0/20、页面取消该图）：新桶不再累加，列留空
+    assert row.severities is None
 
     # 第二轮完全重叠 + 1 条新增：重复的 skip，新增计数
     more = [_rec("8.8.8.8", base + timedelta(seconds=i)) for i in range(3)]
@@ -70,7 +75,7 @@ def test_merge_dedupes_overlapping_batches(db):
 
 
 def test_overview_reads_store_only(db, monkeypatch):
-    """报表只读本地预聚合，聚合出攻击IP/动作/级别/趋势/Top IP。"""
+    """报表只读本地预聚合，聚合出攻击IP/动作/趋势/Top IP（不再出级别分布）。"""
     from app.services import lba
     monkeypatch.setattr(edge_analysis, "utcnow", lambda: NOW)
     recs = [_rec("8.8.8.8", NOW - timedelta(minutes=10) + timedelta(seconds=i))
@@ -84,7 +89,8 @@ def test_overview_reads_store_only(db, monkeypatch):
     assert ov["requests_total"] == 4
     assert ov["src_ip_count"] == 2
     assert ov["action_breakdown"] == {"block": 3, "alert": 1}
-    assert ov["severity_breakdown"] == {"high": 3, "low": 1}
+    # 严重级别分布已取消：severity 在真机实测 0/20，空图只会误导
+    assert "severity_breakdown" not in ov
     assert ov["top_ips"][0]["ip"] == "8.8.8.8" and ov["top_ips"][0]["count"] == 3
     assert len(ov["trend"]) >= 1
 
