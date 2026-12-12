@@ -5,6 +5,13 @@
 ## [Unreleased]
 
 ### 修复
+- **值映射保存后消失（真根因）**：`LogSourceUpdate` 入参模型里没有 `value_mapping`，
+  pydantic 默认忽略未声明字段 —— 页面填完点保存拿到 200，库里一个键都没写，
+  抽屉重开一片空白、列表「映射」列永远是 0。`ip_whitelist` 同病（PUT 也不接收），
+  探针白名单一直只活在前端。两个字段补进 schema。
+  这类「页面能填、接口收不到、库里没有」的三段静默失效，单侧测试永远看不出来：
+  新增 `tests/test_log_sources_api.py` 做 JSON 往返，并加一条
+  `UPDATABLE ⊆ LogSourceUpdate.model_fields` 的对齐断言，下次漏字段直接红。
 - **值映射「配了不生效」**：`value_mapping` 是 `{字段: {原始值: 标准词}}` 两层结构，
   边界采集却把整份结构直接递给 `normalize_action`，`.get("1")` 永远落空 —— 绿盟 IPS
   配了 `1→observe / 3→block`，边界页动作三分仍然全落「未知」。巡检侧自己取了
@@ -22,6 +29,8 @@
   存在不生效的组时整列标橙。值映射的字段下拉收窄为 `action`——采集与巡检只读
   `value_mapping["action"]`，配在 `waf_action` / `severity` 名下不会生效，抽屉里
   同步红字警告（设备列名叫 `waf_action` 时，先在字段映射里指到 `action`）。
+  「+ 添加字段」默认带 `action`；保存前自查「填了原始值但字段/标准值为空」的行，
+  这类行会被当非法项丢弃——静默丢一条比报错更难查。
 
 ### 变更
 - **边界分析取消「严重级别分布」**：IPS / WAF / 态感三个分析页不再画该图，KPI 同步

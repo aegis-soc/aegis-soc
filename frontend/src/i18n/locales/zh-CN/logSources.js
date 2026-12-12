@@ -150,6 +150,8 @@ export default {
     vmAddField: '添加字段',
     vmHint: '厂商动作枚举 → 平台标准词表（observe=仅告警 audit=审计 block=阻断 ban=封禁 pass=放行 reject=拒绝）。规则只认标准值，换厂商只改这里，不用改规则。数字枚举（如绿盟 IPS 的 1/3/6/8）必须在这里显式配置',
     vmInert: '⚠ 字段名不是 action，这组映射不会被采集与巡检读取——请把字段改成 action（设备列名叫 waf_action 时，先在「字段映射」里指到 action，原始值仍填设备真实取值）',
+    vmNoField: '有 {n} 组值映射填了原始值但字段为空（应选 action），这些行保存后会被丢弃',
+    vmNoCanon: '有 {n} 组值映射填了原始值但标准值为空，这些行保存后会被丢弃',
     mapFoot: '列表的「映射」列可查看已保存的配置：上行为字段映射条数，下行为值映射条数；橙色表示存在不生效的组。',
     ipWhitelist: 'IP 白名单',
     whitelistHint: '每行一个 IP，命中的地址不进巡检候选（如监控探针 180.184.86.192）',

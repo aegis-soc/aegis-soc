@@ -150,6 +150,8 @@ export default {
     vmAddField: 'Add field',
     vmHint: 'Vendor action enum → canonical vocabulary (observe/audit/block/ban/pass/reject). Rules only recognise canonical values; switching vendors only requires editing here. Numeric enums (e.g. NSFOCUS IPS 1/3/6/8) must be configured explicitly',
     vmInert: '⚠ Field is not action, so neither collection nor patrol reads this group — rename the field to action (if the device column is called waf_action, map it to action under Field mapping first; keep the raw value as the device emits it)',
+    vmNoField: '{n} value-mapping group(s) have raw values but no field (should be action); those rows will be dropped on save',
+    vmNoCanon: '{n} value-mapping group(s) have raw values but no canonical value; those rows will be dropped on save',
     mapFoot: 'The Mapping column on the list shows what is saved: top row = field mappings, bottom row = value mappings; amber means a group that never takes effect.',
     ipWhitelist: 'IP whitelist',
     whitelistHint: 'One IP per line; whitelisted addresses are excluded from patrol candidates (e.g. monitoring probes)',

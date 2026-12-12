@@ -610,6 +610,11 @@ class LogSourceUpdate(BaseModel):
     required_fields: list[str] | None = None
     optional_fields: list[str] | None = None
     field_mapping: dict[str, str] | None = None
+    # 值映射：{平台字段: {原始值: 标准词}}。schema 里漏了这个字段时，pydantic 会
+    # 静默丢弃——页面提示「保存成功」，库里什么都没变，抽屉重开一片空白。
+    # 字段映射与白名单同病，一起补（2026-12-12 用户报「值映射加了不显示」）。
+    value_mapping: dict[str, dict[str, str]] | None = None
+    ip_whitelist: list[str] | None = None
     # 日志性质：alert / access。页面本来就在传，但 schema 一直没接——传了被
     # 静默丢掉，勾选「访问类」save 成功却什么都没变，正是最容易误判的那种失效。
     log_nature: str | None = Field(default=None, max_length=16)

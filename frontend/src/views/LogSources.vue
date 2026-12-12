@@ -359,7 +359,7 @@
                 + {{ t('logSources.form.vmAddValue') }}
               </el-button>
             </div>
-            <el-button size="small" @click="form.value_mapping.push({ field: '', rows: [{ raw: '', canon: '' }] })">
+            <el-button size="small" @click="form.value_mapping.push({ field: 'action', rows: [{ raw: '', canon: '' }] })">
               + {{ t('logSources.form.vmAddField') }}
             </el-button>
             <div class="form-hint">{{ t('logSources.form.vmHint') }}</div>
@@ -937,6 +937,20 @@ async function saveMcp() {
 
 async function save() {
   if (!drawer.row) return
+  // 值映射先自查：字段为空（下拉 allow-create 输入后没回车确认）或标准值没选的行，
+  // 后端会当非法项丢弃。静默丢一条比报错更难查——用户以为保存了，重开就没了。
+  const groups = form.value_mapping || []
+  const noField = groups.filter((g) => !(g.field || '').trim()
+    && (g.rows || []).some((r) => (r.raw || '').trim())).length
+  const noCanon = groups.filter((g) => (g.field || '').trim()
+    && (g.rows || []).some((r) => (r.raw || '').trim() && !(r.canon || '').trim())).length
+  if (noField || noCanon) {
+    const parts = []
+    if (noField) parts.push(t('logSources.form.vmNoField', { n: noField }))
+    if (noCanon) parts.push(t('logSources.form.vmNoCanon', { n: noCanon }))
+    ElMessage.warning(parts.join('；'))
+    return
+  }
   saving.value = true
   try {
     const mapping = {}
