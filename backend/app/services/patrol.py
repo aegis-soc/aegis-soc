@@ -258,6 +258,11 @@ RULES: dict[str, tuple[str, int, str]] = {
     # union select / <script> / ${jndi: 出现在参数里，没有任何正常业务解释。
     # 代价是误报面更大，所以特征走组合匹配 + 两次解码，见 url_payload.py。
     "web_attack_payload": ("URL 攻击载荷", 5, "参数里出现 SQL 注入 / XSS / 命令执行等载荷，单条即事件（设备可能放行了）。前提是这条流真的取到了 URL（或查询串）列——没取到就无从判起"),
+    # 后门文件名：比载荷更硬的一档。参数里的载荷可能是试探（扫描器乱打），访问
+    # ``shell.php`` 只有两种解释——在找后门入口，或这台机器已经被留过后门。
+    # 与 scan_* 的分工：那四条看「探了多少」，这条看「请求的是不是后门本体」，
+    # 一条就够；与 STRONG_PATHS（.env / .git）也分开，处置含义不同。
+    "webshell_access": ("WebShell 访问", 5, "请求已知后门文件名（shell.php / cmd.jsp / c99.php / 1.php…），单条即判。文件名+后缀双条件，泛名只认站点根"),
     # 跨窗规则：单窗永远不达标，靠 patrol_ip_round 的 1h/24h 累计才看得见。
     # 这三条是「慢速攻击」的唯一出口——把攻击速率压到每窗 4 条即可躲过全部单窗阈值。
     "slow_scan": ("慢速扫描（跨窗）", 5, "24 小时内在多个窗口持续低频命中，累计条数超阈值"),
@@ -341,6 +346,7 @@ RULE_THRESHOLDS: dict[str, str] = {
     "scan_dir_bruteforce": f"同类 ≥{SCAN_PATHS_MIN} 条不同路径",
     "scan_db_panel": f"≥{SCAN_DB_PANELS_MIN} 个不同数据库面板",
     "web_attack_payload": "命中 1 条载荷特征即算",
+    "webshell_access": "请求 1 个别名为已知后门的文件即算",
     "slow_scan": f"24h 累计 ≥{SLOW_SCAN_HITS} 条且 ≥{SLOW_SCAN_ROUNDS} 轮",
     "slow_bruteforce": f"1h 内 REJECT 累计 ≥{SLOW_BF_REJECTS_1H}",
     "persistent_source": f"24h 出现 ≥{PERSIST_ROUNDS} 轮且 ≥{PERSIST_HITS} 条",
@@ -726,6 +732,8 @@ class Candidate:
     scan_paths: dict[str, set[str]] = field(default_factory=dict)   # 类别 → 不同路径
     scan_strong: set[str] = field(default_factory=set)              # 强特征路径（证据串）
     scan_db_panels: set[str] = field(default_factory=set)           # 数据库面板产品族
+    # 已知 WebShell 文件名（url_probe.webshell_of 命中）：单条即判，独立一条规则。
+    webshell_paths: set[str] = field(default_factory=set)
     severity: int = 0
     first_seen: datetime | None = None
     last_seen: datetime | None = None
@@ -1085,6 +1093,10 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
             panel = url_probe.db_panel_of(path)
             if panel:
                 candidate.scan_db_panels.add(panel)
+            shell = url_probe.webshell_of(path)
+            if shell:
+                candidate.webshell_paths.add(shell)
+                candidate.note("webshell_access", f"{shell} · {path}")
             strong = url_probe.strong_path(path, full_url)
             if strong:
                 candidate.scan_strong.add(strong)
@@ -1159,6 +1171,10 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
             candidate.rule_counts["scan_db_panel"] = len(candidate.scan_db_panels)
             for panel in sorted(candidate.scan_db_panels):
                 candidate.note("scan_db_panel", panel)
+        # 后门文件名：命中数即计数值。证据在循环里按「文件名 · 路径」记（带目录
+        # 才看得出是上传目录还是站点根），这里只结算计数，不重复记一遍。
+        if candidate.webshell_paths:
+            candidate.rule_counts["webshell_access"] = len(candidate.webshell_paths)
         # 载荷规则：命中数即计数值（单条已足够，不要求频次）
         if candidate.payload_hits:
             candidate.rule_counts["web_attack_payload"] = len(candidate.payload_hits)

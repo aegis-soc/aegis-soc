@@ -776,7 +776,7 @@ const RULE_TYPE = {
   slow_scan: 'warning', slow_bruteforce: 'warning', persistent_source: 'warning',
   scan_sensitive_file: 'danger', scan_multi_vector: 'danger',
   scan_dir_bruteforce: 'warning', scan_db_panel: 'warning',
-  web_attack_payload: 'danger',
+  web_attack_payload: 'danger', webshell_access: 'danger',
 }
 const DECISION_TYPE = {
   would_block: 'danger', skipped_whitelist: 'info',

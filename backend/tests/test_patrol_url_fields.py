@@ -104,3 +104,48 @@ def test_payload_rule_skips_access_streams():
     rec["_stream"] = "ZTNA"
     candidates = _build([rec])
     assert "web_attack_payload" not in _keys(candidates)
+
+
+# ------------------------------------------------- WebShell 文件名（webshell_access）
+def test_webshell_filename_is_single_hit():
+    """单条 ``/shell.php`` 就进候选——这是原先「看见了也不报」的缺口。"""
+    candidates = _build([_record(r_url="/shell.php")])
+    rule = _rule(candidates, "webshell_access")
+    assert rule["count"] == 1
+    assert rule["weight"] == 5
+    assert rule["desc"] and rule["threshold"]
+    assert rule["evidence"] == ["shell.php · /shell.php"]
+
+
+def test_webshell_in_upload_dir_and_case_insensitive():
+    """上传目录里的后门才是真场景；设备常把路径大小写混着记。"""
+    candidates = _build([_record(r_url="/upload/2024/SHELL.PHP")])
+    assert _rule(candidates, "webshell_access")["evidence"] == [
+        "shell.php · /upload/2024/shell.php"]
+
+
+def test_webshell_other_extensions():
+    for path in ("/cmd.jsp", "/webshell.aspx", "/c99.php"):
+        candidates = _build([_record(ip="8.8.7.9", r_url=path)])
+        assert "webshell_access" in _keys(candidates), f"{path} 应命中"
+
+
+def test_business_filenames_are_not_webshells():
+    """``conn.php`` / ``upload.php`` / ``system.php`` 是正常业务文件名，一个都不能判。"""
+    for path in ("/conn.php", "/upload.php", "/upfile.php", "/system.php",
+                 "/test.php", "/shell.php.bak", "/index.php"):
+        candidates = _build([_record(ip="8.8.7.8", r_url=path)])
+        assert "webshell_access" not in _keys(candidates), f"{path} 不该判"
+
+
+def test_short_shell_names_only_at_site_root():
+    """``1.php`` 是经典后门名，但 ``/upload/1.php`` 可能是正常上传产物。"""
+    assert "webshell_access" in _keys(_build([_record(ip="8.8.7.7", r_url="/1.php")]))
+    assert "webshell_access" not in _keys(
+        _build([_record(ip="8.8.7.6", r_url="/upload/1.php")]))
+
+
+def test_webshell_rule_needs_no_query_column():
+    """WAF 的 r_url 只有路径也要能判——这条规则不能依赖参数列。"""
+    candidates = _build([_record(r_url="/hack.php")])
+    assert "webshell_access" in _keys(candidates)

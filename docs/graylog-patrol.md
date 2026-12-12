@@ -95,6 +95,7 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 | `scan_multi_vector` | 多向量扫描 | 同 IP 命中 ≥ 3 个探测器类别，且含配置或备份类 | 4 |
 | `scan_dir_bruteforce` | 目录爆破 | 同一源 IP 对同一类别探测大量不同路径 | 4 |
 | `web_attack_payload` | URL 攻击载荷 | 参数里出现 SQL 注入 / XSS / 命令执行等载荷特征，**单条即判** | 5 |
+| `webshell_access` | WebShell 访问 | 请求已知后门文件名（`shell.php` / `cmd.jsp` / `c99.php` / 根目录 `1.php`…），**单条即判** | 5 |
 
 字段名通过 `FIELD_ALIASES`（`backend/app/services/patrol.py`）匹配，例如源 IP 依次尝试
 `src_ip / source_ip / client_ip / remote_addr / srcaddr / attacker_ip / sip / ip`。
@@ -212,6 +213,29 @@ url_query / args`，**裸 `query` 收在末位**——它正是复核字段默�
 **为什么不判零信任流**：零信任是全量访问日志（`log_nature=access`），主体是账号；
 按 IP 判载荷会把办公出口 NAT 后面所有人的历史都拖成候选。这条规则只对告警类流
 （IPS / WAF / 态感）生效。
+
+## 4.4 WebShell 文件名（`webshell_access`，单条即判）
+
+单独一条规则，不并进 `script` 类别——那个类别只在「多向量扫描」（≥3 类）里参与，
+单条 `/shell.php` 凑不够类别数，等于看见了也不报警。而 webshell 文件名的处置含义
+与扫描不同：`.env` 泄露是配置问题，`shell.php` 可能意味着这台机器已经被留过后门，
+要按入侵事件查。
+
+**判据只有文件名 + 后缀**（不看参数，WAF 上本来就取不到），分两档控制误报：
+
+| 档 | 名单 | 适用范围 |
+|---|---|---|
+| 特征名 | `shell` `cmd` `eval` `exec` `assert` `passthru` `spy` `phpspy` `webshell` `backdoor` `hack` `hacker` `xiaoma` `dama` `c99` `r57` `b374k` `wso` `1ndex` `bypass`… | 任意目录（上传目录里的 `shell.php` 更不是巧合） |
+| 极短泛名 | `1` `2` `3` `4` `5` `x` `xx` `abc` `id` `qq` `test2` | **仅站点根**，`/upload/1.php` 可能是正常上传产物 |
+
+后缀限定 php / phtml / jsp / jspx / asp / aspx / cer 等动态脚本，`.bak` 之类不判。
+
+**刻意排除的“看似后门、实为业务”**：`conn.php`（数据库连接）、`upfile.php` /
+`upload.php`（上传处理器）、`system.php`（部分 CMS 系统设置页）。单条即判的规则里，
+这类名字收一个就够毁掉整条规则的可用性。
+
+**证据**：`shell.php · /upload/2024/shell.php` —— 文件名与完整路径一起给，才看得出
+是站点根被扫，还是上传目录里已经落了文件。
 
 **误报边界**（都有测试兜着）：搜索框里打 `select`、下载带 `../report.pdf` 单个相对
 路径、外链跳转，均不命中；URL 短于 8 字符不判；单 URL 最多记 5 条命中。

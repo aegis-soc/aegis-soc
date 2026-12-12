@@ -166,6 +166,38 @@ STRONG_PATHS: tuple[str, ...] = (
     "/web.config", "/web-inf/web.xml", "/meta-inf/context.xml",
 )
 
+# ---------------------------------------------- WebShell 文件名（单条即判，独立规则）
+# 与上面的 STRONG_PATHS 分开：这里是「后门本体」，不是「配置泄露」。单独成规则是
+# 因为两者的处置含义不同——.env 泄露要找开发改配置，shell.php 可能意味着这台机器
+# 已经被拿下过，要按入侵事件查。
+#
+# 为什么不合并进 ``script`` 类别：那只是「多向量扫描」的一个类别，单条 `/shell.php`
+# 凑不够类别数，等于看见了也不报警。而 webshell 文件名本身几乎没有正常业务解释。
+#
+# 精度怎么守：**名 + 后缀**双条件，且分两档——
+# - 特征名（shell / cmd / eval / c99 …）任意目录都算，因为业务不会把页面叫 eval.php；
+# - 极短泛名（1.php / x.php …）只算站点根，``/upload/1.php`` 可能是正常上传产物。
+# 刻意不收的「看着像后门、其实是业务」的名字：``conn.php``（数据库连接）、
+# ``upfile.php`` / ``upload.php``（上传处理器）、``system.php``（部分 CMS 的系统设置页）
+# ——单条即判的规则里，这类名字一个就够毁掉整条规则的可用性。
+WEBSHELL_EXTS: frozenset[str] = frozenset({
+    "php", "php3", "php4", "php5", "phtml", "pht",
+    "jsp", "jspx", "jspf", "asp", "aspx", "ashx", "asa", "cer",
+})
+
+WEBSHELL_NAMES: frozenset[str] = frozenset({
+    # 国际通用家族
+    "c99", "r57", "b374k", "wso", "wso2", "1ndex", "priv8", "bypass",
+    # 一句话 / 小马
+    "shell", "cmd", "eval", "exec", "assert", "passthru",
+    "spy", "phpspy", "webshell", "web_shell", "backdoor", "hack", "hacker",
+    "xiaoma", "dama",
+})
+
+WEBSHELL_ROOT_NAMES: frozenset[str] = frozenset({
+    "1", "2", "3", "4", "5", "x", "xx", "xxx", "abc", "id", "qq", "test2",
+})
+
 STRONG_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^/\.env(\.[a-z0-9_-]+)*$", re.I),
     re.compile(r"^/(www|web|wwwroot|website|site|htdocs|public_html|backup|bak|db|"
@@ -328,6 +360,33 @@ def strong_path(path: str, url: str = "") -> str:
     query = query_of(url)
     if query and any(p.search(query) for p in STRONG_QUERY):
         return f"{path}?{query[:48]}"
+    return ""
+
+
+def webshell_of(path: str) -> str:
+    """命中已知 WebShell 文件名时返回该文件名（作证据），否则返回空串。
+
+    只看**文件名 + 后缀**，不看参数：``/shell.php`` 与 ``/shell.php?cmd=id`` 是
+    同一个后门，参数在 WAF 上本来就取不到（``r_url`` 只有路径）。
+
+    两档精度：
+    - 特征名（``shell`` / ``eval`` / ``c99`` …）任意目录都算——业务不会把页面叫
+      ``eval.php``，上传目录里出现 ``shell.php`` 更不是巧合；
+    - 极短泛名（``1.php`` / ``x.php`` …）只算**站点根**，``/upload/1.php`` 可能是
+      正常上传产物，算进来会让所有带上传功能的业务站被误判。
+    """
+    norm = normalize_path(path)
+    if not norm or "." not in norm:
+        return ""
+    stem, _, ext = norm.rpartition(".")
+    ext = ext.lower()
+    if ext not in WEBSHELL_EXTS:
+        return ""
+    name = stem.rsplit("/", 1)[-1]
+    if name in WEBSHELL_NAMES:
+        return f"{name}.{ext}"
+    if norm.count("/") == 1 and name in WEBSHELL_ROOT_NAMES:
+        return f"{name}.{ext}"
     return ""
 
 

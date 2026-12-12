@@ -73,7 +73,7 @@ Graylog/ElastAlert ──▶ POST /alerts/* ──▶ engines/policy.py 处置�
 
 ② 日志巡检链路（定时只读）
 beat(60s 唤醒) ──▶ run_patrol ──▶ 按配置间隔真跑 ──▶ mcp_client 拉三流日志
-  ──▶ 字段归一(field_mapping→value_mapping→内置别名) ──▶ L1 规则聚合(17 条 IP + 4 条账号)
+  ──▶ 字段归一(field_mapping→value_mapping→内置别名) ──▶ L1 规则聚合(18 条 IP + 4 条账号)
   ──▶ 闸门预判(白名单>已封>重复>would_block) ──▶ PatrolRun/Candidate 落库
 
 ③ LBA 行为分析链路（定时预聚合 + 页面秒开）
@@ -217,7 +217,7 @@ Graylog 原始列 → ① field_mapping(平台字段→厂商列, 页面可配)
 
 > 设计要点：**数字枚举（如绿盟 IPS action 1/3/8）必须显式配置 value_mapping，不做启发式猜测**；时间列解析与巡检/LBA 同口径（ts → FIELD_ALIASES['timestamp'] 别名兜底），避免列名出入导致全部记录兜底成当前时间。
 
-**L1 规则表（17 条 IP 规则 + 4 条账号规则，`RULES` / `ACCOUNT_RULES`）**：
+**L1 规则表（18 条 IP 规则 + 4 条账号规则，`RULES` / `ACCOUNT_RULES`）**：
 
 | key | 名称 | 触发条件 |
 |---|---|---|
@@ -234,6 +234,7 @@ Graylog 原始列 → ① field_mapping(平台字段→厂商列, 页面可配)
 | scan_dir_bruteforce | 目录爆破 | 同类 ≥ 6 条不同路径 |
 | scan_db_panel | 数据库面板扫描 | ≥ 2 个不同面板产品 |
 | web_attack_payload | URL 攻击载荷 | 参数含 sqli/xss/rce 载荷特征，**单条即判**（`url_payload.py`） |
+| webshell_access | WebShell 访问 | 请求已知后门文件名（`url_probe.webshell_of`），**单条即判**；泛名只认站点根 |
 | slow_scan / slow_bruteforce / persistent_source | 跨窗慢速 | 24h 累计条数/轮次、1h REJECT 累计（`patrol_ip_round`） |
 | ip_multi_account | 同源多账号 | 一个源 IP 对 ≥ 5 个账号发起访问（访问类唯一 IP 侧信号） |
 

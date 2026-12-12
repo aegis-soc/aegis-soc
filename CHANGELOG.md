@@ -23,9 +23,17 @@
     `summary.notify` 不影响 `run.status`。默认关闭，阈值与「最多列出」可配。
   - 测试：新增 `test_url_payload.py` / `test_patrol_evidence.py` /
     `test_patrol_notify.py` / `test_patrol_api.py` / `test_patrol_url_fields.py`，
-    704 passed。
+    710 passed。
 
 ### 修复
+### 新增（续）
+- **`webshell_access`：WebShell 文件名单条即判**（第 18 条 IP 规则）：请求
+  `shell.php` / `cmd.jsp` / `c99.php` / 根目录 `1.php` 这类后门文件名，一条就进候选。
+  原先只在 `script` 类别里参与「多向量扫描」，单条命中等于看见了也不报。
+  精度分两档：特征名任意目录都算，极短泛名（`1.php` / `x.php`）只认站点根；
+  刻意排除 `conn.php` / `upload.php` / `upfile.php` / `system.php` 这些业务文件名。
+  证据给「文件名 · 完整路径」，看得出是根目录被扫还是上传目录已落文件。
+
 ### 已知缺口
 - **WAF 上的参数级载荷判不了**（2026-12-13 现场确认）：这台 WAF 的 `r_url` 只有
   路径、不含 `?参数`，也没有参数列可取。于是 `web_attack_payload` 在 WAF 流上只能
