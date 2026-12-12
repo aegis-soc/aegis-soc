@@ -61,6 +61,18 @@
             <template v-if="(summary.ignored_non_public ?? 0) > 0">
               · {{ t('patrol.stat.invalidHint', { n: summary.ignored_non_public }) }}
             </template>
+            <!-- IPS 未阻断口径：候选为 0 时要能分清「没攻击」还是「没达标」 -->
+            <el-tooltip v-if="ipsObserve" placement="top">
+              <template #content>
+                <div style="margin-bottom: 4px">{{ t('patrol.stat.ipsObserveHint') }}</div>
+                <div v-for="line in ipsNearMiss" :key="line">{{ line }}</div>
+              </template>
+              <span class="stat-hint ips-note">
+                · {{ t('patrol.stat.ipsObserve',
+                      { n: ipsObserve.records, ips: ipsObserve.ips,
+                        judged: ipsObserve.judged }) }}
+              </span>
+            </el-tooltip>
           </div>
         </div>
         <div class="stat-card">
@@ -768,6 +780,18 @@ const coverageDetail = computed(() => {
   if (missed.length) parts.push(t('patrol.coverage.missed', { streams: missed.join(' / ') }))
   return parts.join(' · ') || t('patrol.coverage.desc')
 })
+
+// IPS「告警未阻断」的诊断：候选卡片的提示行。IPS 有误报，单条告警不判，
+// 所以候选为 0 时必须让人分清「本轮真没攻击」和「有告警但没铺开」。
+const ipsObserve = computed(() => {
+  const d = summary.value.ips_observe
+  return d && d.records ? d : null
+})
+const ipsNearMiss = computed(() => (summary.value.ips_observe?.near_miss || []).map(
+  (n) => t('patrol.stat.ipsNearMiss', {
+    ip: n.ip, n: n.observed, targets: n.targets, ports: n.ports, domains: n.domains,
+  }),
+))
 
 // 规则名由后端给出（r.name 已是可读中文），本地只维护「处置预判」枚举
 const RULE_TYPE = {

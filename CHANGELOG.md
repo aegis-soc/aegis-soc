@@ -26,6 +26,28 @@
     710 passed。
 
 ### 修复
+### 变更
+- **`ips_observed` 判定口径收紧：不再「有告警就判未阻断」**（真实数据反馈）：
+  IPS 本身有误报（过期签名、策略放宽、正文里碰巧像攻击的字符），凭一条
+  `action=observe` 就列进候选，第一屏全是噪音，真该封的多点攻击反而被挤下去。
+  新口径要求**至少一个维度铺开**才判：≥3 个目标 IP（横向/网段扫描）、
+  ≥4 个目标端口（端口扫描）、≥3 个目标域名（多站点探测）、同窗口 ≥8 条
+  （高频持续）——四者取「或」，因为攻击形状本来就不同。都不达标就一条规则都不记，
+  候选不产生（跨窗留痕照旧，慢速累计还能把它捞回来）。证据首行直接写达标维度
+  （如「多端口：4 个 · 22, 80, 443, 3389」），值班员一眼看到「凭什么封」。
+  配套：IPS 默认复核字段补 `dst_domain`，`dst_domain` 进 `OPTIONAL_PRIORITY`
+  第 ② 档（行为判定），否则多域名维度永远判不出来。
+- **口径收紧不是「看不见」**：巡检摘要新增 `ips_observe` 诊断
+  （`records / ips / judged / near_miss`），候选卡片上多一行「IPS 未阻断 N 条 /
+  M 个源 IP，K 个因铺开达标」，悬停列出未达标 IP 的「条数 · 目标 · 端口 · 域名」。
+  否则口径收紧后页面只剩一个「候选 0」，人分不清是没攻击还是阈值定高了。
+  增补测试：`test_single_ips_alert_is_not_a_candidate` /
+  `test_ips_observe_triggers_on_any_spread_dimension`（四维参数化）/
+  `test_ips_observe_below_every_threshold_is_silent` / `test_ips_diag_tells_why_nothing_hit`，
+  717 passed。
+- **`waf_observed` 仍是单条即判**（用户只点了 IPS）：WAF 的「放行/仅记录」
+  同样有误报面，是否也改成「多点/高频」待现场数据确认后再动。
+
 ### 新增（续）
 - **`webshell_access`：WebShell 文件名单条即判**（第 18 条 IP 规则）：请求
   `shell.php` / `cmd.jsp` / `c99.php` / 根目录 `1.php` 这类后门文件名，一条就进候选。

@@ -221,7 +221,7 @@ Graylog 原始列 → ① field_mapping(平台字段→厂商列, 页面可配)
 
 | key | 名称 | 触发条件 |
 |---|---|---|
-| ips_observed | IPS 告警未阻断 | IPS 动作=observe/audit 且 severity∉(1,2) |
+| ips_observed | IPS 告警未阻断（多点/高频） | 动作=observe/audit 且 severity∉(1,2)，**并且** ≥3 目标 IP / ≥4 端口 / ≥3 域名 / 同窗 ≥8 条（任一）；单条告警不判 |
 | waf_observed | WAF 放行/仅记录 | WAF 动作=observe/pass |
 | waf_reject | WAF 拒绝高频 | 同 IP REJECT ≥ 5 |
 | bruteforce_login | 登录爆破 | 同 IP 登录页 REJECT ≥ 10 |
@@ -244,6 +244,10 @@ Graylog 原始列 → ① field_mapping(平台字段→厂商列, 页面可配)
 （命中的路径 / 载荷片段 / XFF 原值 / 账号列表）按规则分桶存进 `patrol_candidate.evidence`，
 展开行即可核对。巡检结束可写一条汇总告警（`source_system=patrol`）并推飞书卡片，
 `ioc_candidates` 留空以避免二次封禁；推送失败只记 `summary.notify`，不影响本轮结果。
+
+`ips_observed` 特殊：**采集在循环内，判定在循环后**（多目标 IP / 多端口 / 多域名 / 高频取「或」），
+因为 IPS 告警有误报，单条不构成信号。摘要另带 `ips_observe = {records, ips, judged, near_miss}`，
+用于在「候选 0」时区分「没攻击」与「没达标」，便于按现场数据调阈值。
 
 **闸门预判顺序**：白名单 → 已封存在 → 重复（repeat_hours 默认 24h）→ would_block。内网/保留地址（`ipaddress.is_global`）不计候选仅计数。单轮候选上限 200。
 

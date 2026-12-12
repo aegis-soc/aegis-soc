@@ -82,7 +82,7 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 
 | key | 名称 | 判据 | 权重 |
 |---|---|---|---|
-| `ips_observed` | IPS 告警未阻断 | `action` 属于 alert/allow/pass 且严重度不是 1–2 | 3 |
+| `ips_observed` | IPS 告警未阻断（多点/高频） | 动作=observe/audit、严重度∉(1,2)，**且至少一个维度铺开**：≥3 个目标 IP / ≥4 个端口 / ≥3 个域名 / 本窗口 ≥8 条。**单条告警不算**——IPS 本身有误报 | 3 |
 | `waf_observed` | WAF 放行/仅记录 | `action` 属于 pass/log/monitor | 2 |
 | `waf_reject` | WAF 拒绝高频 | 同 IP ≥ 5 次 REJECT/窗口 | 3 |
 | `bruteforce_login` | 登录爆破 | 同 IP 登录页 REJECT ≥ 10 次/窗口 | 3 |
@@ -100,6 +100,35 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 字段名通过 `FIELD_ALIASES`（`backend/app/services/patrol.py`）匹配，例如源 IP 依次尝试
 `src_ip / source_ip / client_ip / remote_addr / srcaddr / attacker_ip / sip / ip`。
 新设备字段不一致时**只改这张表**，不动规则逻辑。
+
+### 4.1 为什么 IPS 单条告警不判「未阻断」
+
+IPS 的 `observe` / `audit` 动作本来就会落在误报上：一条过期签名、一次策略放宽、
+HTTP 正文里恰好出现像攻击的字符串，都会产出「有告警、未阻断」的日志。凭一条
+就判「IPS 漏拦、应封源 IP」，候选表会被误报填满，真正该封的多点攻击反而排在后面。
+
+所以 `ips_observed` 只做**采集**，判定在循环后按「铺开的形状」做，四者取**或**：
+
+| 维度 | 阈值 | 对应的攻击形状 |
+|---|---|---|
+| 目标 IP 数 | `IPS_OBSERVE_TARGETS_MIN = 3` | 横向移动 / 网段扫描 |
+| 目标端口数 | `IPS_OBSERVE_PORTS_MIN = 4` | 端口扫描 |
+| 目标域名数 | `IPS_OBSERVE_DOMAINS_MIN = 3` | 多站点探测 / 爬取 |
+| 本窗口条数 | `IPS_OBSERVE_HITS_MIN = 8` | 高频持续打（单点但很凶） |
+
+四个维度都取自设备字段：`dst_ip` / `dst_port` / `dst_domain`（别名池按
+`FIELD_ALIASES["dst_ip" / "dst_port" / "domain"]` 匹配）。**设备不给这些列就判不出来**——
+目标 IP/端口已在 IPS 默认复核字段里，域名是新增的（`DEFAULT_OPTIONAL["ips"]`），
+列名不同请在数据源页做字段映射。
+
+都不达标时：不进候选，但**留痕照旧**（`patrol_ip_round`），慢速攻击靠 24h 累计的
+`slow_scan` / `persistent_source` 补回来。单条高置信告警（明确的后门访问、注入载荷）
+由 `webshell_access` / `web_attack_payload` 单条即判，不依赖这条规则。
+
+**可核对性**：巡检摘要带 `summary.ips_observe = {records, ips, judged, near_miss}`，
+候选卡片显示「IPS 未阻断 N 条 / M 个源 IP，K 个因铺开达标」，悬停列出未达标 IP 的
+「条数 · 目标 · 端口 · 域名」。调阈值时先看这一行，不要靠「候选 0」猜。
+诊断只用于展示与调参，不参与判定。
 
 ## 4.2 URL 扫描特征（IPS / WAF / 态感共用）
 

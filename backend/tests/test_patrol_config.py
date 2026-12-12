@@ -212,18 +212,26 @@ def test_run_patrol_uses_saved_config(client, auth_headers, monkeypatch):
             # 时间戳必须落在本轮窗口内：巡检按新增区间裁剪掉取数重叠段，
             # 陈旧时间戳（设备时钟漂移）会被裁掉——这是有意行为，见
             # test_patrol_history.test_clip_drops_overlap_but_keeps_unparsable。
+            #
+            # 四条日志打四个端口：IPS 告警未阻断改成「多点/高频」口径之后，
+            # 单条 observe 不再进候选（IPS 本身有误报），这里用端口扫描的
+            # 形状只是为了验证「用保存的配置真的取到数并产出候选」这条链路。
             ts = utcnow().strftime("%Y-%m-%dT%H:%M:%S.000Z")
-            return {"messages": [{"message": {
-                "_id": "m1", "timestamp": ts,
-                "fields": {"src_ip": "45.33.20.10", "action": "alert", "severity": 5,
-                           "rule_name": "sql-injection"},
-            }}]}
+            return {"messages": [
+                {"message": {
+                    "_id": f"m{i}", "timestamp": ts,
+                    "fields": {"src_ip": "45.33.20.10", "action": "alert",
+                               "severity": 5, "rule_name": "sql-injection",
+                               "dst_ip": "10.0.0.5", "dst_port": port},
+                }}
+                for i, port in enumerate(("22", "80", "443", "3389"))
+            ]}
 
     monkeypatch.setattr(patrol, "build_client", lambda *a, **k: FakeClient())
 
     run = client.post("/api/v1/patrols/run", headers=auth_headers).json()["data"]
     assert run["status"] == "ok"
-    assert run["fetched"] == 1
+    assert run["fetched"] == 4
     assert run["candidate_count"] == 1
     summary = run["summary"]
     assert summary["mcp"]["url"] == "https://saved.lab/api/mcp"

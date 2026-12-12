@@ -276,22 +276,97 @@ def test_ip_whitelist_skips_candidates():
     assert ignored == 0              # 也不计入非公网（语义不同）
 
 
-def test_value_mapping_drives_ips_rule():
-    """绿盟 IPS：action=1 仅告警 → observe 触发未拦截规则；action=3 阻断 → 不触发。"""
+def test_single_ips_alert_is_not_a_candidate():
+    """单条 IPS 告警**不**进候选。
+
+    这是用户实测反馈的回归：IPS 告警本身有误报（过期签名、策略放宽、正文里
+    碰巧像攻击），凭一条 action=observe 就判「未阻断」会把候选表塞满噪音。
+    """
     now = utcnow()
     maps = {"IPS": {"action": {"1": "observe", "3": "block", "8": "ban"}}}
-    items = [patrol._flatten(graylog_message(f"n{i}", "45.33.20.70", action="1",
-             extra={"threat_type": "exploit"})) for i in range(2)]
+    items = [patrol._flatten(graylog_message("n0", "45.33.20.70", action="1",
+             extra={"dst_ip": "10.0.0.5", "dst_port": "80"}))]
+    items[0]["_stream"] = "IPS"
+    candidates, _ = patrol.build_candidates(items, now, action_maps=maps)
+    assert candidates == []
+
+
+def test_value_mapping_drives_ips_rule():
+    """绿盟 IPS：action=1 仅告警 → 多端口铺开后触发未阻断规则；action=3 阻断 → 不触发。"""
+    now = utcnow()
+    maps = {"IPS": {"action": {"1": "observe", "3": "block", "8": "ban"}}}
+    ports = ["22", "80", "443", "3389"]
+    items = [patrol._flatten(graylog_message(
+                 f"n{i}", "45.33.20.70", action="1",
+                 extra={"dst_ip": "10.0.0.5", "dst_port": port}))
+             for i, port in enumerate(ports)]
     for item in items:
         item.setdefault("_stream", "IPS")
     candidates, _ = patrol.build_candidates(items, now, action_maps=maps)
-    assert candidates[0].rule_counts["ips_observed"] == 2
-    blocked = [patrol._flatten(graylog_message(f"n{i}", "45.33.20.71", action="3"))
-               for i in range(2)]
+    assert candidates[0].rule_counts["ips_observed"] == 4
+    blocked = [patrol._flatten(graylog_message(f"n{i}", "45.33.20.71", action="3",
+               extra={"dst_ip": "10.0.0.5", "dst_port": port}))
+               for i, port in enumerate(ports)]
     for item in blocked:
         item.setdefault("_stream", "IPS")
     candidates, _ = patrol.build_candidates(blocked, now, action_maps=maps)
     assert candidates == []          # 已阻断不进候选
+
+
+@pytest.mark.parametrize("dimension", ["targets", "ports", "domains", "hits"])
+def test_ips_observe_triggers_on_any_spread_dimension(dimension):
+    """四个维度取「或」：只要一种形状铺开就提示封禁。
+
+    横向（多目标 IP）/ 端口扫描（多端口）/ 多站点（多域名）/ 高频持续，
+    每种都是独立成立的攻击形状，不能要求同时满足。
+    """
+    now = utcnow()
+    cases = {
+        # 3 个 target，条数 3（<8）、单端口、无域名 → 只有 targets 达标
+        "targets": [{"dst_ip": f"10.0.0.{n}", "dst_port": "80"} for n in range(3)],
+        # 4 个端口，条数 4、单目标、无域名 → 只有 ports 达标
+        "ports": [{"dst_ip": "10.0.0.5", "dst_port": p}
+                  for p in ("22", "80", "443", "3389")],
+        # 3 个域名，条数 3、单目标单端口 → 只有 domains 达标
+        "domains": [{"dst_ip": "10.0.0.5", "dst_port": "80",
+                     "dst_domain": f"site{n}.corp.example"} for n in range(3)],
+        # 8 条同目标同端口，其余维度都是 1 → 只有 hits 达标
+        "hits": [{"dst_ip": "10.0.0.5", "dst_port": "80"} for _ in range(8)],
+    }[dimension]
+    items = [dict({"src_ip": "45.33.20.80", "_stream": "IPS", "action": "observe",
+                   "severity": 4, "rule_name": "SQL Injection"}, **extra)
+             for extra in cases]
+    candidates, _ = patrol.build_candidates(items, now)
+    assert candidates, f"{dimension} 达标就该进候选"
+    assert candidates[0].rule_counts["ips_observed"] == len(cases)
+
+
+def test_ips_observe_below_every_threshold_is_silent():
+    """差一点达标就一条规则都不记：3 条告警打在同一个目标同一个端口。
+
+    真正的资产上正常会有零星告警，这正是误报的样子，不该进候选榜。
+    """
+    now = utcnow()
+    items = [{"src_ip": "45.33.20.81", "_stream": "IPS", "action": "observe",
+              "severity": 3, "rule_name": "Generic",
+              "dst_ip": "10.0.0.5", "dst_port": "80"} for _ in range(3)]
+    candidates, _ = patrol.build_candidates(items, now)
+    assert candidates == []
+
+
+def test_ips_diag_tells_why_nothing_hit():
+    """候选为 0 时页面要能说明「没达标」，否则口径收紧后就只剩一个 0。"""
+    now = utcnow()
+    diag = {"records": 0, "ips": 0, "judged": 0, "near_miss": []}
+    items = [{"src_ip": "45.33.20.82", "_stream": "IPS", "action": "observe",
+              "severity": 3, "rule_name": "Generic",
+              "dst_ip": "10.0.0.5", "dst_port": "80"} for _ in range(3)]
+    candidates, _ = patrol.build_candidates(items, now, ips_diag=diag)
+    assert candidates == []
+    assert diag["records"] == 3 and diag["ips"] == 1 and diag["judged"] == 0
+    near = diag["near_miss"][0]
+    assert near["ip"] == "45.33.20.82"
+    assert (near["targets"], near["ports"], near["domains"]) == (1, 1, 0)
 
 
 def test_gates_skip_whitelist_and_existing(client, monkeypatch):

@@ -20,6 +20,8 @@ body {
 .stat-label { font-size: 12px; color: #909399; }
 .stat-value { font-size: 26px; font-weight: 600; margin-top: 8px; line-height: 1; }
 .stat-hint { font-size: 11px; color: #c0c4cc; margin-top: 8px; }
+/* 可悬停的提示片段（如「IPS 未阻断 N 条」）：下划线点线表示有明细可展开 */
+.stat-hint .ips-note { cursor: help; text-decoration: underline dotted; }
 .mono { font-family: Consolas, Monaco, monospace; font-size: 12px; }
 .text-muted { color: #909399; }
 .login-wrap {

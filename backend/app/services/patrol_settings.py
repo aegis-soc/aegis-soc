@@ -76,8 +76,8 @@ DEFAULT_OPTIONAL: dict[str, list[str]] = {
     # IPS：告警本身就是已判定事件，缺的是「打谁、什么协议、进还是出」。
     # url 放进来是为了载荷规则（web_attack_payload）——设备给了 URL 才判得了；
     # 列名不叫 url（如 request_uri）时，在字段映射里指到 url。
-    "ips": ["direction", "rule_id", "dst_ip", "dst_port", "protocol", "src_port",
-            "url", "method", "query", "status_code", "content_type",
+    "ips": ["direction", "rule_id", "dst_ip", "dst_port", "dst_domain", "protocol",
+            "src_port", "url", "method", "query", "status_code", "content_type",
             "in_bytes", "out_bytes", "device_id", "site_id"],
     # WAF：方向与协议价值低（天生 inbound/http），会话与请求 ID 才是关联关键。
     "waf": ["session_id", "rule_id", "method", "query", "status_code",

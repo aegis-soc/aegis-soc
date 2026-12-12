@@ -65,12 +65,21 @@ def test_scan_evidence_is_paths_not_rule_name():
     assert any(".env" in e or ".git" in e for e in rule["evidence"])
 
 
-def test_open_observation_evidence_has_action():
-    candidates = _build([_record("8.8.4.10", stream="IPS", action="alert",
-                                 rule="SQL Injection")])
+def test_open_observation_evidence_names_the_spread():
+    """IPS 告警未阻断：证据必须先说「铺开到什么程度」，再说动作原值。
+
+    单条告警不构成候选（IPS 有误报），所以这里用 4 个端口的端口扫描形状触发。
+    """
+    records = [_record("8.8.4.10", stream="IPS", action="alert",
+                       rule="SQL Injection") for _ in range(4)]
+    for port, record in zip(("22", "80", "443", "3389"), records):
+        record["dst_ip"] = "10.0.0.5"
+        record["dst_port"] = port
+    candidates = _build(records)
     rule = next(r for r in candidates[0].rules_payload() if r["key"] == "ips_observed")
-    assert rule["evidence"], "IPS 告警未阻断要说明动作原值"
-    assert "action=" in rule["evidence"][0]
+    assert rule["evidence"], "IPS 告警未阻断要说明凭什么判"
+    assert any("多端口" in e for e in rule["evidence"]), "达标维度要写在证据最前面"
+    assert any("action=" in e for e in rule["evidence"]), "也要保留动作原值供核对"
 
 
 def test_rule_catalog_exposes_every_rule():

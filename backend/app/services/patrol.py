@@ -193,7 +193,9 @@ OPTIONAL_PRIORITY: tuple[str, ...] = (
     # ① 关联必需：丢了这个，"同源同窗"就只能靠 IP 猜
     "session_id", "auth_result", "outcome", "direction", "rule_id",
     # ② 行为判定：决定能不能写参数级 / 横向 / 外联规则
-    "dst_ip", "dst_port", "src_port", "protocol", "method", "query",
+    # dst_domain 进这一档是因为 ips_observed 的多域名维度要读它——丢了这一列，
+    # 「一个源打了多个站点」这条形状就判不出来。
+    "dst_ip", "dst_port", "dst_domain", "src_port", "protocol", "method", "query",
     "status_code", "in_bytes", "out_bytes", "content_type",
     # ③ 只查证：提升研判质量，丢了不影响判定
     "app_protocol", "duration", "device_id", "site_id", "client_type",
@@ -239,7 +241,7 @@ def normalize_action(value: str, value_map: dict[str, str] | None = None) -> str
 # L1 规则表：key -> (中文名, 权重, 说明)
 # 全部是「告警类」规则：每条日志本身就是一次已判定事件，条数即风险强度。
 RULES: dict[str, tuple[str, int, str]] = {
-    "ips_observed": ("IPS 告警未阻断", 3, "IPS 侧动作是告警/审计，攻击未被拦下"),
+    "ips_observed": ("IPS 告警未阻断（多点/高频）", 3, "IPS 只告警未阻断，且攻击已铺开（多目标 IP / 多端口 / 多域名）或高频持续。单条告警不算——IPS 本身有误报"),
     "waf_observed": ("WAF 放行/仅记录", 2, "WAF 对攻击请求放行或仅记录"),
     "waf_reject": ("WAF 拒绝高频", 3, "同一 IP 窗口内被 WAF 多次 REJECT，建议拉黑"),
     "bruteforce_login": ("登录爆破", 3, "同一 IP 高频访问登录页被 WAF 拒绝"),
@@ -308,6 +310,26 @@ SCAN_CATEGORIES_MIN = 3    # 窗口内命中的探测器类别数（且必须含
 SCAN_PATHS_MIN = 6         # 同一类别内的不同路径数（目录爆破特征）
 SCAN_DB_PANELS_MIN = 2     # 不同数据库面板产品数（同一产品的子路径算一族）
 
+# ---- IPS 告警未阻断：判「铺开了多大」，不判「响了一声」----
+# 为什么要改口径（2026-12-12 实测反馈）：IPS 告警本身有误报——特征库里一条
+# 过期签名、设备策略放宽一次、HTTP 正文里恰好出现一段像攻击的字符，都会产出
+# 一条 action=observe 的日志。凭「有告警且未阻断」就判封禁，会让候选表被误报
+# 塞满，真正该封的多点攻击反而排在后面，值班员第一屏全是噪音。
+#
+# 新口径：单条 observe 不构成信号，必须**至少一个维度铺开**才提示封禁——
+#   ① 打了多个目标 IP（横向/网段扫描）
+#   ② 打了多个目标端口（端口扫描）
+#   ③ 打了多个目标域名（多站点探测/爬取）
+#   ④ 窗口内条数很多（高频持续打）
+# 四个条件取「或」：任一达标即算，因为四种攻击形状本来就不同。
+# 代价：单条高置信告警（如明确命中 getshell 特征）不再进候选——那是第一层
+# Graylog 规则与 web_attack_payload / webshell_access 的职责（单条即判在那边）。
+IPS_OBSERVE_TARGETS_MIN = 3   # 不同目标 IP 数
+IPS_OBSERVE_PORTS_MIN = 4     # 不同目标端口数
+IPS_OBSERVE_DOMAINS_MIN = 3   # 不同目标域名数
+IPS_OBSERVE_HITS_MIN = 8      # 窗口内同一源 IP 的未阻断告警条数
+IPS_OBSERVE_SET_CAP = 64      # 单维度集合上限：越过阈值即够判，不必把整轮存下来
+
 # ---- 跨窗留痕与多尺度阈值：解决「每 5 分钟只判这 5 分钟」的漏检 ----
 # 攻击者把速率压到每窗 4 条，就同时躲过 HIGH_FREQ(50) / WAF_REJECT(5) / BRUTE(10)，
 # 8 小时累计 384 条也不会触发任何一条。留痕表把「规则阈值之前的计数」存下来，
@@ -333,7 +355,8 @@ ACCOUNT_MAX_FINDINGS = 50        # 单轮最多输出的账号异常条数
 # 页面上的「×12」不带门槛，人分不清「刚好达标」和「远超阈值」，也就排不出
 # 处置优先级。数字全部取自上方的常量，改阈值时这里跟着改一处即可。
 RULE_THRESHOLDS: dict[str, str] = {
-    "ips_observed": "动作=告警/审计，且严重度≠1/2",
+    "ips_observed": (f"≥{IPS_OBSERVE_TARGETS_MIN} 目标 IP / ≥{IPS_OBSERVE_PORTS_MIN} 端口"
+                     f" / ≥{IPS_OBSERVE_DOMAINS_MIN} 域名 / ≥{IPS_OBSERVE_HITS_MIN} 条，任一满足"),
     "waf_observed": "动作=放行/仅记录",
     "waf_reject": f"窗口内 ≥{WAF_REJECT_THRESHOLD} 次 REJECT",
     "bruteforce_login": f"登录页 REJECT ≥{BRUTE_LOGIN_THRESHOLD} 次",
@@ -727,6 +750,13 @@ class Candidate:
     waf_rejects: int = 0     # WAF REJECT 计数
     brute_logins: int = 0    # 登录页 REJECT 计数
     spoofed: bool = False    # XFF 与来源 IP 不一致
+    # ---- IPS 告警未阻断（多维度聚合，循环后才判）----
+    # 为什么不逐条 add_rule：单条 observe 是误报的常态，必须看「铺开的形状」
+    # 才判。这四个计数器就是形状本身，阈值见 IPS_OBSERVE_*。
+    ips_observes: int = 0                                     # 未阻断告警条数
+    ips_targets: set[str] = field(default_factory=set)        # 不同目标 IP
+    ips_ports: set[str] = field(default_factory=set)          # 不同目标端口
+    ips_domains: set[str] = field(default_factory=set)        # 不同目标域名
     # ---- URL 扫描特征（只对告警类流累计；访问类 URL 是正常业务，不参与）----
     scan_categories: set[str] = field(default_factory=set)          # 命中的探测器类别
     scan_paths: dict[str, set[str]] = field(default_factory=dict)   # 类别 → 不同路径
@@ -932,6 +962,16 @@ def _url_prefix(url: str) -> str:
     return "/" + "/".join(segs[:2]) if segs else "/"
 
 
+def _remember(bucket: set[str], value: str, cap: int = IPS_OBSERVE_SET_CAP) -> None:
+    """把目标维度值收进集合，超过 ``cap`` 就不再增长。
+
+    越过阈值之后再多记已经没有判定价值，而未封顶的集合在一条打满整网段的
+    扫描流里会白占内存——判定要的是「有没有铺开」，不是「铺了多大」。
+    """
+    if value and len(bucket) < cap:
+        bucket.add(value)
+
+
 def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                      action_maps: dict[str, dict[str, dict[str, str]]] | None = None,
                      ip_whitelist: set[str] | None = None,
@@ -939,6 +979,7 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                      proxy_stats: dict[str, Any] | None = None,
                      stream_nature: dict[str, str] | None = None,
                      ledger: dict[str, dict[str, Any]] | None = None,
+                     ips_diag: dict[str, Any] | None = None,
                      ) -> tuple[list[Candidate], int]:
     """把「告警类」日志压成「IP -> 原因」；返回 (候选列表, 被忽略的非公网条数)。
 
@@ -1043,12 +1084,22 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         if rule_name and len(candidate.samples) < 3 and rule_name not in candidate.samples:
             candidate.samples.append(rule_name[:80])
 
-        # IPS 侧"未拦截"（告警/审计）本身就是缺口；严重度缺失（0）时也计入
+        # IPS 侧「未拦截」（告警/审计）只做**采集**，判定放到循环后：单条告警
+        # 可能是设备误报，必须看多目标 / 多端口 / 多域名 / 高频这四种形状才判。
+        # 低危（severity 1/2 = info/low）不计：设备自己都说不是事。
         if stream == "IPS" and action in {"observe", "audit"} and severity not in (1, 2):
-            candidate.add_rule("ips_observed")
-            candidate.note("ips_observed",
-                           f"{rule_name or '未给规则名'} · action={action}"
-                           + (f" · {url_value[:60]}" if url_value else ""))
+            candidate.ips_observes += 1
+            dst_ip = str(_first(record, FIELD_ALIASES["dst_ip"]) or "").strip()
+            dst_port = str(_first(record, FIELD_ALIASES["dst_port"]) or "").strip()
+            domain = str(_first(record, FIELD_ALIASES["domain"]) or "").strip().lower()
+            _remember(candidate.ips_targets, dst_ip)
+            _remember(candidate.ips_ports, dst_port)
+            _remember(candidate.ips_domains, domain)
+            if len(candidate.evidence.get("ips_observed", [])) < 3:
+                target = f"{dst_ip}:{dst_port}" if dst_ip and dst_port else (
+                    dst_ip or dst_port or "未给目标")
+                candidate.note("ips_observed",
+                               f"{rule_name or '未给规则名'} · action={action} · {target}")
         if stream == "WAF":
             if action in {"observe", "pass"}:
                 candidate.add_rule("waf_observed")
@@ -1147,6 +1198,34 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
             candidate.note("bruteforce_login", f"{candidate.brute_logins} 次登录页 REJECT · {candidate.brute_example or '无样本'}")
         if candidate.spoofed:
             candidate.add_rule("waf_spoofed")
+        # IPS 未阻断：四个维度取「或」——横向、端口扫描、多站点、高频是四种不同
+        # 的攻击形状，任一铺开就够判。**都不达标就一条规则都不记**，候选在这里
+        # 消失（留痕仍然发生，慢速累计还能把它捞回来），这正是「单条 IPS 告警
+        # 不进候选」的落点。
+        if candidate.ips_observes:
+            reasons: list[str] = []
+            if len(candidate.ips_targets) >= IPS_OBSERVE_TARGETS_MIN:
+                targets = sorted(candidate.ips_targets)[:3]
+                reasons.append(f"多目标 IP：{len(candidate.ips_targets)} 个 · "
+                               + " / ".join(targets))
+            if len(candidate.ips_ports) >= IPS_OBSERVE_PORTS_MIN:
+                ports = sorted(candidate.ips_ports,
+                               key=lambda p: (0, int(p)) if p.isdigit() else (1, p))
+                reasons.append(f"多端口：{len(candidate.ips_ports)} 个 · "
+                               + ", ".join(ports[:6]))
+            if len(candidate.ips_domains) >= IPS_OBSERVE_DOMAINS_MIN:
+                domains = sorted(candidate.ips_domains)[:3]
+                reasons.append(f"多域名：{len(candidate.ips_domains)} 个 · "
+                               + " / ".join(domains))
+            if candidate.ips_observes >= IPS_OBSERVE_HITS_MIN:
+                reasons.append(f"高频：窗口内 {candidate.ips_observes} 条未阻断告警")
+            if reasons:
+                candidate.rule_counts["ips_observed"] = candidate.ips_observes
+                # 达标维度写在证据最前面：值班员要第一眼看「凭什么封」。
+                # 占总条目的前几条样本（规则名 / 目标）仍然保留在后面。
+                samples = [e for e in candidate.evidence.get("ips_observed", [])
+                           if e not in reasons]
+                candidate.evidence["ips_observed"] = (reasons + samples)[:3]
         # URL 扫描特征：判「形状」，不判单条路径。四个条件各自独立：
         # ① 命中正常业务永不访问的文件（.env / .git/config / www.zip）；
         # ② 跨 ≥3 个类别且含敏感类。运维会点 /admin 和 /phpinfo.php，但不会去
@@ -1209,8 +1288,40 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
             continue
         candidates.append(candidate)
 
+    if ips_diag is not None:
+        ips_diag.update(_ips_diag_of(bucket))
     candidates.sort(key=lambda c: (c.severity, c.weight, c.hits), reverse=True)
     return candidates[:MAX_CANDIDATES], ignored_non_public
+
+
+def _ips_diag_of(bucket: dict[str, Candidate]) -> dict[str, Any]:
+    """IPS 未阻断规则的诊断：看到了多少条、多少源 IP 达标、多少没达标。
+
+    只用于页面提示与调阈值，**不参与判定**。没达标的那几个还要带上是哪个维度
+    差一点——「3 条 / 1 目标 / 1 端口」和「7 条 / 1 目标」是两种完全不同的调参
+    方向（前者要做多目标规则，后者只差一条）。
+    """
+    entries = []
+    for candidate in bucket.values():
+        if not candidate.ips_observes:
+            continue
+        entries.append({
+            "ip": candidate.ip,
+            "observed": candidate.ips_observes,
+            "targets": len(candidate.ips_targets),
+            "ports": len(candidate.ips_ports),
+            "domains": len(candidate.ips_domains),
+            "judged": "ips_observed" in candidate.rule_counts,
+        })
+    return {
+        "records": sum(e["observed"] for e in entries),
+        "ips": len(entries),
+        "judged": sum(1 for e in entries if e["judged"]),
+        "near_miss": sorted(
+            (e for e in entries if not e["judged"]),
+            key=lambda e: (-e["observed"], -e["targets"], -e["ports"]),
+        )[:5],
+    }
 
 
 def build_account_findings(items: list[dict[str, Any]], window_end: datetime,
@@ -2527,10 +2638,14 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
     natures = {str(s["name"]).upper(): str(s.get("log_nature") or "alert")
                for s in cfg.streams}
     ledger: dict[str, dict[str, Any]] = {}
+    # IPS 未阻断的诊断：本轮看到多少条、多少源 IP 达标进候选、多少没达标。
+    # 没有这个数字，口径收紧之后页面只会显示「候选 0」，人分不清是「真没攻击」
+    # 还是「阈值定高了」——调参全靠猜。
+    ips_diag: dict[str, Any] = {"records": 0, "ips": 0, "judged": 0, "near_miss": []}
     candidates, ignored_non_public = build_candidates(
         records, end, action_maps=action_maps, ip_whitelist=ip_whitelist,
         verdict_cfg=verdict_cfg, proxy_stats=proxy_stats, stream_nature=natures,
-        ledger=ledger)
+        ledger=ledger, ips_diag=ips_diag)
     # 访问类日志按账号研判（只提示，不产生 IP 封禁）
     account_findings, account_stats = build_account_findings(records, end, natures)
     access_streams = sorted(name for name, nature in natures.items() if nature == "access")
@@ -2646,6 +2761,8 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
                        "findings": account_stats["findings"]},
         },
         "ignored_non_public": ignored_non_public,
+        # IPS 未阻断口径的诊断：候选为 0 时人能分清「没攻击」还是「没达标」
+        "ips_observe": ips_diag,
         # 未配可信代理网段时无法还原的私网代理源：单列，不进 top_ips
         "proxy_unresolved": {
             "count": proxy_stats["count"],
