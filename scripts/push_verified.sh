@@ -44,14 +44,21 @@ if [ $RC -ne 0 ] && [ -n "${http_proxy:-}${https_proxy:-}${HTTP_PROXY:-}${HTTPS_
   printf '  %s（检测到代理变量，清掉直连重试一次）%s\n' "$DIM" "$OFF"
   OUT="$(push_no_proxy)"; RC=$?
   [ $RC -ne 0 ] && OUT="$OUT
-  （已试过：直连重试也失败——网络出口问题，不是凭据问题）"
+  （已试过：清代理直连重试也失败——若本机代理与直连都不通，是出口问题，不是凭据问题）"
 fi
 printf '%s\n' "$OUT" | sed 's/^/  /'
 [ $RC -eq 0 ] || die "git push 返回 $RC" "$(printf '%s\n' "$OUT" | tail -5)" 1
 
 # 2. 远端自己的说法才算数：先问 git，问不到再问 GitHub API
+#
+# 两条路都要试：有时只有代理能出去（今天的现场就是——直连 21s 超时，
+# 走注入代理 10s 通），有时只有直连能出去（代理返 CONNECT 502）。
+# 只试一条，就会把"能通"误判成"网络全断"。
 remote_sha=""
 for i in 1 2 3; do
+  remote_sha="$(git -c http.version=HTTP/1.1 ls-remote --heads "$REMOTE" \
+                 "refs/heads/$BRANCH" 2>/dev/null | awk '{print $1}' | head -1)"
+  [ -n "$remote_sha" ] && break
   remote_sha="$(env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY \
                    -u all_proxy -u ALL_PROXY \
                    git -c http.version=HTTP/1.1 ls-remote --heads "$REMOTE" \
