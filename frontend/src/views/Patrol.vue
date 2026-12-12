@@ -1279,8 +1279,8 @@ onMounted(async () => {
 .exec-collapse :deep(.el-collapse-item__header) { border: none; height: auto; padding: 2px 0; font-size: 13px; }
 .exec-collapse :deep(.el-collapse-item__wrap) { border: none; }
 .exec-collapse :deep(.el-collapse-item__content) { padding-bottom: 6px; }
-.exec-title { font-weight: 600; }
-.exec-sum { font-size: 12px; font-weight: 400; color: var(--el-text-color-secondary); margin-left: 10px; }
+.exec-title { font-weight: 600; white-space: nowrap; }
+.exec-sum { font-size: 12px; font-weight: 400; color: var(--el-text-color-secondary); margin-left: 10px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .exec-meta { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 10px; }
 .exec-chip { font-size: 11px; color: var(--el-text-color-regular); background: var(--el-fill-color-light); border-radius: 10px; padding: 2px 9px; }
 .exec-sub { font-size: 12px; color: var(--el-text-color-secondary); margin-bottom: 6px; }
