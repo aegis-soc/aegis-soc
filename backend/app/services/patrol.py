@@ -2070,15 +2070,31 @@ def _request_fields(stream: dict[str, Any]) -> list[str]:
     return out[:32]
 
 
+# 「没有值」的字面量：空串 + 设备惯用的缺失占位符。判空要判**平台字段的值**，
+# 不能只判键存在——归一流会预置空列，键在而值为空的情形极常见。
+BLANK_VALUES = frozenset({"", "-", "null", "none", "n/a"})
+
+
+def _blank(value: Any) -> bool:
+    """字段值是否等于「没给」：None / 空串 / 占位符。"""
+    return value is None or str(value).strip().lower() in BLANK_VALUES
+
+
 def _apply_field_mapping(records: list[dict[str, Any]],
                          stream: dict[str, Any]) -> list[dict[str, Any]]:
     """把按 ``field_mapping`` 取回的 Graylog 字段名反写回平台契约字段名。
 
-    只在平台字段**不存在**时改写（不覆盖服务端本就给出的同名标准字段）；
-    Graylog 侧缺列则不动，让缺失统计如实反映。值为 ``-`` 或空串时视为
-    「设备用占位符表示缺失」（部分网关的习惯），不写入平台字段——否则会
-    凭空多出叫 ``-`` 的用户和设备，匿名判断也失效；pipeline 清洗规则是
-    根治手段，这里是未部署规则时的兜底。
+    何时反写：平台字段**没有有效值**时。Graylog 侧缺列或值为 ``-``/空串则不动，
+    让缺失统计如实反映。
+
+    2026-12-13 真机修复：原判断是 ``platform_key in record``（键存在就跳过），
+    但归一流（``norm-ztna``）会**预置空列**——``username: ""`` 在、``employee_id``
+    也有值，反写却被这个空列挡住，于是 ``username`` 永远是空，采集器判全匿名、
+    整条丢弃，而契约健康度看到「键存在」还以为字段齐全、连黄条都不出。
+    一次采集事故因此伪装成「字段都给了，只是没人登录」。
+
+    所以判据改成**值**：平台字段已有有效值才跳过（不覆盖服务端标准字段），
+    是空占位就用映射值填上。
 
     ``ua_class`` 特殊：真机网关（2026-11-26 实测）给的是 ``ua_is_pc`` 布尔
     而非词表单值，映射 ``ua_class → ua_is_pc`` 取回时按 true/false 换算成
@@ -2089,12 +2105,14 @@ def _apply_field_mapping(records: list[dict[str, Any]],
         return records
     for record in records:
         for platform_key, graylog_name in mapping.items():
-            if platform_key == graylog_name or platform_key in record:
+            if platform_key == graylog_name:
                 continue
             if graylog_name not in record:
                 continue
-            if str(record[graylog_name]).strip() in {"", "-"}:
+            if _blank(record[graylog_name]):
                 continue
+            if not _blank(record.get(platform_key)):
+                continue          # 平台字段已有有效值：不覆盖
             value = record.pop(graylog_name)
             if platform_key == "ua_class":
                 text = str(value).strip().lower()

@@ -575,7 +575,11 @@ Graylog 网关日志自带 UA 分类字段（`ua_pc` / `ua_mobile` / `ua_feishu`
 **同日二次修复（匿名不再丢整条）**：只加计数只解决了「看得见」，没解决「数据没了」。
 `merge_records` 原来对 `username is None` 直接 `continue`，于是身份缺失的访问日志
 **整条不入表**，`lba_user_hourly` 从断点起再不增长，页面把一次采集事故如实呈现为
-「该时段没有登录行为」。现在的两层口径：
+「该时段没有登录行为」。**同日三次修复（真正的根因）**：映射一直是好的，是反写被
+空占位挡住了。`norm-ztna` 预置 `username: ""`，而 `_apply_field_mapping` 用
+`platform_key in record` 判「平台字段已存在」→ 键在、值为空，却跳过反写，
+`employee_id` 永远写不进去。判据改为按值（`_blank()`），空占位即视为没给。
+现在的三层口径：
 
 1. **归一阶段仍不补值**：`_record_username()` 返回 `None`，不伪造身份（见 §3 的原则）；
    解析按 `FIELD_ALIASES` 别名链兜底——`username` → `employee_id` → `employee_no` →

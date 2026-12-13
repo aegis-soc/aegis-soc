@@ -5,6 +5,19 @@
 ## [Unreleased]
 
 ### 修复
+- **映射一直在，是「空占位」挡住了反写（更正上一轮「employee_id 没取回」的判断）**：
+  `norm-ztna` 归一流会预置 `username: ""`，真实身份在 `employee_id`。
+  `_apply_field_mapping` 原判断是 `platform_key in record`（键存在即跳过反写），
+  于是几千条记录的 `username` 永远是空 → 采集器判全匿名 → `merge_records` 整条丢弃。
+  更隐蔽的是字段契约按「键存在」统计，页面显示**字段齐全**，连黄条都不出——
+  一次断流被伪装成「字段都给了，只是没人登录」。
+  - 判据改为按**值**：平台字段已有有效值才跳过（不覆盖服务端标准字段），
+    空串/`-`/null/none/n/a 视为没给，用映射值填入（`BLANK_VALUES` / `_blank()`）。
+  - 同一处同时修复 `url` / `status_code` / `ua_raw` / `ua_class` / `display_name`：
+    这些契约字段此前同样可能被空占位挡住，表现为时间线 URL 空、状态码恒 0、
+    设备类型全 `other`——都是同一个原因，不必分开查。
+  - 测试 +1（`test_mcp_client`：空串 / `-` / `None` / 缺键 四种形态均反写成功）。
+
 - **身份字段缺失导致预聚合表长时间不涨（真断，不只是显示问题）**：上一版只把
   「全匿名」显示出来了，没让它落库。`merge_records` 对 `username is None` 仍是
   `continue`，于是身份缺失的访问日志整条消失，`lba_user_hourly` 从断点起再不增长，

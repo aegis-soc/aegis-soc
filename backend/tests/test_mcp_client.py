@@ -355,6 +355,24 @@ def test_apply_field_mapping_never_overwrites_native_fields():
     assert out[0]["employee_id"] == "emp_9"     # 原字段保留
 
 
+def test_apply_field_mapping_fills_blank_platform_field():
+    """归一流预置的空列不能挡住反写（2026-12-13 现场根因）。
+
+    `norm-ztna` 会带上 `username: ""`，而真实身份在 `employee_id`。旧判断
+    「键存在就跳过」让反写永远不发生：采集器判全匿名、整条丢弃，字段契约还
+    显示齐全——一次断流伪装成「没人登录」。
+    """
+    records = [
+        {"username": "", "display_name": "", "employee_id": "emp_1", "employee_name": "张三"},
+        {"username": "-", "employee_id": "emp_2"},
+        {"username": None, "employee_id": "emp_3"},
+        {"employee_id": "emp_4"},                       # 完全没有该键
+    ]
+    out = patrol._apply_field_mapping(records, {"field_mapping": dict(ZTNA_MAPPING)})
+    assert [r["username"] for r in out] == ["emp_1", "emp_2", "emp_3", "emp_4"]
+    assert out[0]["display_name"] == "张三"
+
+
 def test_apply_field_mapping_noop_without_mapping():
     records = [{"employee_id": "x"}]
     assert patrol._apply_field_mapping(records, {}) is records
