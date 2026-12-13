@@ -544,12 +544,13 @@ Graylog 网关日志自带 UA 分类字段（`ua_pc` / `ua_mobile` / `ua_feishu`
 
 ### 17.1 判据字段
 
-`lba_collect_state` 新增两列（幂等补列，老库自动加）：
+`lba_collect_state` 新增三列（幂等补列，老库自动加）：
 
 | 列 | 含义 |
 |---|---|
 | `last_fetched` | 最近一轮上游取回条数（`total_fetched`） |
 | `last_users` | 最近一轮入表用户数 |
+| `last_anonymous` | 最近一轮**没有身份字段**的条数（被 `merge_records` 静默跳过的那部分） |
 
 `collect_status()` 据此产出 `verdict`，并附 `lag_minutes` / `fresh` / `data_last_bucket` / `data_last_seen`：
 
@@ -559,11 +560,18 @@ Graylog 网关日志自带 UA 分类字段（`ua_pc` / `ua_mobile` / `ua_feishu`
 | `stale` | `now - last_run_at > 15min` | 红：采集停摆，空白≠没人登录 |
 | `error` / `skipped` | `last_status` 原值 | 红/橙：附 `last_message` 原文 |
 | `upstream_empty` | `fetched == 0` 且新鲜 | 蓝（中性）：该时段确实没有登录行为 |
-| `parse_lost` | `fetched > 0` 且 `users == 0` | 红：字段映射/时间戳解析故障 |
+| `anonymous_only` | `fetched > 0`、`users == 0`、`anonymous > 0` | 红：**全部匿名**，查 `username` 映射（ZTNA 默认取 `employee_id`） |
+| `parse_lost` | `fetched > 0` 且 `users == 0` 且无匿名计数 | 红：时间戳解析 / 表结构故障 |
 | `ok` | 其余 | 正常，空窗口时给「数据最新到 xx」 |
 
 顺序不可换：`stale` 必须先判——`last_status` 会一直停在 `ok`（0 条也写 ok），照 status
-读会把「一小时没跑」显示成健康。
+读会把「一小时没跑」显示成健康。`anonymous_only` 也必须先于 `parse_lost`：两者都是
+「拉到了、0 用户」，但前者改映射就能修，后者要查解析，指错方向会白查一天。
+
+**真机佐证（2026-12-13）**：`fetched=4033 users=0`，表停在 19 小时前。事后查明
+`employee_id` 这一列没被取回（映射据此取名），4,033 条全部匿名、全部静默跳过，
+而 `fetched` 依然是 4,033——没有 `last_anonymous` 时，「全匿名」与「解析失败」同形。
+
 
 ### 17.2 落地位置
 

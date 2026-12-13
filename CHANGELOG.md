@@ -5,6 +5,23 @@
 ## [Unreleased]
 
 ### 修复
+- **「上游没有日志」其实是「4,033 条全匿名」**：真机 `fetched=4033 users=0`、
+  预聚合表停在 19 小时前，而页面给的是「该时段确实没有登录行为」。
+  - 根因一：`merge_records` 把没有身份字段的记录**静默跳过**，`users` 只记了 0，
+    于是「全匿名」与「解析失败」在日志与页面上完全同形。新增
+    `lba_collect_state.last_anonymous`（幂等补列 + `init.sql`），采集器每轮统计；
+    `last_message` 一并写 `anon=N`。
+  - 根因二：`verdict` 把 `fetched>0 & users=0 & 有匿名` 归进 `parse_lost`，
+    指错了排查方向。新增 `anonymous_only`（红）：直接点名「查 ZTNA 的
+    `username` 映射（默认取 `employee_id`）」。部分匿名（未登录访问/健康检查）
+    仍是 `ok`，不误报。
+  - `scripts/deploy.sh` 第 5 步新增 **api / worker / beat 三容器同镜像** 校验：
+    这次真机就是「api 升了、worker 没升」——api 读 `last_fetched`（旧 worker 从不
+    写，恒为 0）判成 `upstream_empty`，于是把全匿名说成没人登录，且所有命令与
+    健康检查全绿。不一致时脚本退出码 1 并给出 `--force-recreate worker beat`。
+  - 测试 +3：全匿名判 `anonymous_only`、部分匿名仍 `ok`、`run_collect` 落库匿名
+    条数与失败轮归零（753 passed）。
+
 - **行为分析「24h 有数据、1h 完全空白」说不清是哪种 0**：页面只有
   `取回 0 条 · 数据跨度 - ~ -`，而它同时对应「采集停摆」「上游没日志」「拉到了没入表」
   三种成因，值班员只会读成「最近没人登录」。

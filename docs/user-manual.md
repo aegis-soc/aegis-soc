@@ -241,7 +241,7 @@
 curl -H "Authorization: Bearer <token>" http://127.0.0.1:8080/api/v1/lba/collect/status
 ```
 
-返回水位（watermark）、最近一轮状态（`last_status`）、**结构化条数（`last_fetched` / `last_users`）与判据 `verdict`**、预聚合行数。
+返回水位（watermark）、最近一轮状态（`last_status`）、**结构化条数（`last_fetched` / `last_users` / `last_anonymous`）与判据 `verdict`**、预聚合行数。
 
 `verdict` 直接回答「窗口空是哪种空」：
 
@@ -249,7 +249,8 @@ curl -H "Authorization: Bearer <token>" http://127.0.0.1:8080/api/v1/lba/collect
 |---|---|
 | `ok` | 采集正常，且有数据入表 |
 | `upstream_empty` | 上游该窗口返回 0 条 —— 真的没有登录行为 |
-| `parse_lost` | 上游有数据但 0 个用户入表 —— 解析/映射故障 |
+| `anonymous_only` | 上游有数据但**全部没有身份字段** —— 查 `username` 映射（ZTNA 默认取 `employee_id`） |
+| `parse_lost` | 上游有数据但 0 个用户入表 —— 解析/表结构故障 |
 | `stale` | 超 15 分钟没跑 —— 采集停摆 |
 | `error` / `skipped` | 上一轮失败 / 源未启用 |
 | `unconfigured` | 从未跑过（worker/beat 没起或源没配） |

@@ -10,6 +10,7 @@ export default {
     stale: 'Collector has not run for {lag} minutes (last {last}) — the empty window means the collector stopped, not that nobody logged in.',
     error: 'Last collection failed: {msg}',
     skipped: 'Collection skipped (source disabled or unconfigured): {msg}',
+    anonymousOnly: 'Fetched {fetched} records upstream but {anon} of them carry no identity field, so none landed in the store — check the ZTNA username mapping (defaults to employee_id).',
     parseLost: 'Fetched {fetched} records upstream but none landed in the store (0 users) — check field mapping and timestamp parsing.',
     unconfigured: 'Collector has never run: check that worker/beat are up and the ZTNA source is configured.',
     upstreamEmpty: 'Upstream returned no logs for this window (collector ran at {last}, fetched 0) — there really was no login activity.',

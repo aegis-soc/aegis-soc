@@ -1008,7 +1008,7 @@ def _collect_hint(db: Session | None) -> dict[str, Any]:
         logger.warning("LBA 采集状态读取失败", exc_info=True)
         return {}
     keep = ("verdict", "configured", "last_run_at", "last_status", "last_message",
-            "lag_minutes", "fresh", "last_fetched", "last_users",
+            "lag_minutes", "fresh", "last_fetched", "last_users", "last_anonymous",
             "data_last_bucket", "data_last_seen")
     return {k: st.get(k) for k in keep}
 

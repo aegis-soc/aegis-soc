@@ -11,6 +11,7 @@ export default {
     stale: '采集器已 {lag} 分钟没跑（最后 {last}）——窗口空白是采集停摆，不是没人登录。',
     error: '上一轮采集失败：{msg}',
     skipped: '采集被跳过（数据源未启用或未配置）：{msg}',
+    anonymousOnly: '上游取回 {fetched} 条，其中 {anon} 条没有身份字段，全部未入表——查 ZTNA 的 username 映射（默认取 employee_id）。',
     parseLost: '上游拉到 {fetched} 条，但一条都没入表（0 个用户）——查字段映射与时间戳解析。',
     unconfigured: '采集器从未运行过：检查 worker/beat 是否在跑、ZTNA 数据源是否已配置。',
     upstreamEmpty: '上游该窗口内没有日志（采集器 {last} 正常跑过，取回 0 条）——该时段确实没有登录行为。',

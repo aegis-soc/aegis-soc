@@ -478,7 +478,7 @@ bash scripts/deploy.sh              # 或 make deploy
 | 2 | 把 `HEAD` 与当前 UTC 时间写回 `.env`，并 `export` 覆盖 | — |
 | 3 | 跑 `sql/migrate_*.sql`（幂等） | 老库重复执行报错只警告，`bootstrap` 会补列 |
 | 4 | `docker compose build api frontend` + `up -d` | 构建/启动失败即退出 |
-| 5 | 等 `/api/healthz` 就绪，比对三处构建戳 | 不齐则**退出码 1**，并指出是哪一层 |
+| 5 | 等 `/api/healthz` 就绪，比对磁盘/api/界面构建戳，并校验 **api / worker / beat 三个容器同镜像** | 不齐则**退出码 1**，并指出是哪一层 |
 
 第 5 步的输出就是「部署到位了没有」的答案，不必再猜：
 
@@ -488,8 +488,10 @@ bash scripts/deploy.sh              # 或 make deploy
    api 报的 commit            e31b516
    api 进程启动于             2026-12-12T15:31:07+00:00
    界面构建戳                 e31b516 2026-12-12T15:30:41Z
+   镜像 api/worker/beat       a1b2c3d4e5f6 / a1b2c3d4e5f6 / a1b2c3d4e5f6
    ✓ api = 磁盘 HEAD
    ✓ 界面 = 磁盘 HEAD
+   ✓ api / worker / beat 同镜像
 ```
 
 三种典型不一致，指向三个不同的层：
@@ -498,6 +500,11 @@ bash scripts/deploy.sh              # 或 make deploy
 |---|---|---|
 | `api 跑的还是 c4b4b74` | 后端镜像没重建，或 `.env` 没刷新 | 看第 4 步日志；确认 `.env` 的 `AEGIS_GIT_COMMIT` 已变 |
 | `界面是 c4b4b74` | 前端镜像没重建 | `docker compose build frontend` 再跑一次脚本 |
+| `worker/beat 与 api 不是同一个镜像` | **只升了一半**：api 换了、采集与定时任务还在旧代码 | `docker compose up -d --force-recreate worker beat` |
+
+第三项是 2026-12-13 真机踩出来的：api 已经带上了新的采集判据，worker 还是旧代码，
+只写了 `last_message`、没写新列，于是页面把「4,033 条全匿名」读成「上游没有日志」——
+命令全绿、健康检查也过，**没有任何一处报错**。所以这一项必须当场比镜像 ID。
 | `界面构建时间是 xx，本次注入 yy` | 写时间那层命中了 docker 缓存 | 用脚本（每次注入新 `BUILD_TIME`），别手敲 `build` |
 
 参数：`--no-pull`（只按当前磁盘代码重建）、`--skip-migrate`、`--port 8080`（默认读 `.env` 的 `FRONTEND_PORT`）。

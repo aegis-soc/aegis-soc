@@ -128,7 +128,8 @@ def _create_missing_tables() -> None:
     # 分开，只能靠人念 last_message（2026-12-13 用户实测「1h 完全无数据」后的整改）
     ensure_columns(engine, "lba_collect_state",
                    {"last_fetched": "BIGINT NOT NULL DEFAULT 0",
-                    "last_users": "BIGINT NOT NULL DEFAULT 0"})
+                    "last_users": "BIGINT NOT NULL DEFAULT 0",
+                    "last_anonymous": "BIGINT NOT NULL DEFAULT 0"})
 
 
 def ensure_schema() -> None:

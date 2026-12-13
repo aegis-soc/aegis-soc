@@ -105,6 +105,24 @@ def test_parse_lost_when_fetched_but_nobody_landed(db):
     assert st["last_fetched"] == 300
 
 
+def test_anonymous_only_when_all_records_lack_identity(db):
+    """真机 2026-12-13：4,033 条全匿名（employee_id 没映射出来）。
+
+    与 parse_lost 同为「fetched>0 且 users=0」，但处置完全不同：这里要改
+    field_mapping，不是查时间戳解析。混成一个 verdict 就会指错方向。
+    """
+    _state(db, last_fetched=4033, last_users=0, last_anonymous=4033)
+    st = lba_collector.collect_status(db)
+    assert st["verdict"] == "anonymous_only"
+    assert st["last_anonymous"] == 4033
+
+
+def test_anonymous_but_some_users_landed_is_ok(db):
+    """部分匿名是正常形态（未登录访问/健康检查），不该报故障。"""
+    _state(db, last_fetched=100, last_users=7, last_anonymous=40)
+    assert lba_collector.collect_status(db)["verdict"] == "ok"
+
+
 def test_ok_when_data_landed(db):
     _state(db, last_fetched=300, last_users=12)
     _hour(db)
@@ -129,16 +147,17 @@ def test_collect_hint_is_slim_and_safe(db):
     hint = lba._collect_hint(db)
     assert hint["verdict"] == "upstream_empty"
     assert "rows" not in hint          # 概览不需要全表行数
+    assert hint["last_anonymous"] == 0  # 页面提示要用它算「全匿名」，不能漏
     assert lba._collect_hint(None) == {}
 
 
 def test_mark_failure_resets_counts(db):
     """失败轮不能沿用上一轮的条数：否则页面会拿旧 fetched 去解释新故障。"""
-    _state(db, last_fetched=300, last_users=12)
+    _state(db, last_fetched=300, last_users=12, last_anonymous=5)
     lba_collector._mark(db, NOW, "error", "graylog timeout")
     st = lba_collector.collect_status(db)
     assert st["verdict"] == "error"
-    assert (st["last_fetched"], st["last_users"]) == (0, 0)
+    assert (st["last_fetched"], st["last_users"], st["last_anonymous"]) == (0, 0, 0)
 
 
 def test_overview_payload_carries_collect_hint(client, auth_headers):

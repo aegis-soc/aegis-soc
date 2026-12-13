@@ -208,6 +208,33 @@ if [ -n "${ui_time:-}" ] && [ "$ui_time" != "$BUILT" ]; then
   bad=1
 fi
 
+# api / worker / beat 共用同一个后端镜像，但 compose 只按「配置变化」重建容器。
+# 只升了一半（api 换了、worker 还在旧镜像）不会报错也不会掉健康检查，症状是
+# 「页面有新增提示，但采集/定时任务写不出新字段」——2026-12-13 真机就是这个：
+# api 有 last_fetched 判据，worker 还是旧代码只写 last_message，于是页面把
+# 「4,033 条全匿名」读成「上游没有日志」。所以这一项必须当场比镜像 ID。
+img_of() {
+  local cid
+  cid="$(docker compose ps -q "$1" 2>/dev/null | head -1)"
+  [ -n "$cid" ] || return 0
+  docker inspect --format '{{.Image}}' "$cid" 2>/dev/null | cut -c1-12
+}
+api_img="$(img_of api)"
+worker_img="$(img_of worker)"
+beat_img="$(img_of beat)"
+kv "镜像 api/worker/beat" "${api_img:-空} / ${worker_img:-空} / ${beat_img:-空}"
+if [ -z "$api_img" ]; then
+  warn "取不到 api 容器镜像 ID（容器没起？）"; bad=1
+elif [ -z "$worker_img" ] || [ -z "$beat_img" ]; then
+  warn "worker / beat 没在跑：采集与定时任务不会执行"; bad=1
+elif [ "$worker_img" != "$api_img" ] || [ "$beat_img" != "$api_img" ]; then
+  warn "worker/beat 与 api 不是同一个镜像 —— 只有 api 升级了，采集还在跑旧代码"
+  warn "处置：docker compose up -d --force-recreate worker beat"
+  bad=1
+else
+  ok "api / worker / beat 同镜像"
+fi
+
 cat <<TIP
 
    浏览器里那个标签页还挂着旧脚本：按一次 Ctrl+Shift+R（只有升级后第一次需要）。
@@ -215,7 +242,7 @@ cat <<TIP
 TIP
 
 if [ "$bad" -ne 0 ]; then
-  printf '\n\033[31m✗ 三处没对齐，先别走\033[0m\n' >&2
+  printf '\n\033[31m✗ 自证没通过，先别走\033[0m\n' >&2
   exit 1
 fi
-printf '\n\033[32m✓ 部署到位：磁盘、api、界面同一次构建\033[0m\n'
+printf '\n\033[32m✓ 部署到位：磁盘、api/worker/beat、界面同一份构建\033[0m\n'

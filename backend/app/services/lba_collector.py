@@ -347,6 +347,11 @@ def run_collect(db: Session, trigger: str = "cron",
 
     norm = lba._norm_records(records, end)
     users = merge_records(db, norm)
+    # 匿名条数单独计数：没有身份字段的记录被 merge_records 直接跳过（不入表），
+    # 于是「 fetched 几千条 / users=0 」有两种完全不同的成因——全匿名（身份列
+    # 没映射出来）与解析失败（时间戳/表结构）。只记 users 时两者同形，页面只能
+    # 猜；而它们的处置一个是改 field_mapping、一个是查解析，差别很大。
+    anonymous = sum(1 for rec in norm if not rec.get("username"))
 
     # 回溯补拉：单次取数达上限即被截断（Graylog 回的是最新一批），老数据出现
     # 「水位缺口」且增量永远不补——预聚合表只覆盖最近几小时，页面 1h/24h/7d
@@ -369,6 +374,7 @@ def run_collect(db: Session, trigger: str = "cron",
             break
         batch = lba._norm_records(records, cursor_end)
         merge_records(db, batch)
+        anonymous += sum(1 for rec in batch if not rec.get("username"))
         total_fetched += len(records)
         rounds += 1
 
@@ -388,13 +394,14 @@ def run_collect(db: Session, trigger: str = "cron",
     # 完全同形，1h 空到底是没人登录还是采集异常只能靠人念日志。
     state.last_fetched = total_fetched
     state.last_users = users
+    state.last_anonymous = anonymous
     state.last_message = (
-        f"fetched={total_fetched} users={users} "
+        f"fetched={total_fetched} users={users} anon={anonymous} "
         f"window={lba._fmt(fetch_start)}~{lba._fmt(end)}"
         + (f" 回溯{rounds}轮" if rounds else "")
         + ("（仍有缺口，下轮继续补）" if truncated else ""))[:250]
     db.commit()
-    return {"fetched": total_fetched, "users": users,
+    return {"fetched": total_fetched, "users": users, "anonymous": anonymous,
             "watermark": lba._fmt(state.watermark),
             "truncated": truncated, "trigger": trigger}
 
@@ -410,6 +417,7 @@ def _mark(db: Session, now: datetime, status: str, message: str) -> None:
     # 失败/跳过轮没有可用的条数结论，归零避免页面沿用上一轮的数字
     state.last_fetched = 0
     state.last_users = 0
+    state.last_anonymous = 0
     db.commit()
 
 
@@ -422,8 +430,13 @@ def collect_status(db: Session, light: bool = False) -> dict[str, Any]:
     ``verdict`` 是给页面用的**机器码**，专门回答「窗口里 0 条」到底是哪种：
     ``unconfigured`` 从没跑过 / ``stale`` 超 15 分钟没跑 / ``error`` /
     ``skipped`` 源被停用 / ``upstream_empty`` 上游真没日志 /
-    ``parse_lost`` 拉到了但一条都没入表 / ``ok`` 正常。
-    前五种都不是「没人登录」，只有 ``upstream_empty`` 才是。
+    ``anonymous_only`` 拉到了但**全部没有身份字段**（username 映射坏了）/
+    ``parse_lost`` 拉到了但入表 0 用户且没有匿名计数（解析/表结构）/
+    ``ok`` 正常。只有 ``upstream_empty`` 是「没人登录」，其余都不是。
+
+    ``anonymous_only`` 与 ``parse_lost`` 必须分开：前者改 ``field_mapping``
+    就能修（真机 2026-12-13：4,033 条全匿名，表停在 19 小时前），后者要查
+    时间戳解析与表结构。两者在「fetched>0 且 users=0」上完全同形。
     """
     now = utcnow()
     state = db.query(LbaCollectState).filter_by(source_code="ztna").first()
@@ -436,7 +449,7 @@ def collect_status(db: Session, light: bool = False) -> dict[str, Any]:
         return {"configured": False, "source": "ztna", "rows": rows,
                 "watermark": "", "last_run_at": "", "last_status": "",
                 "last_message": "", "fetched_total": 0,
-                "last_fetched": 0, "last_users": 0,
+                "last_fetched": 0, "last_users": 0, "last_anonymous": 0,
                 "lag_minutes": None, "fresh": False,
                 "data_last_bucket": lba._fmt(last_bucket) if last_bucket else "",
                 "data_last_seen": lba._fmt(data_last_seen) if data_last_seen else "",
@@ -445,13 +458,17 @@ def collect_status(db: Session, light: bool = False) -> dict[str, Any]:
     lag = (now - state.last_run_at) if state.last_run_at else None
     fresh = bool(lag is not None and lag <= lba.STORE_FRESH_AFTER)
     status = (state.last_status or "").lower()
-    fetched, users = int(state.last_fetched or 0), int(state.last_users or 0)
+    fetched = int(state.last_fetched or 0)
+    users = int(state.last_users or 0)
+    anonymous = int(getattr(state, "last_anonymous", 0) or 0)
     if not fresh:
         verdict = "stale"
     elif status in ("error", "skipped"):
         verdict = status
     elif fetched <= 0:
         verdict = "upstream_empty"
+    elif users <= 0 and anonymous > 0:
+        verdict = "anonymous_only"
     elif users <= 0:
         verdict = "parse_lost"
     else:
@@ -464,7 +481,7 @@ def collect_status(db: Session, light: bool = False) -> dict[str, Any]:
         "last_status": state.last_status or "",
         "last_message": state.last_message or "",
         "fetched_total": state.fetched_total,
-        "last_fetched": fetched, "last_users": users,
+        "last_fetched": fetched, "last_users": users, "last_anonymous": anonymous,
         "lag_minutes": int(lag.total_seconds() // 60) if lag else None,
         "fresh": fresh,
         "data_last_bucket": lba._fmt(last_bucket) if last_bucket else "",

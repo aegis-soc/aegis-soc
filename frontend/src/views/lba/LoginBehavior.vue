@@ -335,6 +335,12 @@ const collectNotice = computed(() => {
   if (verdict === 'skipped') {
     return { type: 'warning', text: t('lba.collect.skipped', { msg: c.last_message || '-' }) }
   }
+  if (verdict === 'anonymous_only') {
+    // 拉到了、但全部没有身份字段：这是映射问题，不是解析问题，更不是没人登录
+    return { type: 'error', text: t('lba.collect.anonymousOnly', {
+      fetched: c.last_fetched || 0, anon: c.last_anonymous || 0,
+    }) }
+  }
   if (verdict === 'parse_lost') {
     return { type: 'error', text: t('lba.collect.parseLost', { fetched: c.last_fetched || 0 }) }
   }

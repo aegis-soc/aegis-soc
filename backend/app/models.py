@@ -833,6 +833,9 @@ class LbaCollectState(Base):
     # 只有 last_message 字符串时只能靠人念，两种「窗口内 0 条」长得一模一样。
     last_fetched: Mapped[int] = mapped_column(BigIntPK, nullable=False, default=0)
     last_users: Mapped[int] = mapped_column(BigIntPK, nullable=False, default=0)
+    # 最近一轮里没有身份字段的条数：4033 条全匿名时 users=0 与「拉到了没入表」
+    # 长得一样，但两者处置完全不同（前者查 username 映射，后者查时间戳/表结构）。
+    last_anonymous: Mapped[int] = mapped_column(BigIntPK, nullable=False, default=0)
     fetched_total: Mapped[int] = mapped_column(BigIntPK, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)

@@ -114,6 +114,32 @@ def test_run_collect_advances_watermark(db, monkeypatch):
     assert start2 < state.watermark              # 起点含重叠窗口
 
 
+def test_run_collect_counts_anonymous(db, monkeypatch):
+    """拉到的记录全都没有身份字段：条数照记，但匿名数必须单独落库。
+
+    真机 2026-12-13：4,033 条 / 0 用户，页面与日志里只有「users=0」，
+    分不清是「解析失败」还是「身份列没映射出来」，而两者处置完全不同。
+    """
+    def fake_fetch(client, stream, start, end, limit, cfg=None):
+        return ([_norm_rec(None, end - timedelta(minutes=1)),
+                 _norm_rec(None, end - timedelta(minutes=2))],
+                {"fetched": 2, "error": ""})
+
+    monkeypatch.setattr(lba_collector.patrol, "_fetch_stream", fake_fetch)
+    monkeypatch.setattr(lba_collector.patrol, "load_config", lambda db=None: None)
+    monkeypatch.setattr(lba_collector.lba, "_ztna_stream", lambda cfg: {"name": "ztna"})
+    monkeypatch.setattr(lba_collector.patrol, "build_client", lambda cfg: None)
+    monkeypatch.setattr(lba_collector.lba, "_norm_records", lambda raw, fb: raw)
+
+    result = lba_collector.run_collect(db)
+    state = db.query(LbaCollectState).filter_by(source_code="ztna").one()
+    assert (result["fetched"], result["anonymous"]) == (2, 2)
+    assert (state.last_fetched, state.last_users, state.last_anonymous) == (2, 0, 2)
+    assert "anon=2" in state.last_message
+    # 匿名记录不入表，所以表里应当是空的
+    assert db.query(LbaUserHourly).count() == 0
+
+
 def test_run_collect_marks_error(db, monkeypatch):
     def fake_error(client, stream, start, end, limit, cfg=None):
         return ([], {"fetched": 0, "error": "connection refused"})
