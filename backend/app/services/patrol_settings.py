@@ -86,10 +86,12 @@ DEFAULT_OPTIONAL: dict[str, list[str]] = {
             "dst_ip", "dst_port", "dst_domain", "protocol", "in_bytes", "out_bytes",
             "content_type", "src_port", "device_id", "site_id"],
     # 零信任：关联主战场——会话、认证结果、分配地址、授权资源全在这里。
+    # ``employee_name``（工号）放复核而非必填：真机只有部分消息携带，挂必填会让
+    # 这条流永久 degraded；它仍是 `_record_username` 的兜底身份来源之一。
     "ztna": ["session_id", "auth_result", "outcome", "method", "query",
              "status_code", "dst_ip", "dst_port", "assigned_ip", "client_type",
-             "resource", "user_id", "user_type", "duration", "in_bytes",
-             "out_bytes", "content_type", "device_id"],
+             "resource", "user_id", "user_type", "employee_name", "duration",
+             "in_bytes", "out_bytes", "content_type", "device_id"],
     # 态感/全流量：唯一能给外联方向的源，direction 与 proto 优先级最高。
     # url 同 IPS：给了才判得了载荷，不给只是少一条线索。
     "nta": ["direction", "session_id", "protocol", "dst_ip", "dst_port",
@@ -113,7 +115,7 @@ DEFAULT_STREAMS: list[dict[str, Any]] = [
     {"name": "ZTNA", "label": "零信任接入", "stream_id": "", "query": "",
      "source_code": "ztna", "purpose": ["lba", "patrol"], "schema_version": "1.0",
      "required_fields": ["ts", "src_ip", "url", "status_code", "ua_raw", "ua_class",
-                         "username", "display_name", "l7_app_request_type", "dst_domain"],
+                         "username", "l7_app_request_type", "dst_domain"],
      "optional_fields": list(DEFAULT_OPTIONAL["ztna"]),
      "field_mapping": dict(ZTNA_DEFAULT_MAPPING),
      "enabled": True, "log_nature": "access"},
@@ -159,7 +161,7 @@ DEFAULT_REQUIRED = {
     "waf": ["ts", "src_ip", "action", "severity", "url",
             "waf_action", "r_url", "xforwardedfor"],
     "ztna": ["ts", "src_ip", "url", "status_code", "ua_raw", "ua_class",
-             "username", "display_name", "l7_app_request_type", "dst_domain"],
+             "username", "l7_app_request_type", "dst_domain"],
     "nta": ["ts", "src_ip"],
 }
 DEFAULT_PURPOSE = {

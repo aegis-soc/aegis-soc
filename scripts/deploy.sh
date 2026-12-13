@@ -235,6 +235,20 @@ else
   ok "api / worker / beat 同镜像"
 fi
 
+# 同镜像只证明「三个容器一样」，不证明「是本次的代码」——本地 tag 复用
+# （image: …:local）时，docker 可能因为构建被缓存而保留上一版产物。
+# 所以再进容器断言一个本次新增的符号：有它才是本次代码，没有就是又跑了旧的。
+# 2026-12-13 的教训：改了 last_fetched 判据，worker 仍是旧镜像，页面把
+# 「4,033 条全匿名」读成「上游没有日志」，排查两轮才回到采集器本身。
+if docker compose exec -T api python -c \
+    "import app.services.lba_collector as m; assert m.ANON_USER" >/dev/null 2>&1; then
+  ok "镜像内含匿名落表逻辑（ANON_USER）"
+else
+  warn "api 镜像里没有 ANON_USER —— 跑的不是本次构建（缓存命中了旧层）"
+  warn "处置：docker compose build --no-cache api frontend && bash scripts/deploy.sh --no-pull"
+  bad=1
+fi
+
 cat <<TIP
 
    浏览器里那个标签页还挂着旧脚本：按一次 Ctrl+Shift+R（只有升级后第一次需要）。

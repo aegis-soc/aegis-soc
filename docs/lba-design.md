@@ -124,7 +124,7 @@
 }
 ```
 
-规则：字段名与类型严格遵循 `log-source-spec.md` §3（`ts` 而非 `timestamp`、`ua_raw` 而非 `user_agent`）；字段缺失置 `null` 不丢整批（计数 `field_missing_total`）；`username: null` 是**匿名访问**这一有效信号，不得补默认值。设备指纹仍按 `sha1(username + ua_class + ua_browser + ua_browser_ver)` 生成。
+规则：字段名与类型严格遵循 `log-source-spec.md` §3（`ts` 而非 `timestamp`、`ua_raw` 而非 `user_agent`）；字段缺失置 `null` 不丢整批（计数 `field_missing_total`）；`username: null` 是**匿名访问**这一有效信号，不得补默认值——归一阶段归 `null`，聚合阶段才以 `(anonymous)` 占位主体承载（见 §17.1 二次修复）。设备指纹仍按 `sha1(username + ua_class + ua_browser + ua_browser_ver)` 生成。
 
 ---
 
@@ -550,7 +550,7 @@ Graylog 网关日志自带 UA 分类字段（`ua_pc` / `ua_mobile` / `ua_feishu`
 |---|---|
 | `last_fetched` | 最近一轮上游取回条数（`total_fetched`） |
 | `last_users` | 最近一轮入表用户数 |
-| `last_anonymous` | 最近一轮**没有身份字段**的条数（被 `merge_records` 静默跳过的那部分） |
+| `last_anonymous` | 最近一轮**没有身份字段**的条数（进 `(anonymous)` 主体的那部分） |
 
 `collect_status()` 据此产出 `verdict`，并附 `lag_minutes` / `fresh` / `data_last_bucket` / `data_last_seen`：
 
@@ -572,6 +572,21 @@ Graylog 网关日志自带 UA 分类字段（`ua_pc` / `ua_mobile` / `ua_feishu`
 `employee_id` 这一列没被取回（映射据此取名），4,033 条全部匿名、全部静默跳过，
 而 `fetched` 依然是 4,033——没有 `last_anonymous` 时，「全匿名」与「解析失败」同形。
 
+**同日二次修复（匿名不再丢整条）**：只加计数只解决了「看得见」，没解决「数据没了」。
+`merge_records` 原来对 `username is None` 直接 `continue`，于是身份缺失的访问日志
+**整条不入表**，`lba_user_hourly` 从断点起再不增长，页面把一次采集事故如实呈现为
+「该时段没有登录行为」。现在的两层口径：
+
+1. **归一阶段仍不补值**：`_record_username()` 返回 `None`，不伪造身份（见 §3 的原则）；
+   解析按 `FIELD_ALIASES` 别名链兜底——`username` → `employee_id` → `employee_no` →
+   `account` → 工号/姓名，因为真机 `employee_id` 是**消息级字段**，只有部分消息携带。
+2. **聚合阶段以 `(anonymous)` 承载**：流量、IP、域名、时段全部保留，只是不计入用户
+   维度（`users` 返回值排除它，设备台账也不建）。这样「拿不到身份」和「没人访问」
+   在图表上长得不一样，一次断流不会伪装成一条正常结论。
+
+代价是用户列表会多出一个 `(anonymous)` 条目——这是**有意可见**的告警，不是脏数据。
+按 src_ip 拆成假用户反而更糟：办公出口一个 NAT 能拆出几十人，用户数与风险榜一起虚高。
+
 
 ### 17.2 落地位置
 
@@ -587,3 +602,33 @@ Graylog 网关日志自带 UA 分类字段（`ua_pc` / `ua_mobile` / `ua_feishu`
 `STORE_FRESH_AFTER` 的注释写着「回落实时聚合」——该逻辑已于 2026-12-02 删除，
 现在 100% 只读本地表。文档与注释同步改为「判采集已停并提示」，避免下一次误以为
 系统会自愈。
+
+### 17.4 断流之后：为什么必须手工回退水位
+
+匿名落表只保证**从现在起**不再丢；断掉的那几小时不会自己回来。原因是水位的语义：
+每轮取 `[watermark - 2min, now]`，成功后把水位推到本批最大 `seen_at`。断流期间
+Graylog 一直有日志（`fetched=4033` 就是证据），但 `merge_records` 把它们全丢了，
+水位却照样推进到「现在」——缺口落在水位**背后**，任何增量轮都不会再覆盖它。
+
+回补动作（部署完成后执行一次）：
+
+```bash
+# 1) 先确认当前水位与断点（北京时间比 DB 里的 UTC 大 8 小时）
+docker compose exec -T mysql sh -c \
+  'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE" -e \
+   "SELECT source_code, watermark, last_run_at, last_fetched, last_users, last_anonymous
+      FROM lba_collect_state;"'
+
+# 2) 回退到断点之前的最后一个完整小时（示例：断在 12-12 09:15 北京时间 → UTC 01:00）
+docker compose exec -T mysql sh -c \
+  'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE" -e \
+   "UPDATE lba_collect_state SET watermark=\"2026-12-12 00:00:00\" WHERE source_code=\"ztna\";"'
+```
+
+回退后不要手工触发，等 Beat 下一轮（≤5 分钟），它会从断点开始回溯：
+`CATCHUP_ROUNDS=10` × `FETCH_LIMIT` 决定单轮最多补多少，缺口大时要多轮才追平
+（每轮 `last_message` 会带「回溯 N 轮」和「仍有缺口，下轮继续补」，可据此观察进度）。
+
+去重靠每行 `event_keys`（`时间|身份|方法|URL|IP|状态码`），重叠窗口重复合并不会
+虚增 `requests`。**不要**回退到比 Graylog 保留期更早的时间——取不到的日志会让
+每轮都空转，水位反而被 `max(start, end-2min)` 推回去。

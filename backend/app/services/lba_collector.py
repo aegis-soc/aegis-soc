@@ -37,6 +37,10 @@ DOMAINS_CAP = 200                  # 每小时桶域名计数封顶
 FETCH_LIMIT = lba.FETCH_LIMIT      # 单次拉取上限（与页面实时聚合同口径）
 FIRST_BACKFILL = timedelta(days=30)  # 首轮无水位时回填范围（2026-12-02 扩到 30 天）
 CATCHUP_ROUNDS = 10                # 单轮采集的回溯补拉轮数（被截断时向更早分页）
+# 匿名主体占位名：身份字段拿不到时用它承载流量（2026-12-13 现场断流修复）。
+# 用固定占位而不是按 src_ip 拆，是为了不把「一个出口 NAT 几十人」虚增成几十个
+# 假用户；具体是哪些 IP 在匿名访问，仍由每行的 ``ips`` 明细承载。
+ANON_USER = "(anonymous)"
 
 
 def _event_key(rec: dict[str, Any]) -> str:
@@ -304,19 +308,29 @@ def _sync_devices(db: Session, records: list[dict[str, Any]]) -> int:
 
 
 def merge_records(db: Session, records: list[dict[str, Any]]) -> int:
-    """归一记录 → 按 (用户, 小时桶) 分组合并；匿名记录跳过。返回合并的用户数。"""
+    """归一记录 → 按 (用户, 小时桶) 分组合并；身份缺失归入 ``(anonymous)``。
+
+    2026-12-13 现场修复：原先 ``username is None`` 直接 ``continue``，一条身份
+    字段缺失的记录会被**整条丢弃**。零信任的 ``employee_id`` 只有部分消息携带，
+    一旦映射没覆盖，单轮 4000+ 条全部消失，预聚合表从某个时刻起再也不涨，
+    而页面把「表不涨」如实呈现为「该时段没有登录行为」——一次运维事故被显示成
+    一条正常结论，排查了两轮才定位。
+
+    所以匿名不再是「不进表」，而是进一个固定占位主体：流量、IP、域名、时段都
+    保留，只是不计入用户维度（``users`` 返回值排除它，用户数不虚高）。这样
+    「拿不到身份」和「没人访问」在页面上从此长得不一样。
+    """
     groups: dict[tuple[str, datetime], list[dict[str, Any]]] = {}
     for rec in records:
-        name = rec["username"]
-        if name is None:
-            continue
+        name = rec["username"] or ANON_USER
         groups.setdefault((name, _bucket_of(rec["seen_at"])), []).append(rec)
     for (username, bucket), group in groups.items():
         _merge_group(db, username, bucket, group)
-    # 同一批记录顺带维护设备台账（低基数、幂等），页面设备数读台账不再扫 JSON
+    # 同一批记录顺带维护设备台账（低基数、幂等），页面设备数读台账不再扫 JSON。
+    # 匿名记录不建设备台账：没有身份的设备指纹无法归属到人，建了也无法使用。
     _sync_devices(db, records)
     db.flush()
-    return len({username for username, _ in groups})
+    return len({username for username, _ in groups if username != ANON_USER})
 
 
 def run_collect(db: Session, trigger: str = "cron",

@@ -5,6 +5,27 @@
 ## [Unreleased]
 
 ### 修复
+- **身份字段缺失导致预聚合表长时间不涨（真断，不只是显示问题）**：上一版只把
+  「全匿名」显示出来了，没让它落库。`merge_records` 对 `username is None` 仍是
+  `continue`，于是身份缺失的访问日志整条消失，`lba_user_hourly` 从断点起再不增长，
+  页面上与「没人登录」完全同形。三层修正：
+  - `lba._record_username()` 按别名链兜底：`username` → `employee_id` →
+    `employee_no` → `account` → 工号/姓名。真机 `employee_id` 是**消息级字段**，
+    只有部分消息携带，只认一个键必然大面积丢。
+  - `merge_records` 不再丢弃匿名记录，改为落 `(anonymous)` 占位主体：流量、IP、
+    域名、时段全部保留，但 `users` 返回值排除它（用户数不虚高），设备台账也不建。
+    代价是用户列表多一个 `(anonymous)` 条目——**有意可见**，按 src_ip 拆成假用户
+    会让办公出口一个 NAT 虚增几十人。
+  - `display_name`（工号/姓名）从 ZTNA 必填降为复核字段，`employee_name` 进
+    `DEFAULT_OPTIONAL["ztna"]`：它同样只有部分消息携带，挂必填会让这条流永久
+    `degraded`。`username` 仍留在必填——它是判定主体。
+  - `scripts/deploy.sh` 追加一项不依赖构建时间的断言：进 api 容器 `import` 并检查
+    `lba_collector.ANON_USER`，缺了就说明本地 tag 命中了旧层，退出码 1 并给出
+    `--no-cache` 的处置命令。同镜像校验只能证明三个容器一样，证明不了是本次代码。
+  - 这次修复**不自动回补断掉的时段**：水位已推进到「现在」，历史缺口需要把
+    `lba_collect_state.watermark` 手工回退到断点前，见 `docs/lba-design.md` §17.4。
+  - 测试 +8（`tests/test_lba_identity.py`）＋改写 1（匿名落表而非空表，761 passed）。
+
 - **「上游没有日志」其实是「4,033 条全匿名」**：真机 `fetched=4033 users=0`、
   预聚合表停在 19 小时前，而页面给的是「该时段确实没有登录行为」。
   - 根因一：`merge_records` 把没有身份字段的记录**静默跳过**，`users` 只记了 0，

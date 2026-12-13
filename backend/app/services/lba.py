@@ -346,12 +346,28 @@ def _fmt(seen_at: Any) -> str:
     return _to_display(seen_at).strftime("%Y-%m-%d %H:%M:%S")
 
 
+# 判定为「无身份」的字面值：设备常用这些占位符表示缺失（``_first`` 已滤掉
+# ``-``/none/null/n/a，这里补语义等价词，避免把占位符当成真实账号落库）。
+ANON_USERNAMES = {"anonymous", "unknown", "未知", "匿名"}
+
+
 def _record_username(record: dict[str, Any]) -> str | None:
-    """username 缺失/空串 = 匿名访问，不进用户维度聚合（真机 employee_* 是消息级字段）。"""
-    value = str(record.get("username") or "").strip()
-    if not value or value in {"-", "anonymous", "null"}:
-        return None
-    return value[:64]
+    """身份解析：契约字段 → 设备真实列名（employee_id 等）→ 姓名/工号，逐级兜底。
+
+    只认 ``record["username"]`` 是 2026-12-13 现场断流的直接原因：零信任真机的
+    ``employee_id`` 是**消息级字段**，只有部分消息携带；映射没覆盖到时
+    ``username`` 整列为空 → 一轮 4000+ 条全判匿名 → ``merge_records`` 整条跳过
+    → 预聚合表数小时不涨，而页面上与「没人登录」完全同形，排查方向被带偏两轮。
+
+    身份缺失是访问日志的常态（认证前请求、非 SSO 应用、设备探针），不是故障，
+    所以这里按 ``FIELD_ALIASES`` 的别名链兜底；兜不到才返回 None 判匿名，
+    匿名记录仍有独立落库（见 ``lba_collector.merge_records``），只是不计入用户维度。
+    """
+    for group in ("username", "display_name"):
+        value = str(patrol._first(record, patrol.FIELD_ALIASES[group]) or "").strip()
+        if value and value.lower() not in ANON_USERNAMES:
+            return value[:64]
+    return None
 
 
 def _is_public_ip(ip: str) -> bool:

@@ -115,10 +115,12 @@ def test_run_collect_advances_watermark(db, monkeypatch):
 
 
 def test_run_collect_counts_anonymous(db, monkeypatch):
-    """拉到的记录全都没有身份字段：条数照记，但匿名数必须单独落库。
+    """拉到的记录全都没有身份字段：条数照记，且流量必须落表（不再整条丢弃）。
 
-    真机 2026-12-13：4,033 条 / 0 用户，页面与日志里只有「users=0」，
-    分不清是「解析失败」还是「身份列没映射出来」，而两者处置完全不同。
+    真机 2026-12-13：4,033 条 / 0 用户。旧实现把匿名记录 ``continue`` 丢掉，
+    于是「身份列没映射」表现为「预聚合表数小时不涨」，页面把一次采集事故显示成
+    「该时段没有登录行为」。现在的口径：匿名进 ``(anonymous)`` 占位主体，
+    用户数仍为 0（不虚高），但 requests/IP/时段全部保留。
     """
     def fake_fetch(client, stream, start, end, limit, cfg=None):
         return ([_norm_rec(None, end - timedelta(minutes=1)),
@@ -136,8 +138,13 @@ def test_run_collect_counts_anonymous(db, monkeypatch):
     assert (result["fetched"], result["anonymous"]) == (2, 2)
     assert (state.last_fetched, state.last_users, state.last_anonymous) == (2, 0, 2)
     assert "anon=2" in state.last_message
-    # 匿名记录不入表，所以表里应当是空的
-    assert db.query(LbaUserHourly).count() == 0
+    # 匿名流量落表，但不计入用户数
+    rows = db.query(LbaUserHourly).all()
+    assert len(rows) == 1
+    assert rows[0].username == lba_collector.ANON_USER
+    assert rows[0].requests == 2
+    assert db.query(LbaUserHourly).filter(
+        LbaUserHourly.username != lba_collector.ANON_USER).count() == 0
 
 
 def test_run_collect_marks_error(db, monkeypatch):
