@@ -10,7 +10,7 @@ export default {
     stale: 'Collector has not run for {lag} minutes (last {last}) — the empty window means the collector stopped, not that nobody logged in.',
     error: 'Last collection failed: {msg}',
     skipped: 'Collection skipped (source disabled or unconfigured): {msg}',
-    anonymousOnly: 'Fetched {fetched} records upstream but {anon} of them carry no identity field (anonymous traffic is counted under "(anonymous)" and excluded from the user total) — check the ZTNA username mapping (defaults to employee_id).',
+    anonymousOnly: 'Fetched {fetched} records but {anon} carry no identity field (anonymous traffic is counted under "(anonymous)" and excluded from the user total). Check two things in order: (1) does the ZTNA required-field list include username — it decides which identity column gets requested, and the mapping is never applied without it; (2) is the query filtering out identifying logs (or is `_exists_` missing its colon so the clause silently does nothing).',
     parseLost: 'Fetched {fetched} records upstream but none landed in the store (0 users) — check field mapping and timestamp parsing.',
     unconfigured: 'Collector has never run: check that worker/beat are up and the ZTNA source is configured.',
     upstreamEmpty: 'Upstream returned no logs for this window (collector ran at {last}, fetched 0) — there really was no login activity.',

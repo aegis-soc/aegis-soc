@@ -114,6 +114,10 @@
                 <div v-if="row.health.optional_skipped" class="field-warn">
                   {{ row.health.optional_skipped }}
                 </div>
+                <div v-for="(w, wi) in (row.warnings || [])" :key="wi" class="field-warn"
+                     style="margin-top: 6px">
+                  {{ w }}
+                </div>
               </div>
             </el-popover>
           </template>
@@ -257,6 +261,7 @@
         <el-form-item :label="t('logSources.form.query')">
           <el-input v-model="form.query" maxlength="255" class="mono" placeholder="source_code:ztna" />
           <div class="form-hint">{{ t('logSources.form.queryHint') }}</div>
+          <div v-if="queryTypo" class="field-warn">{{ queryTypo }}</div>
         </el-form-item>
 
         <el-form-item :label="t('logSources.form.schemaVersion')">
@@ -275,6 +280,7 @@
           <div v-if="missingBlocking.length" class="field-warn">
             {{ t('logSources.form.missingBlocking', { fields: missingBlocking.join(', ') }) }}
           </div>
+          <div v-if="identityWarn" class="field-warn">{{ identityWarn }}</div>
           <div v-if="fieldStatus.length" class="field-status">
             <div v-for="st in fieldStatus" :key="st.field" class="field-chip">
               <el-tag size="small"
@@ -637,6 +643,28 @@ const fieldStatus = computed(() => {
 const missingBlocking = computed(() =>
   BLOCKING_FIELDS.filter((f) => !(form.required_fields || []).includes(f)))
 
+// 身份列：LBA 唯一聚合主体。缺了会「保存成功、试取成功、采集器照跑，但全是匿名」，
+// 2026-12-13 真机就是这么坏了三天——所以边输入边提示，不等保存后才在采集日志里发现。
+const IDENTITY_SOURCE = 'ztna'
+const identityWarn = computed(() => {
+  if (drawer.row?.source_code !== IDENTITY_SOURCE) return ''
+  const declared = [...(form.required_fields || []), ...(form.optional_fields || [])]
+  if (declared.includes('username')) return ''
+  const target = (form.field_mapping || [])
+    .filter((m) => (m.k || '').trim() === 'username' && (m.v || '').trim())
+    .map((m) => m.v.trim())[0]
+  // 把设备列名直接写进必填：能取到值，但反写会 pop 掉它，契约统计假报缺失
+  if (target && declared.includes(target)) {
+    return t('logSources.form.identityNative', { field: target })
+  }
+  return t('logSources.form.identityWarn')
+})
+
+// `_exists_` 少了冒号时 Graylog 不把它当字段判断，这半段条件静默失效：
+// 有心排除 302 认证与匿名访问，实际一条都没排除，认证前流量全部混入（它们没有工号）。
+const queryTypo = computed(() =>
+  /_exists_(?!\s*:)/.test(form.query || '') ? t('logSources.form.queryExistsTypo') : '')
+
 // Graylog 流清单：进入下拉时懒加载一次，之后复用；「刷新清单」可强制重取。
 // 读的是 MCP 的 list_streams（服务端 /patrols/mcp/status 已封装），
 // 拿不到就退回手填，不阻塞编辑。
@@ -972,7 +1000,7 @@ async function save() {
     })
     const ip_whitelist = form.ip_whitelist_text
       .split(/[\n,]/).map((x) => x.trim()).filter(Boolean)
-    await api.logSourceUpdate(drawer.row.source_code, {
+    const res = await api.logSourceUpdate(drawer.row.source_code, {
       label: form.label,
       stream_id: form.stream_id.trim(),
       query: form.query.trim(),
@@ -990,7 +1018,14 @@ async function save() {
       enabled: form.enabled,
       log_nature: form.log_nature,
     })
-    ElMessage.success(t('logSources.form.saved'))
+    // 能存下来 ≠ 能采到：身份列不在清单、query 语法失效都属于「保存成功但静默坏掉」，
+    // 必须当场说出来，否则只能等采集日志里的 anon 数反过来提醒人。
+    const warn = (res?.warnings || [])[0]
+    if (warn) {
+      ElMessage({ type: 'warning', message: warn, duration: 10000, showClose: true })
+    } else {
+      ElMessage.success(t('logSources.form.saved'))
+    }
     drawer.open = false
     await load()
   } catch (e) {

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any
@@ -238,6 +239,60 @@ SOURCE_SUGGESTED_ROLES: dict[str, tuple[str, ...]] = {
     "ztna": ("username", "display_name", "ua_class", "dst_domain", "l7_app_request_type"),
 }
 
+# 身份列：LBA 的唯一聚合主体。缺了不是「少一条查证信息」，而是行为分析**恒空**，
+# 且整条链路不报任何错——2026-12-13 真机就是必填只剩 ts/src_ip/ua_raw/dst_domain，
+# username 从此不在请求清单里，映射配得再全也没用（``_request_fields`` 只对
+# required/optional 里出现的平台字段套映射），4,927 条全判匿名、整条丢弃，
+# 页面把一次配置事故显示成「该时段没人登录」。
+IDENTITY_FIELD = "username"
+IDENTITY_SOURCES: tuple[str, ...] = ("ztna",)
+
+# `_exists_` 的字段存在判断必须写成 `_exists_: 字段名`。少了冒号（真机写成
+# `_exists_l7_app_request_type`）时 Graylog 不把它当字段判断，这半段条件静默失效：
+# 想排除「302 重定向认证 / 匿名访问」，实际一条都没排除，认证前的请求全混进来
+# （它们天然没有工号），于是「全匿名」看起来又像设备故障。
+_EXISTS_TYPO = re.compile(r"_exists_(?!\s*:)")
+
+
+def _identity_warnings(stream: dict[str, Any]) -> list[str]:
+    """零信任流的身份列是否真的会被请求。
+
+    判据只看请求清单：``_request_fields`` 遍历的是 required/optional 里的**平台
+    字段名**，再套 ``field_mapping`` 换成设备列名。所以映射存在 ≠ 会被请求——
+    平台字段不在清单里，映射根本轮不到执行。
+    """
+    code = str(stream.get("source_code") or "").strip().lower()
+    if code not in IDENTITY_SOURCES:
+        return []
+    declared = [str(f).strip() for f in (stream.get("required_fields") or [])]
+    declared += [str(f).strip() for f in (stream.get("optional_fields") or [])]
+    target = str((stream.get("field_mapping") or {}).get(IDENTITY_FIELD) or "").strip()
+    if IDENTITY_FIELD in declared:
+        return []
+    if target and target in declared:
+        # 直接把设备列名当平台字段写进清单：能取到值，但反写会 pop 掉它，
+        # 字段契约按 required 统计时这一列恒缺失，页面上会假报 100%。
+        return [f"必填里写的是设备列名 {target}，建议改成 {IDENTITY_FIELD} 并保留映射"
+                f" {IDENTITY_FIELD} → {target}：反写会把 {target} 移出记录，"
+                f"字段契约会把它算成 100% 缺失。"]
+    return [f"没有请求身份列：{IDENTITY_FIELD}"
+            + (f"（映射已指向 {target}，但平台字段不在必填/复核里，映射不会被执行）" if target else "")
+            + f" 不在必填/复核字段中，行为分析会把全部访问记为匿名。"
+            f"把 {IDENTITY_FIELD} 加回必填即可，请求哪个设备列由映射决定。"]
+
+
+def _query_warnings(query: Any) -> list[str]:
+    """query 的语法提示：只报会让条件静默失效的写法，不改写用户的查询。"""
+    text = str(query or "")
+    if not text.strip():
+        return []
+    hits = _EXISTS_TYPO.findall(text)
+    if not hits:
+        return []
+    return [f"query 里有 {len(hits)} 处 `_exists_` 没有跟冒号：字段存在判断要写成 "
+            f"`_exists_: 字段名`，否则这半段条件不会生效"
+            f"（例如想排除 302 认证与匿名访问，实际一条都没排除）。"]
+
 
 # 平台字段 → Graylog 原生列（与 patrol.REQUEST_FIELD_ALIASES 同步维护；
 # 本文件不反向 import patrol，避免循环依赖）
@@ -271,6 +326,26 @@ def validate_required_fields(source_code: str, required_fields: list[str],
     for role in SOURCE_SUGGESTED_ROLES.get(source_code, ()):
         if role not in fields:
             warnings.append(f"建议补充 {role}：{ROLE_LABELS.get(role, role)}")
+    return errors, warnings
+
+
+def validate_stream(stream: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """整条流的校验：阻断错误 + 提示（必填建议 / 身份列 / query 语法）。
+
+    与 ``validate_required_fields`` 分开：那个函数只认「清单缺不缺」，而
+    「映射存不存在」和「条件写没写对」同样会让一次采集静默失效，且都只能从
+    整条流（含 mapping 与 query）才看得出来。
+    """
+    code = str(stream.get("source_code") or "")
+    errors, warnings = validate_required_fields(
+        code, stream.get("required_fields") or [], stream.get("field_mapping"))
+    identity = _identity_warnings(stream)
+    if identity:
+        # 身份列单独报一条就够了：suggested 里那条「建议补充 username」是同一件事，
+        # 两条并排只会稀释重点。
+        warnings = [w for w in warnings if IDENTITY_FIELD not in w]
+        warnings = identity + warnings
+    warnings.extend(_query_warnings(stream.get("query")))
     return errors, warnings
 
 
@@ -645,7 +720,8 @@ def public(cfg: PatrolConfig) -> dict[str, Any]:
         "mcp_tool": cfg.tool,
         "mcp_stream_tool": cfg.stream_tool,
         "mcp_args": cfg.args,
-        "streams": [dict(s, field_status=field_status(s)) for s in cfg.streams],
+        "streams": [dict(s, field_status=field_status(s), warnings=validate_stream(s)[1])
+                    for s in cfg.streams],
         "interval_seconds": cfg.interval,
         "overlap_seconds": cfg.overlap,
         "max_records": cfg.max_records,
@@ -725,9 +801,7 @@ def save(db: Session, data: dict[str, Any], operator: str = "system",
     for stream in row.streams:
         if not stream.get("enabled", True):
             continue
-        errors, _warnings = validate_required_fields(
-            stream.get("source_code") or "", stream.get("required_fields") or [],
-            stream.get("field_mapping"))
+        errors, _warnings = validate_stream(stream)
         if errors:
             raise BizError(f"数据源「{stream.get('label') or stream.get('name')}」"
                            + "；".join(errors), 400, 400)
