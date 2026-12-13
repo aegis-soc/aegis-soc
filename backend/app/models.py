@@ -829,6 +829,10 @@ class LbaCollectState(Base):
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # ok / error / skipped
     last_message: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # 最近一轮的结构化结果：页面据此区分「上游真没日志」与「拉到了但没入表」。
+    # 只有 last_message 字符串时只能靠人念，两种「窗口内 0 条」长得一模一样。
+    last_fetched: Mapped[int] = mapped_column(BigIntPK, nullable=False, default=0)
+    last_users: Mapped[int] = mapped_column(BigIntPK, nullable=False, default=0)
     fetched_total: Mapped[int] = mapped_column(BigIntPK, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)

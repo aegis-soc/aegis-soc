@@ -535,3 +535,47 @@ Graylog 网关日志自带 UA 分类字段（`ua_pc` / `ua_mobile` / `ua_feishu`
 | 访问路径图 | `timeline[]` 的 `ts + domain`（已清洗，无 URL） | 坐标图：x=访问时间、y=目标域名，按时间正序折线连线 |
 
 路径图取最近 120 个带域名的访问点（时间正序），y 轴域名类目超宽截断，tooltip 显示完整域名与时间；时间窗口切换（1h/24h/7d/30d）后自动重渲染。
+
+## 17. 空窗口判据：把「0 条」拆成六种（2026-12-13 用户实测）
+
+用户报「近 24 小时有数据、近 1 小时完全无数据」。页面只给一个 `取回 0 条 · 数据跨度 - ~ -`，
+这与「采集停摆」「上游没日志」「拉到了没入表」三种成因完全同形，只能靠人登机器念
+`last_message` 猜——这正是需要消除的歧义。
+
+### 17.1 判据字段
+
+`lba_collect_state` 新增两列（幂等补列，老库自动加）：
+
+| 列 | 含义 |
+|---|---|
+| `last_fetched` | 最近一轮上游取回条数（`total_fetched`） |
+| `last_users` | 最近一轮入表用户数 |
+
+`collect_status()` 据此产出 `verdict`，并附 `lag_minutes` / `fresh` / `data_last_bucket` / `data_last_seen`：
+
+| verdict | 判据 | 页面动作 |
+|---|---|---|
+| `unconfigured` | 没有 state 行 | 橙：从未运行，查 worker/beat 与数据源 |
+| `stale` | `now - last_run_at > 15min` | 红：采集停摆，空白≠没人登录 |
+| `error` / `skipped` | `last_status` 原值 | 红/橙：附 `last_message` 原文 |
+| `upstream_empty` | `fetched == 0` 且新鲜 | 蓝（中性）：该时段确实没有登录行为 |
+| `parse_lost` | `fetched > 0` 且 `users == 0` | 红：字段映射/时间戳解析故障 |
+| `ok` | 其余 | 正常，空窗口时给「数据最新到 xx」 |
+
+顺序不可换：`stale` 必须先判——`last_status` 会一直停在 `ok`（0 条也写 ok），照 status
+读会把「一小时没跑」显示成健康。
+
+### 17.2 落地位置
+
+- 采集器每轮把结构化条数写进 state；`_mark()`（error/skipped）把它们归零，避免页面拿
+  上一轮的数字解释新故障。
+- `login_overview()` 的 `window_desc.collect` 带精简判据（`_collect_hint`，`light=True`
+  不数全表，避免首屏多一次 `COUNT(*)`）。
+- 页面只在**窗口为空**或**判据异常**时提示，正常有数据时不打扰；`store_empty` 已有黄条
+  时不重复说同一件事。
+
+### 17.3 一并修正的过时表述
+
+`STORE_FRESH_AFTER` 的注释写着「回落实时聚合」——该逻辑已于 2026-12-02 删除，
+现在 100% 只读本地表。文档与注释同步改为「判采集已停并提示」，避免下一次误以为
+系统会自愈。

@@ -103,6 +103,8 @@
       <el-alert v-if="windowDesc.source === 'store_empty' || windowDesc.source === 'store_error'"
         type="warning" :closable="false" show-icon style="margin-top: 8px"
         :title="t('lba.report.storeEmpty')" />
+      <el-alert v-if="collectNotice" :type="collectNotice.type" :closable="false" show-icon
+        style="margin-top: 8px" :title="collectNotice.text" />
     </div>
 
     <!-- 异常行为明细列表 -->
@@ -307,6 +309,49 @@ const sourceLabel = computed(() => {
   if (s === 'store') return t('lba.source.store')
   if (s === 'store_empty' || s === 'store_error') return t('lba.source.storePending')
   return t('lba.source.live')
+})
+
+// 采集判据：把「窗口 0 条」拆成「采集停了 / 上游没日志 / 拉到了没入表」。
+// 这三种在页面上原本一模一样，值班员只会读成「最近没人登录」。
+// 只做提示，不改数据——空窗口该怎么显示还是怎么显示。
+const collectHint = computed(() => windowDesc.value.collect || {})
+const collectNotice = computed(() => {
+  const c = collectHint.value
+  const verdict = c.verdict
+  if (!verdict) return null
+  const fetched = Number(windowDesc.value.fetched || 0)
+  const last = c.last_run_at || '-'
+  const empty = fetched === 0
+  // 表格本身是空的（store_empty/store_error）时，上面已有黄条说明数据未生成，
+  // 这里只在采集器真出问题时补充更具体的原因，避免两条提示叠着说同一件事
+  const tableEmpty = ['store_empty', 'store_error'].includes(windowDesc.value.source)
+
+  if (verdict === 'stale') {
+    return { type: 'error', text: t('lba.collect.stale', { lag: c.lag_minutes ?? '?', last }) }
+  }
+  if (verdict === 'error') {
+    return { type: 'error', text: t('lba.collect.error', { msg: c.last_message || '-' }) }
+  }
+  if (verdict === 'skipped') {
+    return { type: 'warning', text: t('lba.collect.skipped', { msg: c.last_message || '-' }) }
+  }
+  if (verdict === 'parse_lost') {
+    return { type: 'error', text: t('lba.collect.parseLost', { fetched: c.last_fetched || 0 }) }
+  }
+  if (verdict === 'unconfigured') {
+    return tableEmpty ? { type: 'warning', text: t('lba.collect.unconfigured') } : null
+  }
+  if (verdict === 'upstream_empty') {
+    // 只有窗口真空了才说「这段没人登录」；24h 有数据时上一轮恰好 0 条不该打扰
+    return empty && !tableEmpty
+      ? { type: 'info', text: t('lba.collect.upstreamEmpty', { last }) }
+      : null
+  }
+  // verdict=ok：采集正常，但仍可能该窗口确实没人登录——给一句中性说明
+  if (empty && !tableEmpty) {
+    return { type: 'info', text: t('lba.collect.noActivity', { last: c.data_last_seen || '-' }) }
+  }
+  return null
 })
 
 // 三层设备构成：终端 → 平台 → 入口（后端 overview.device_tree；

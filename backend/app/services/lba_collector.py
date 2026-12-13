@@ -18,6 +18,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.database import utcnow
@@ -382,6 +383,11 @@ def run_collect(db: Session, trigger: str = "cron",
     state.last_run_at = now
     state.last_status = "ok"
     state.fetched_total += total_fetched
+    # 结构化落库：页面要能区分「上游真没日志（fetched=0）」与「拉到了但一条都没
+    # 入表（fetched>0 而 users=0）」。只存 last_message 字符串时这两种在页面上
+    # 完全同形，1h 空到底是没人登录还是采集异常只能靠人念日志。
+    state.last_fetched = total_fetched
+    state.last_users = users
     state.last_message = (
         f"fetched={total_fetched} users={users} "
         f"window={lba._fmt(fetch_start)}~{lba._fmt(end)}"
@@ -401,17 +407,56 @@ def _mark(db: Session, now: datetime, status: str, message: str) -> None:
     state.last_run_at = now
     state.last_status = status
     state.last_message = message[:250]
+    # 失败/跳过轮没有可用的条数结论，归零避免页面沿用上一轮的数字
+    state.last_fetched = 0
+    state.last_users = 0
     db.commit()
 
 
-def collect_status(db: Session) -> dict[str, Any]:
-    """采集器状态（页面 / 诊断用）：水位、最近一轮、覆盖范围。"""
+def collect_status(db: Session, light: bool = False) -> dict[str, Any]:
+    """采集器状态（页面 / 诊断用）：水位、最近一轮、覆盖范围。
+
+    ``light=True`` 跳过 ``COUNT(*)``（首屏每次请求都数全表没有意义），
+    其余字段照旧——概览接口用它给「数据新鲜度」提示。
+
+    ``verdict`` 是给页面用的**机器码**，专门回答「窗口里 0 条」到底是哪种：
+    ``unconfigured`` 从没跑过 / ``stale`` 超 15 分钟没跑 / ``error`` /
+    ``skipped`` 源被停用 / ``upstream_empty`` 上游真没日志 /
+    ``parse_lost`` 拉到了但一条都没入表 / ``ok`` 正常。
+    前五种都不是「没人登录」，只有 ``upstream_empty`` 才是。
+    """
+    now = utcnow()
     state = db.query(LbaCollectState).filter_by(source_code="ztna").first()
-    rows = db.query(LbaUserHourly).count()
+    rows = -1 if light else db.query(LbaUserHourly).count()
+    latest = (db.query(func.max(LbaUserHourly.bucket),
+                       func.max(LbaUserHourly.last_active)).first())
+    last_bucket, data_last_seen = (latest[0], latest[1]) if latest else (None, None)
+
     if state is None:
         return {"configured": False, "source": "ztna", "rows": rows,
                 "watermark": "", "last_run_at": "", "last_status": "",
-                "last_message": "", "fetched_total": 0}
+                "last_message": "", "fetched_total": 0,
+                "last_fetched": 0, "last_users": 0,
+                "lag_minutes": None, "fresh": False,
+                "data_last_bucket": lba._fmt(last_bucket) if last_bucket else "",
+                "data_last_seen": lba._fmt(data_last_seen) if data_last_seen else "",
+                "verdict": "unconfigured"}
+
+    lag = (now - state.last_run_at) if state.last_run_at else None
+    fresh = bool(lag is not None and lag <= lba.STORE_FRESH_AFTER)
+    status = (state.last_status or "").lower()
+    fetched, users = int(state.last_fetched or 0), int(state.last_users or 0)
+    if not fresh:
+        verdict = "stale"
+    elif status in ("error", "skipped"):
+        verdict = status
+    elif fetched <= 0:
+        verdict = "upstream_empty"
+    elif users <= 0:
+        verdict = "parse_lost"
+    else:
+        verdict = "ok"
+
     return {
         "configured": True, "source": state.source_code, "rows": rows,
         "watermark": lba._fmt(state.watermark) if state.watermark else "",
@@ -419,4 +464,10 @@ def collect_status(db: Session) -> dict[str, Any]:
         "last_status": state.last_status or "",
         "last_message": state.last_message or "",
         "fetched_total": state.fetched_total,
+        "last_fetched": fetched, "last_users": users,
+        "lag_minutes": int(lag.total_seconds() // 60) if lag else None,
+        "fresh": fresh,
+        "data_last_bucket": lba._fmt(last_bucket) if last_bucket else "",
+        "data_last_seen": lba._fmt(data_last_seen) if data_last_seen else "",
+        "verdict": verdict,
     }

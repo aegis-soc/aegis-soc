@@ -81,7 +81,7 @@ FETCH_LIMIT = 5000
 TIMELINE_MAX = 200
 CACHE_TTL_OVERVIEW = 120
 CACHE_TTL_PROFILE = 60
-STORE_FRESH_AFTER = timedelta(minutes=15)   # 采集器超过 15 分钟没跑 → 回落实时聚合
+STORE_FRESH_AFTER = timedelta(minutes=15)   # 采集器超 15 分钟没跑 → 判「采集已停」并提示，不再回落实时聚合
 
 # 首屏候选集上限（2026-12-03 真机反馈：24h 1 万用户全量拉导致 timeout）
 # 概览/列表是统计展示 + 少量清单，不需要把每个用户所有小时桶都拉出来算。
@@ -993,6 +993,26 @@ def _range_of(range_key: str | None) -> str:
     return key
 
 
+def _collect_hint(db: Session | None) -> dict[str, Any]:
+    """概览附带的采集器判据（精简版）。
+
+    「1h 完全无数据」在页面上有且只有三种成因：采集器停了、上游没日志、
+    拉到了没入表。不把这三种判据一起返回，人只能看到一个 0，然后自己猜。
+    """
+    if db is None:
+        return {}
+    try:
+        from app.services.lba_collector import collect_status
+        st = collect_status(db, light=True)
+    except Exception:
+        logger.warning("LBA 采集状态读取失败", exc_info=True)
+        return {}
+    keep = ("verdict", "configured", "last_run_at", "last_status", "last_message",
+            "lag_minutes", "fresh", "last_fetched", "last_users",
+            "data_last_bucket", "data_last_seen")
+    return {k: st.get(k) for k in keep}
+
+
 def login_overview(db: Session | None = None, range_key: str = "",
                    refresh: bool = False) -> dict[str, Any]:
     range_key = _range_of(range_key)
@@ -1064,6 +1084,9 @@ def login_overview(db: Session | None = None, range_key: str = "",
                 "candidates": meta.get("candidates") or len(users),
                 "data_first_seen": _fmt(meta["data_first_seen"]) if meta["data_first_seen"] else "",
                 "data_last_seen": _fmt(meta["data_last_seen"]) if meta["data_last_seen"] else "",
+                # 采集器判据：窗口 0 条时页面必须能自证「上游没日志」还是「采集没跑」。
+                # 延迟 import 避开 lba ↔ lba_collector 的循环依赖。
+                "collect": _collect_hint(db),
             },
         }
 

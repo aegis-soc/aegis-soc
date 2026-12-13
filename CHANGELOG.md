@@ -5,6 +5,19 @@
 ## [Unreleased]
 
 ### 修复
+- **行为分析「24h 有数据、1h 完全空白」说不清是哪种 0**：页面只有
+  `取回 0 条 · 数据跨度 - ~ -`，而它同时对应「采集停摆」「上游没日志」「拉到了没入表」
+  三种成因，值班员只会读成「最近没人登录」。
+  - `lba_collect_state` 新增 `last_fetched` / `last_users`（幂等补列），采集器每轮写入
+    结构化条数；失败/跳过轮归零，避免用上一轮的数字解释新故障。
+  - `collect_status()` 产出 `verdict`：`ok` / `upstream_empty`（真没日志）/
+    `parse_lost`（拉到 0 用户入表）/ `stale`（超 15 分钟没跑）/ `error` / `skipped` /
+    `unconfigured`。**`stale` 优先于 `last_status`**——0 条也写 ok，照 status 读会把
+    「一小时没跑」显示成健康。
+  - 概览 `window_desc.collect` 带精简判据（`light=True` 不数全表），页面在窗口为空或
+    判据异常时给一句中文结论，正常有数据时不打扰。
+  - 顺手纠正 `STORE_FRESH_AFTER` 的过时注释（「回落实时聚合」早在 2026-12-02 删除，
+    现在 100% 只读本地表，不会自愈）。
 - **升级完页面还显示旧提交号（一直是 `c4b4b74`）、构建时间停在 14:07**：
   两个独立成因，都会让「已升级」看起来像「没升级」。
   - **提交号是安装时写死的**：`.env` 的 `AEGIS_GIT_COMMIT` 只在 `install.sh` 安装那一次

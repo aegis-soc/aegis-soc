@@ -124,6 +124,11 @@ def _create_missing_tables() -> None:
     # 设备台账二级平台 / 三级入口：老库补列，缺列时概览读不到子分类（回退为未识别）
     ensure_columns(engine, "lba_device_registry",
                    {"platform": "VARCHAR(16) NULL", "channel": "VARCHAR(16) NULL"})
+    # 采集器最近一轮的结构化结果：缺列时页面无法把「上游 0 条」和「拉到了没入表」
+    # 分开，只能靠人念 last_message（2026-12-13 用户实测「1h 完全无数据」后的整改）
+    ensure_columns(engine, "lba_collect_state",
+                   {"last_fetched": "BIGINT NOT NULL DEFAULT 0",
+                    "last_users": "BIGINT NOT NULL DEFAULT 0"})
 
 
 def ensure_schema() -> None:

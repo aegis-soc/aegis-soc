@@ -6,6 +6,16 @@ export default {
   },
   windowDesc: 'Window {start} ~ {end} · fetched {n} records · data span {first} ~ {last} · source {src}',
   source: { store: 'pre-aggregated store', live: 'live query', storePending: 'pre-aggregated (generating)' },
+  collect: {
+    stale: 'Collector has not run for {lag} minutes (last {last}) — the empty window means the collector stopped, not that nobody logged in.',
+    error: 'Last collection failed: {msg}',
+    skipped: 'Collection skipped (source disabled or unconfigured): {msg}',
+    parseLost: 'Fetched {fetched} records upstream but none landed in the store (0 users) — check field mapping and timestamp parsing.',
+    unconfigured: 'Collector has never run: check that worker/beat are up and the ZTNA source is configured.',
+    upstreamEmpty: 'Upstream returned no logs for this window (collector ran at {last}, fetched 0) — there really was no login activity.',
+    noActivity: 'No login activity in this window; local data is current up to {last}.',
+    okLabel: 'Collection healthy · ran at {last} · fetched {fetched}',
+  },
   clientRow: 'Endpoint mix (physical endpoints in window)',
   report: {
     title: 'User Behavior Overview',

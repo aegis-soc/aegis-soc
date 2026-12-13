@@ -597,6 +597,8 @@ CREATE TABLE IF NOT EXISTS `lba_collect_state` (
   `last_run_at`   DATETIME    NULL,
   `last_status`   VARCHAR(16) NULL COMMENT 'ok / error / skipped',
   `last_message`  VARCHAR(255) NULL,
+  `last_fetched`  BIGINT      NOT NULL DEFAULT 0 COMMENT '最近一轮上游取回条数（区分上游空/解析丢）',
+  `last_users`    BIGINT      NOT NULL DEFAULT 0 COMMENT '最近一轮入表用户数',
   `fetched_total` BIGINT      NOT NULL DEFAULT 0,
   `created_at`    DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `updated_at`    DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
