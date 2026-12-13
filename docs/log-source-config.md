@@ -34,6 +34,35 @@
 
 > 映射存在 ≠ 会被执行。契约字段不在必填/复核里，映射写得再全也没人用。
 
+### 清单是封闭集合：只能选，不能写
+
+必填与复核里的每一项**必须是平台契约字段**，页面只能从下拉里选，后端保存时会校验。
+唯一真源是 `ROLE_LABELS`（`patrol_settings.py`），目录由
+`GET /api/v1/log-sources/field-catalog` 下发给前端。
+
+为什么要封死：以前下拉是自由输入，写了设备列名 `employee_id` 也能存。取数是「未知列
+原样请求」，所以**请求会成功、值也回得来**，但反写阶段找不到对应的平台字段，
+`username` 永远空 → 整条流判匿名 → 4,927 条全丢（2026-12-13 真机）。名字写错和设备
+不给，在页面上长得一模一样，没有任何一处会报错。
+
+设备真实列名只有一个合法位置：**字段映射的右侧**。
+
+| 想做的事 | 正确做法 | 错误做法 |
+|---|---|---|
+| 取设备的 `employee_id` | 必填选 `username`，映射 `username → employee_id` | 必填里直接写 `employee_id` |
+| 取设备特有的 `risk_score` | 映射 `user_type → risk_score`（借用语义最近的契约字段） | 编一个新字段名 |
+| 某设备没这一列 | 从复核里删掉，或映射留空 | 把设备列名写进清单碰运气 |
+
+保存被拒时的提示会直接给出改法，例如：
+
+```
+必填里的「employee_id」是设备列名（username 的映射目标），请改成契约字段 username，
+映射 username → employee_id 保留
+```
+
+抽屉里还提供两个按钮：**一键修正**（把误写在清单里的设备列名还给映射，同时保证对应的
+契约字段在清单里）和**填入推荐值**（按源回填默认清单，接入新产品时先用它跑通）。
+
 ---
 
 ## 3. 零信任接入的最小可用配置
@@ -117,11 +146,12 @@ _exists_: employee_name
 |---|---|---|
 | 1 | 填 `stream_id` | 试取「带流过滤」有返回 |
 | 2 | 填 `query` | 试取返回的行数与 Graylog 搜索页一致 |
-| 3 | 逐个核映射（`username`、`display_name` 必配） | 试取 `fields` 里出现设备列名 |
-| 4 | 确认必填含 `username`、`display_name` | 数据源页无红色阻断提示 |
-| 5 | 等一轮采集（≤5 分钟） | `last_message` 的 `users > 0`，`anon` 远小于 `fetched` |
+| 3 | 点「填入推荐值」，只删不该要的、不要手写名字 | 清单里每一项都是下拉里选出来的 |
+| 4 | 逐个核映射（`username`、`display_name` 必配） | 试取 `fields` 里出现设备列名 |
+| 5 | 确认必填含 `username`、`display_name` | 数据源页无红色阻断提示、无「不是平台字段」提示 |
+| 6 | 等一轮采集（≤5 分钟） | `last_message` 的 `users > 0`，`anon` 远小于 `fetched` |
 
-第 5 步的数字在 **数据源页 → 采集状态** 或库表 `lba_collect_state` 里：
+第 6 步的数字在 **数据源页 → 采集状态** 或库表 `lba_collect_state` 里：
 
 ```sql
 SELECT source_code, watermark, last_run_at, last_fetched, last_users, last_anonymous, last_message
@@ -140,6 +170,8 @@ FROM lba_collect_state;
 | 试取「复核字段填充」恒为 0 | 复核里填的是设备列名，反写后被换成了契约名 | 复核里改用契约名 |
 | 试取只看到 `username`，看不到 `employee_id` | 正常。该块是映射**之后**的记录，设备列名已被换成契约名 | 看「实际发送的参数」里的 `fields` |
 | 全匿名，但试取明明有数据 | query 写了 `_exists_` 不带冒号，过滤条件失效；或策略名把带身份的日志筛走了 | 修 query（第 5 节） |
+| 保存被 400：`「xxx」不是平台字段` | 清单里写了设备列名或自造名字（旧页面的自由输入） | 点「一键修正」；设备列名放映射右侧 |
+| 想给新设备加一个平台没有的列 | 契约层不随环境变 | 借语义最近的契约字段 + 映射；真要新语义就改代码加 `ROLE_LABELS` |
 | `(anonymous)` 的流量很高 | 匿名访问本身（未认证、302 跳转、非 SSO 应用） | 正常信号，不是故障；看它就知道“有人绕过认证在访问” |
 
 ---
@@ -150,6 +182,9 @@ FROM lba_collect_state;
 |---|---|---|
 | `DEFAULT_REQUIRED` | `backend/app/services/patrol_settings.py` | 各源默认必填（仅当库里没有该键时使用） |
 | `DEFAULT_OPTIONAL` | 同上 | 默认复核字段，**只放契约名** |
+| `ROLE_LABELS` / `CONTRACT_FIELDS` | 同上 | 契约字段白名单（唯一真源）。新增平台字段只改这里 |
+| `field_catalog()` | 同上 | 下拉与「填入推荐值」的数据源，经 `/log-sources/field-catalog` 下发 |
+| `DERIVED_FIELDS` | 同上 | 平台现算的字段（`ua_family` 等），选进清单不会被请求 |
 | `ZTNA_DEFAULT_MAPPING` / `WAF_DEFAULT_MAPPING` | 同上 | 某环境的实测映射，读取时与用户配置**合并**（用户优先） |
 | `FIELD_ALIASES` | `backend/app/services/patrol.py` | 归一取值顺序（同一契约字段的多个候选列名） |
 | `_request_fields` | 同上 | 把必填/复核翻成请求列，32 列预算 |
@@ -165,3 +200,6 @@ FROM lba_collect_state;
 配置只回答三个问题：**从哪条流取（stream_id）、取哪些条件（query）、每个契约字段在
 这台设备上叫什么（mapping）**。其余一切——字段清单、聚合口径、判定逻辑——都不该随
 环境变化。
+
+清单本身也是固定的：**只能从平台契约字段里选，不能自己造名字**。换设备时改的永远是
+映射右侧，不是清单里的字。

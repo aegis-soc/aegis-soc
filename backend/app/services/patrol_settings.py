@@ -53,6 +53,9 @@ NOTIFY_MASK = "********"
 WAF_DEFAULT_MAPPING: dict[str, str] = {
     "url": "r_url",
     "action": "waf_action",
+    # 完整 XFF 链：设备列 xforwardedfor。以前这列被直接写进必填（写的是设备名），
+    # 现在回到契约字段 xff_raw + 映射，位置才对。
+    "xff_raw": "xforwardedfor",
 }
 
 ZTNA_DEFAULT_MAPPING: dict[str, str] = {
@@ -90,7 +93,7 @@ DEFAULT_OPTIONAL: dict[str, list[str]] = {
     # WAF：方向与协议价值低（天生 inbound/http），会话与请求 ID 才是关联关键。
     # dst_domain 是 waf_observed「多域名」维度的唯一来源：一台 WAF 后面挂多个
     # 站点时，同一个源打多个 Host 才是「多站点探测」的形状。
-    "waf": ["session_id", "rule_id", "method", "query", "status_code",
+    "waf": ["session_id", "rule_id", "method", "query", "status_code", "xff_raw",
             "dst_ip", "dst_port", "dst_domain", "protocol", "in_bytes", "out_bytes",
             "content_type", "src_port", "device_id", "site_id"],
     # 零信任：关联主战场——会话、认证结果、分配地址、授权资源全在这里。
@@ -117,8 +120,7 @@ DEFAULT_STREAMS: list[dict[str, Any]] = [
      "log_nature": "alert"},
     {"name": "WAF", "label": "WAF 应用防火墙", "stream_id": "", "query": "",
      "source_code": "waf", "purpose": ["patrol", "edge"], "schema_version": "1.0",
-     "required_fields": ["ts", "src_ip", "action", "severity", "url",
-                         "waf_action", "r_url", "xforwardedfor"],
+     "required_fields": ["ts", "src_ip", "action", "severity", "url"],
      "optional_fields": list(DEFAULT_OPTIONAL["waf"]),
      "field_mapping": dict(WAF_DEFAULT_MAPPING), "enabled": True,
      "log_nature": "alert"},
@@ -168,8 +170,7 @@ SOURCE_HINTS: dict[str, tuple[str, ...]] = {
 # 未声明 required_fields 时按源给默认值，避免页面出现空契约
 DEFAULT_REQUIRED = {
     "ips": ["ts", "src_ip", "action", "severity"],
-    "waf": ["ts", "src_ip", "action", "severity", "url",
-            "waf_action", "r_url", "xforwardedfor"],
+    "waf": ["ts", "src_ip", "action", "severity", "url"],
     "ztna": ["ts", "src_ip", "url", "status_code", "ua_raw", "ua_class",
              "username", "display_name", "l7_app_request_type", "dst_domain"],
     "nta": ["ts", "src_ip"],
@@ -232,6 +233,70 @@ ROLE_LABELS: dict[str, str] = {
     "l7_app_request_type": "请求类型——零信任爆破判定口径（redirect_auth）",
     "dst_domain": "目标域名——多域名扫描规则与时间线展示",
 }
+# ---------------------------------------------------------------- 契约层封闭集合
+# 必填/复核清单的每一项**必须是平台契约字段**，不能是设备列名、不能是自造名字。
+# 为什么要把集合封死（2026-12-13 真机事故的直接教训）：
+#   页面原来给的是 `allow-create` 自由输入，把设备列名 ``employee_id`` 写进必填后，
+#   ``_request_fields`` 会把它当「未知列原样请求」——取得到值，但反写阶段没有对应的
+#   平台字段可写，``username`` 仍然是空 → 整条流判匿名 → 4,927 条全丢，且不报任何错。
+#   「名字写错」和「设备不给」在页面上长得一模一样，这条口子必须焊死。
+# 设备真实列名只有一个合法位置：``field_mapping`` 的**右侧**。
+DERIVED_FIELDS: frozenset[str] = frozenset({
+    # 平台自己算出来的列：向设备请求它们没有意义（设备不产这些列），
+    # 但允许留在清单里（老配置可能已选），只在目录里标注，不阻断。
+    "ua_family", "ip_verdict", "src_ip_confidence", "src_ip_source", "spoof_reason",
+})
+# 唯一真源：所有可选字段名 = ROLE_LABELS 的键。加字段只改这一处，
+# 前端下拉从 ``GET /log-sources/field-catalog`` 取，不再各自硬编码一份。
+CONTRACT_FIELDS: tuple[str, ...] = tuple(ROLE_LABELS)
+CONTRACT_FIELD_SET: frozenset[str] = frozenset(CONTRACT_FIELDS)
+
+
+def _tier_of(name: str) -> str:
+    """字段在该源的默认档位：required（默认必填）/ optional（默认复核）/ extra。"""
+    if any(name in fields for fields in DEFAULT_REQUIRED.values()):
+        return "required"
+    if any(name in fields for fields in DEFAULT_OPTIONAL.values()):
+        return "optional"
+    return "extra"
+
+
+def field_catalog() -> dict[str, Any]:
+    """平台契约字段目录——前端「必填 / 复核」下拉的唯一数据来源。
+
+    返回顺序即下拉顺序：先默认必填、再默认复核、最后其余，同一档内按定义顺序。
+    带 ``derived`` 标记的字段平台自己算，选进清单不会被请求（只提示，不阻断）。
+    ``presets`` 按源给出推荐清单，页面上的「填入推荐值」直接用它——接入新产品时
+    用户不需要知道有哪些字段，先拿一份能跑通的，再把设备真名填到映射右侧。
+    """
+    order = {"required": 0, "optional": 1, "extra": 2}
+    items: list[dict[str, Any]] = []
+    for name, label in ROLE_LABELS.items():
+        tier = _tier_of(name)
+        sources = [
+            code for code, fields in DEFAULT_REQUIRED.items() if name in fields
+        ] + [
+            code for code, fields in DEFAULT_OPTIONAL.items()
+            if name in fields and name not in DEFAULT_REQUIRED.get(code, ())
+        ]
+        items.append({
+            "name": name,
+            "label": label,
+            "tier": tier,
+            "derived": name in DERIVED_FIELDS,
+            "sources": sources,
+        })
+    items.sort(key=lambda item: order.get(item["tier"], 9))
+    presets = {
+        code: {
+            "required": list(DEFAULT_REQUIRED.get(code, ["ts", "src_ip"])),
+            "optional": list(DEFAULT_OPTIONAL.get(code, [])),
+        }
+        for code in (spec["source_code"] for spec in DEFAULT_STREAMS)
+    }
+    return {"items": items, "presets": presets}
+
+
 # 阻断项：任何源缺了它们巡检/LBA 直接失效，保存数据源时 400 阻断
 BLOCKING_ROLES: tuple[str, ...] = ("ts", "src_ip")
 # 建议项：缺失不阻断，但按源给出明确提示（LBA/规则会降级）
@@ -254,6 +319,43 @@ IDENTITY_SOURCES: tuple[str, ...] = ("ztna",)
 # 想排除「302 重定向认证 / 匿名访问」，实际一条都没排除，认证前的请求全混进来
 # （它们天然没有工号），于是「全匿名」看起来又像设备故障。
 _EXISTS_TYPO = re.compile(r"_exists_(?!\s*:)")
+
+
+def _contract_errors(stream: dict[str, Any]) -> list[str]:
+    """清单里出现非契约字段直接阻断保存。
+
+    和设备列名写错有关的三种位置都查：必填、复核、字段映射左侧、值映射的键。
+    右侧永远是设备列名，不做限制（那是唯一能自由写设备名的地方）。
+    """
+    mapping = stream.get("field_mapping") or {}
+    # 设备列名 → 平台字段，用来把「写了 employee_id」翻译成「改成 username」
+    reverse = {str(v).strip(): str(k).strip() for k, v in mapping.items()}
+    slots: list[tuple[str, str]] = []
+    for name in stream.get("required_fields") or []:
+        slots.append((str(name).strip(), "必填"))
+    for name in stream.get("optional_fields") or []:
+        slots.append((str(name).strip(), "复核"))
+    for name in mapping:
+        slots.append((str(name).strip(), "字段映射左侧"))
+    for name in (stream.get("value_mapping") or {}):
+        slots.append((str(name).strip(), "值映射"))
+
+    errors: list[str] = []
+    seen: set[str] = set()
+    for name, where in slots:
+        if not name or name in CONTRACT_FIELD_SET or name in seen:
+            continue
+        seen.add(name)
+        target = reverse.get(name)
+        if target:
+            errors.append(
+                f"{where}里的「{name}」是设备列名（{target} 的映射目标），"
+                f"请改成契约字段 {target}，映射 {target} → {name} 保留")
+        else:
+            errors.append(
+                f"{where}里的「{name}」不是平台字段；设备真实列名只能写在"
+                f"字段映射右侧（形如 username → {name}），左侧必须用契约字段名")
+    return errors
 
 
 def _identity_warnings(stream: dict[str, Any]) -> list[str]:
@@ -341,11 +443,18 @@ def validate_stream(stream: dict[str, Any]) -> tuple[list[str], list[str]]:
     code = str(stream.get("source_code") or "")
     errors, warnings = validate_required_fields(
         code, stream.get("required_fields") or [], stream.get("field_mapping"))
+    # 非契约字段：写设备列名/自造名字的一律阻断（设备列名只有一个合法位置——
+    # 映射右侧），否则请求会成功、反写无门、整条流静默失效。
+    contract = _contract_errors(stream)
+    errors.extend(contract)
     identity = _identity_warnings(stream)
     if identity:
         # 身份列单独报一条就够了：suggested 里那条「建议补充 username」是同一件事，
         # 两条并排只会稀释重点。
         warnings = [w for w in warnings if IDENTITY_FIELD not in w]
+        # 「必填里写的是设备列名」与契约错误说的是同一件事，别报两遍。
+        if contract and any("必填里写的是设备列名" in item for item in identity):
+            identity = [item for item in identity if "必填里写的是设备列名" not in item]
         warnings = identity + warnings
     warnings.extend(_query_warnings(stream.get("query")))
     return errors, warnings

@@ -71,6 +71,8 @@ export const api = {
   banLayerStats: (params) => http.get('/ioc/stats/ban-layers', { params }),
 
   logSources: () => http.get('/log-sources'),
+  // 契约字段目录：必填/复核下拉的唯一来源（前端不再硬编码字段名，否则和后端漂移）
+  logSourceFields: () => http.get('/log-sources/field-catalog'),
   logSourceUpdate: (code, data) => http.put(`/log-sources/${code}`, data),
   logSourceProbe: (code, params) => http.post(`/log-sources/${code}/probe`, null, { params, timeout: 60000 }),
 

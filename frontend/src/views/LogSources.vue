@@ -98,9 +98,11 @@
 
         <el-table-column :label="t('logSources.col.required')" width="110" align="center">
           <template #default="{ row }">
-            <el-popover placement="top" width="300" trigger="hover">
+            <el-popover placement="top" width="320" trigger="hover">
               <template #reference>
                 <span style="cursor: help">
+                  <el-tag v-if="(row.errors || []).length" type="danger" size="small"
+                          effect="plain" style="margin-right: 4px">!</el-tag>
                   {{ (row.required_fields || []).length
                   }}<span v-if="(row.optional_fields || []).length" class="dim">
                     +{{ (row.optional_fields || []).length }}</span>
@@ -113,6 +115,10 @@
                 </div>
                 <div v-if="row.health.optional_skipped" class="field-warn">
                   {{ row.health.optional_skipped }}
+                </div>
+                <div v-for="(e, ei) in (row.errors || [])" :key="'e' + ei" class="field-warn"
+                     style="margin-top: 6px">
+                  {{ e }}
                 </div>
                 <div v-for="(w, wi) in (row.warnings || [])" :key="wi" class="field-warn"
                      style="margin-top: 6px">
@@ -270,13 +276,27 @@
         </el-form-item>
 
         <el-form-item :label="t('logSources.form.requiredFields')">
-          <el-select
-            v-model="form.required_fields" multiple filterable allow-create default-first-option
-            style="width: 100%"
-          >
-            <el-option v-for="f in fieldOptions" :key="f" :label="f" :value="f" />
-          </el-select>
+          <div class="picker-row">
+            <el-select
+              v-model="form.required_fields" multiple filterable default-first-option
+              style="width: 100%"
+            >
+              <el-option v-for="f in fieldOptions" :key="f.name" :label="f.name" :value="f.name">
+                <span class="mono">{{ f.name }}</span>
+                <span class="dim"> · {{ f.label }}</span>
+              </el-option>
+            </el-select>
+            <el-button v-if="hasPreset" link type="primary" size="small" @click="applyPreset">
+              {{ t('logSources.form.applyPreset') }}
+            </el-button>
+          </div>
           <div class="form-hint">{{ t('logSources.form.requiredHint') }}</div>
+          <div v-if="unknownFields.length" class="field-warn">
+            {{ t('logSources.form.unknownFields', { fields: unknownFields.join('、') }) }}
+            <el-button link type="primary" size="small" @click="fixUnknown">
+              {{ t('logSources.form.fixUnknown') }}
+            </el-button>
+          </div>
           <div v-if="missingBlocking.length" class="field-warn">
             {{ t('logSources.form.missingBlocking', { fields: missingBlocking.join(', ') }) }}
           </div>
@@ -295,10 +315,13 @@
 
         <el-form-item :label="t('logSources.form.optionalFields')">
           <el-select
-            v-model="form.optional_fields" multiple filterable allow-create default-first-option
+            v-model="form.optional_fields" multiple filterable default-first-option
             style="width: 100%"
           >
-            <el-option v-for="f in fieldOptions" :key="f" :label="f" :value="f" />
+            <el-option v-for="f in fieldOptions" :key="f.name" :label="f.name" :value="f.name">
+              <span class="mono">{{ f.name }}</span>
+              <span class="dim"> · {{ f.label }}</span>
+            </el-option>
           </el-select>
           <div class="form-hint">{{ t('logSources.form.optionalHint') }}</div>
           <div v-if="optionalMissing.length" class="field-warn">
@@ -310,10 +333,13 @@
           <div class="mapping-box">
             <div v-for="(m, i) in form.field_mapping" :key="i" class="mapping-row">
               <el-select
-                v-model="m.k" filterable allow-create default-first-option
+                v-model="m.k" filterable default-first-option
                 :placeholder="t('logSources.form.mapPlatform')" class="mono mapping-input"
               >
-                <el-option v-for="f in fieldOptions" :key="f" :label="f" :value="f" />
+                <el-option v-for="f in fieldOptions" :key="f.name" :label="f.name" :value="f.name">
+                  <span class="mono">{{ f.name }}</span>
+                  <span class="dim"> · {{ f.label }}</span>
+                </el-option>
               </el-select>
               <span class="mapping-arrow">→</span>
               <el-input
@@ -706,21 +732,110 @@ const suggestedRole = computed(() => ROLE_BY_CODE[drawer.row?.source_code] || ''
 
 const isAdmin = computed(() => store.role === 'admin')
 const summary = computed(() => data.summary || {})
-const fieldOptions = computed(() => {
-  const set = new Set(['ts', 'ingest_ts', 'src_ip', 'source_ip', 'xff_ip', 'xff_raw', 'dst_ip',
-    'username', 'url', 'url_query', 'method', 'status_code', 'ua_raw', 'ua_class',
-    'ua_browser', 'ua_browser_ver', 'ua_os', 'app_id', 'gateway_node', 'action', 'severity',
-    'threat_type', 'rule_id',
-    // 复核字段：勾上即请求回来，不看缺失率
-    'query', 'method', 'dst_port', 'out_bytes', 'content_type', 'ua_family',
-    // 关联字段（集团标准 v1.1）
-    'session_id', 'auth_result', 'outcome', 'direction', 'src_port', 'protocol',
-    'app_protocol', 'in_bytes', 'duration', 'device_id', 'site_id', 'client_type',
-    'assigned_ip', 'resource', 'user_id', 'user_type'])
-  ;(drawer.row?.required_fields || []).forEach((f) => set.add(f))
-  ;(drawer.row?.optional_fields || []).forEach((f) => set.add(f))
-  return Array.from(set)
+
+// 契约字段目录：由后端 `/log-sources/field-catalog` 下发，是必填/复核下拉的唯一来源。
+// 为什么不在前端写死：字段名属契约层，写死就等于多一份真源。2026-12-13 前端那份
+// 硬编码清单少了 display_name / dst_domain / l7_app_request_type 三项（恰好都在零信任
+// 必填里），一旦把自由输入关掉，姓名列就再也选不回来——比原来的 bug 更狠。
+const catalog = ref({ items: [], presets: {} })
+const catalogLoading = ref(false)
+async function loadCatalog() {
+  if (catalogLoading.value || (catalog.value.items || []).length) return
+  catalogLoading.value = true
+  try {
+    const res = await api.logSourceFields()
+    if (res && Array.isArray(res.items)) catalog.value = res
+  } catch (e) {
+    // 目录拉不到时退到本地兜底（下面 fieldOptions），只影响说明文字，不影响选值
+  } finally {
+    catalogLoading.value = false
+  }
+}
+onMounted(loadCatalog)
+
+// 兜底清单：仅在后端目录取不到时使用。键取 FIELD_LABELS——它和后端 ROLE_LABELS
+// 一一对应，**不含**任何设备列名（waf_action / employee_id 这类不在这里）。
+const DERIVED_FIELDS = ['ua_family', 'ip_verdict', 'src_ip_confidence',
+  'src_ip_source', 'spoof_reason']
+// 兜底名单（后端目录取不到时用）：FIELD_LABELS 的键 + 派生字段。
+// 故意不含任何设备列名——旧前端那份清单里混着 waf_action / url_query 这类名字，
+// 正是它们让「自由输入」看起来"有得选"。
+const fallbackNames = computed(() => {
+  const set = new Set(Object.keys(FIELD_LABELS))
+  DERIVED_FIELDS.forEach((name) => set.add(name))
+  return [...set]
 })
+const fieldOptions = computed(() => {
+  const items = catalog.value.items || []
+  const code = drawer.row?.source_code
+  if (items.length) {
+    // 本源推荐过的排前面：下拉几十项，先让人看到自己该用的那几个
+    const rank = (f) => ((f.sources || []).includes(code) ? 0 : 1)
+    return [...items].sort((a, b) => rank(a) - rank(b))
+  }
+  return fallbackNames.value.map((name) => ({
+    name, label: FIELD_LABELS[name] || '', derived: DERIVED_FIELDS.includes(name),
+    tier: 'extra', sources: [],
+  }))
+})
+const contractNames = computed(() => {
+  const items = catalog.value.items || []
+  return new Set(items.length ? items.map((f) => f.name) : fallbackNames.value)
+})
+const hasPreset = computed(() =>
+  Boolean((catalog.value.presets || {})[drawer.row?.source_code]))
+
+// 清单里「不是平台字段」的值：设备列名（employee_id）、拼错的名字、旧版前端造出来的
+// 野字段（url_query / ua_browser 等）。后端保存时会 400，这里先说清楚是哪几个。
+const unknownFields = computed(() => {
+  const names = contractNames.value
+  if (!names.size) return []
+  const declared = [...(form.required_fields || []), ...(form.optional_fields || [])]
+  const left = (form.field_mapping || []).map((m) => (m.k || '').trim())
+  return [...new Set([...declared, ...left].filter((n) => n && !names.has(n)))]
+})
+
+// 一键修：把写在清单里的设备列名「还」给映射——删掉非法名，同时保证它对应的
+// 平台字段在清单里（例如必填里的 employee_id + 映射 username→employee_id
+// 会变成 必填 username + 映射不动）。用户不用理解哪边是左哪边是右。
+function fixUnknown() {
+  const names = contractNames.value
+  if (!names.size) return
+  const mapping = form.field_mapping || []
+  const ownerOf = (name) => {
+    const hit = mapping.find((m) => (m.v || '').trim() === name
+      && names.has((m.k || '').trim()))
+    return hit ? hit.k.trim() : ''
+  }
+  const keep = (list) => {
+    const out = []
+    for (const name of list || []) {
+      if (names.has(name)) { out.push(name); continue }
+      const owner = ownerOf(name)
+      if (owner && !out.includes(owner)) out.push(owner)
+    }
+    return out.filter((v, i, arr) => arr.indexOf(v) === i)
+  }
+  form.required_fields = keep(form.required_fields)
+  form.optional_fields = keep(form.optional_fields)
+    .filter((f) => !form.required_fields.includes(f))
+  form.field_mapping = mapping.filter((m) => {
+    const k = (m.k || '').trim()
+    return !k || names.has(k)
+  })
+  form.value_mapping = (form.value_mapping || []).filter((g) => !g.field || names.has(g.field))
+  ElMessage.success(t('logSources.form.fixUnknownDone'))
+}
+
+// 填入推荐值：接入新产品时不用先猜字段，拿一份能跑通的清单，再把设备真名填到映射右侧
+function applyPreset() {
+  const preset = (catalog.value.presets || {})[drawer.row?.source_code]
+  if (!preset) return
+  form.required_fields = [...(preset.required || [])]
+  form.optional_fields = (preset.optional || [])
+    .filter((f) => !form.required_fields.includes(f))
+  ElMessage.success(t('logSources.form.applyPresetDone'))
+}
 
 // 复核字段里「本流一次都没取到值」的：说明设备不给这一列，提示但不算故障
 const optionalMissing = computed(() => {
@@ -965,7 +1080,15 @@ async function saveMcp() {
 
 async function save() {
   if (!drawer.row) return
-  // 值映射先自查：字段为空（下拉 allow-create 输入后没回车确认）或标准值没选的行，
+  // 清单里混进非平台字段（设备列名/手写名字）会在后端 400，也可能取到值但反写无门。
+  // 先拦：明确告诉用户点「一键修正」，别让他对着英文 400 猜。
+  if (unknownFields.value.length) {
+    ElMessage.warning(t('logSources.form.unknownBlock', {
+      fields: unknownFields.value.join('、'),
+    }))
+    return
+  }
+  // 值映射先自查：字段为空（下拉输入后没回车确认）或标准值没选的行，
   // 后端会当非法项丢弃。静默丢一条比报错更难查——用户以为保存了，重开就没了。
   const groups = form.value_mapping || []
   const noField = groups.filter((g) => !(g.field || '').trim()
@@ -1258,6 +1381,12 @@ onMounted(load)
 }
 .mapping-input {
   width: 180px;
+}
+.picker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
 }
 .mapping-arrow {
   color: var(--el-text-color-secondary);

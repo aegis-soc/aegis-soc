@@ -117,10 +117,14 @@ def list_sources(db: Session) -> dict[str, Any]:
         stat = stats.get(str(stream.get("name", "")).upper())
         health = _health(stat, run)
         health["state"] = _state(stream, stat)
+        errors, warnings = patrol_settings.validate_stream(stream)
         items.append({
             **stream,
             "field_status": patrol_settings.field_status(stream),
-            "warnings": patrol_settings.validate_stream(stream)[1],
+            # errors 是「存下来也一定采不到」的硬伤（非契约字段、缺 ts/src_ip），
+            # 停用的源不会被 save 拦，所以列表里要原样带出来，让页面能标红。
+            "errors": errors,
+            "warnings": warnings,
             "health": health,
             "configured": bool(stream.get("stream_id") or stream.get("query")),
         })
@@ -218,10 +222,14 @@ def update_source(db: Session, source_code: str, data: dict[str, Any],
     updated = next((s for s in saved.streams if s.get("source_code") == code), None)
     logger.info("日志源 %s 已更新（by %s）：stream_id=%s enabled=%s",
                 code, operator, (updated or {}).get("stream_id"), (updated or {}).get("enabled"))
+    errors, warnings = (patrol_settings.validate_stream(updated)
+                        if updated else ([], []))
     return {
         "source": updated,
         # 保存结果里带上提示：这条流的配置即使能存下来，也可能让采集静默失效
         # （身份列不在请求清单、query 语法不生效）。不阻断保存，但必须当场说出来。
-        "warnings": patrol_settings.validate_stream(updated)[1] if updated else [],
+        # errors 只在「停用的源」上可能非空（停用不校验），页面照样标红。
+        "errors": errors,
+        "warnings": warnings,
         "updated_at": utcnow().isoformat(),
     }

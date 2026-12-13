@@ -18,6 +18,7 @@ from app.deps import require_perms
 from app.models import SystemUser
 from app.schemas import LogSourceUpdate
 from app.services import log_sources
+from app.services import patrol_settings
 from app.services.audit import write_audit
 
 router = APIRouter(prefix="/log-sources", tags=["日志源"])
@@ -30,6 +31,21 @@ def list_log_sources(
 ):
     """四类源的配置 + 最近一轮巡检的健康度（不触发 Graylog 查询）。"""
     return ok(log_sources.list_sources(db))
+
+
+@router.get("/field-catalog")
+def log_source_field_catalog(
+    _=Depends(require_perms("inspection:read")),
+):
+    """平台契约字段目录——数据源页「必填 / 复核」下拉的唯一数据来源。
+
+    为什么由后端下发：字段名是**契约层**的东西，写在前端等于多一份真源，
+    两边漂移时页面会把「合法字段」显示成孤儿（2026-12-13 前端硬编码就少了
+    ``display_name`` / ``dst_domain`` / ``l7_app_request_type`` 三项，一旦把
+    自由输入关掉，零信任的姓名列就再也选不回来）。设备列名不在这里，
+    它只属于 ``field_mapping`` 的右侧。
+    """
+    return ok(patrol_settings.field_catalog())
 
 
 @router.post("/{source_code}/probe")

@@ -57,13 +57,21 @@ def test_identity_only_in_optional_still_ok():
     assert not [w for w in warnings if "没有请求身份列" in w]
 
 
-def test_identity_native_column_warns_about_contract():
-    """必填直接写设备列名能取到值，但反写会 pop 掉它，契约会报 100% 缺失。"""
+def test_identity_native_column_is_blocking_error():
+    """必填写设备列名：能取到值，但反写没有对应的平台字段 → 现在是阻断错误。
+
+    2026-12-13 之前这里是 warning（配置能存下来），真机上就是这么把 4,927 条全
+    弄成匿名的：请求成功了、``username`` 永远为空。**能存下来的错误配置等于没报**，
+    所以改了保存语义——清单里只允许契约字段。
+    """
     stream = _ztna(required_fields=["ts", "src_ip", "employee_id"])
-    _, warnings = patrol_settings.validate_stream(stream)
-    hit = [w for w in warnings if "employee_id" in w and "100%" in w]
+    errors, warnings = patrol_settings.validate_stream(stream)
+    hit = [e for e in errors if "employee_id" in e]
     assert len(hit) == 1
-    assert "username" in hit[0]
+    # 报错必须给出正确改法，否则用户只知道"非法"，还是会把设备名往清单里塞
+    assert "username" in hit[0] and "映射" in hit[0]
+    # 同一件事不在 warnings 里重报一遍
+    assert not [w for w in warnings if "100%" in w]
 
 
 def test_identity_check_only_applies_to_ztna():
@@ -78,6 +86,104 @@ def test_identity_warning_replaces_suggested_duplicate():
     stream = _ztna(required_fields=["ts", "src_ip"], optional_fields=[])
     _, warnings = patrol_settings.validate_stream(stream)
     assert len([w for w in warnings if "username" in w]) == 1
+
+
+# ---------------------------------------------------------------- 契约层封闭集合
+# 必填/复核清单只能从平台契约字段里选。自由输入（老页面的 allow-create）能写进
+# 设备列名、旧版前端的野字段、拼错的名字——三者都会「请求成功、反写无门」，
+# 且不产生任何错误痕迹。
+def test_unknown_name_in_required_is_error():
+    stream = _ztna(required_fields=["ts", "src_ip", "url_query"])
+    errors, _ = patrol_settings.validate_stream(stream)
+    assert [e for e in errors if "url_query" in e and "不是平台字段" in e]
+
+
+def test_unknown_name_in_optional_is_error():
+    stream = _ztna(optional_fields=["ua_browser"])
+    errors, _ = patrol_settings.validate_stream(stream)
+    assert [e for e in errors if "ua_browser" in e and "复核" in e]
+
+
+def test_device_column_on_mapping_left_is_error():
+    """映射左侧也必须是平台字段：左侧写设备名等于凭空造一个契约字段。"""
+    stream = _ztna(field_mapping={"username": "employee_id",
+                                  "employee_id": "employee_id_raw"})
+    errors, _ = patrol_settings.validate_stream(stream)
+    assert [e for e in errors if "employee_id" in e and "字段映射左侧" in e]
+
+
+def test_value_mapping_key_must_be_contract_field():
+    """值映射的键只认平台字段（规则层按 action 取），写成 waf_action 永远不生效。"""
+    stream = _ztna(value_mapping={"waf_action": {"1": "block"}})
+    errors, _ = patrol_settings.validate_stream(stream)
+    assert [e for e in errors if "waf_action" in e and "值映射" in e]
+
+
+def test_contract_error_reported_once_per_name():
+    """同一个野生名字出现在必填和复核里，只报一条，别刷屏。"""
+    stream = _ztna(required_fields=["ts", "src_ip", "url_query"],
+                   optional_fields=["url_query"])
+    errors, _ = patrol_settings.validate_stream(stream)
+    assert len([e for e in errors if "url_query" in e]) == 1
+
+
+def test_valid_contract_config_has_no_errors():
+    """合法配置不能被新规则误伤（回归基线）。"""
+    errors, _ = patrol_settings.validate_stream(_ztna())
+    assert errors == []
+
+
+def test_catalog_covers_every_contract_field():
+    catalog = patrol_settings.field_catalog()
+    names = {item["name"] for item in catalog["items"]}
+    assert names == set(patrol_settings.ROLE_LABELS)
+    # 这三项曾在前端硬编码清单里缺失（display_name / dst_domain / l7_app_request_type），
+    # 关掉自由输入后它们就再也选不回来了——目录必须带全。
+    assert {"display_name", "dst_domain", "l7_app_request_type"} <= names
+    assert set(catalog["presets"]) == {"ips", "waf", "ztna", "nta"}
+    assert "username" in catalog["presets"]["ztna"]["required"]
+
+
+def test_catalog_never_lists_device_columns():
+    """目录里不允许出现设备列名——那是映射右侧的东西。"""
+    names = {item["name"] for item in patrol_settings.field_catalog()["items"]}
+    assert not ({"employee_id", "employee_name", "waf_action", "r_url",
+                 "xforwardedfor"} & names)
+
+
+def test_catalog_marks_derived_fields():
+    """派生字段（平台现算）标出来：选了不会被请求，页面要能提示。"""
+    by_name = {item["name"]: item for item in patrol_settings.field_catalog()["items"]}
+    assert by_name["ua_family"]["derived"] is True
+    assert by_name["username"]["derived"] is False
+
+
+def test_default_required_only_contains_contract_fields():
+    """默认值自己也要守规矩：WAF 曾把 waf_action / r_url / xforwardedfor 写进必填。"""
+    for code, fields in patrol_settings.DEFAULT_REQUIRED.items():
+        bad = [f for f in fields if f not in patrol_settings.CONTRACT_FIELD_SET]
+        assert not bad, f"{code} 默认必填含非契约字段：{bad}"
+    for spec in patrol_settings.DEFAULT_STREAMS:
+        bad = [f for f in spec["required_fields"]
+               if f not in patrol_settings.CONTRACT_FIELD_SET]
+        assert not bad, f"{spec['source_code']} 默认流含非契约字段：{bad}"
+
+
+# ---------------------------------------------------------------- 阻断落点
+def test_save_api_rejects_device_column_in_required(client, auth_headers):
+    """HTTP 层必须真的 400：只在前端拦，等于换个客户端就能绕过去。"""
+    resp = client.put("/api/v1/log-sources/ztna",
+                      json={"required_fields": ["ts", "src_ip", "employee_id"]},
+                      headers=auth_headers)
+    assert resp.status_code == 400
+    assert "employee_id" in resp.json()["msg"]
+
+
+def test_field_catalog_api_returns_presets(client, auth_headers):
+    resp = client.get("/api/v1/log-sources/field-catalog", headers=auth_headers)
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["items"] and data["presets"]["ztna"]["required"]
 
 
 # ---------------------------------------------------------------- query 语法
