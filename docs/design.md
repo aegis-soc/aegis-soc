@@ -417,6 +417,7 @@ judged, near_miss}}`，用于在「候选 0」时区分「没攻击」与「没�
 | API 字段 | `docs/api.md`、`docs/lba-api.md` |
 | 安装部署 | `docs/install.md`、`docs/deploy-cloud.md` |
 | 日志源与字段规范 | `docs/log-source-spec.md` |
+| **数据源配置怎么做（映射/必填/query、换环境 Checklist）** | `docs/log-source-config.md` |
 | 统一日志标准（跨产品字段需求 P0/P1/P2） | `docs/log-standard.md` |
 | 集团日志标准 v1.1 对齐（取哪些/放弃哪些/关联落地矩阵） | `docs/log-standard-align.md` |
 | 日志巡检 | `docs/graylog-patrol.md`、`docs/graylog-config-guide.md` |

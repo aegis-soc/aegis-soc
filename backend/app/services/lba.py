@@ -352,21 +352,25 @@ ANON_USERNAMES = {"anonymous", "unknown", "未知", "匿名"}
 
 
 def _record_username(record: dict[str, Any]) -> str | None:
-    """身份解析：契约字段 → 设备真实列名（employee_id 等）→ 姓名/工号，逐级兜底。
+    """身份解析：只认契约字段 ``username``，取不到即判匿名。
 
-    只认 ``record["username"]`` 是 2026-12-13 现场断流的直接原因：零信任真机的
-    ``employee_id`` 是**消息级字段**，只有部分消息携带；映射没覆盖到时
-    ``username`` 整列为空 → 一轮 4000+ 条全判匿名 → ``merge_records`` 整条跳过
-    → 预聚合表数小时不涨，而页面上与「没人登录」完全同形，排查方向被带偏两轮。
+    **不允许拿 ``display_name``（姓名）兜底。** 姓名是 ``username`` 的展示属性，
+    不是主体标识：拿它当主键会同时产生三种错误——部分消息只带姓名时同一个人
+    分裂成两个用户；同名同事被合并成一个人（行为、封禁、画像全串）；员工改名后
+    历史记旧名、新数据记新名，一个人变两个。表结构也固定了这一点：唯一键是
+    ``(username, bucket)``，``display_name`` 可空且不参与聚合。
 
-    身份缺失是访问日志的常态（认证前请求、非 SSO 应用、设备探针），不是故障，
-    所以这里按 ``FIELD_ALIASES`` 的别名链兜底；兜不到才返回 None 判匿名，
-    匿名记录仍有独立落库（见 ``lba_collector.merge_records``），只是不计入用户维度。
+    取不到身份不是故障而是访问日志的常态（认证前请求、非 SSO 应用、设备探针），
+    但它必须**可见**：``merge_records`` 会把它归到 ``(anonymous)`` 主体，流量、
+    IP、域名、时段都保留，只是不计入用户数。这样「拿不到身份」与「没人访问」
+    在页面上不再同形。
+
+    设备列名（``employee_id``）由 ``field_mapping`` 在反写阶段换成 ``username``，
+    这里不再按厂商列名猜——换环境只改映射，不改代码。
     """
-    for group in ("username", "display_name"):
-        value = str(patrol._first(record, patrol.FIELD_ALIASES[group]) or "").strip()
-        if value and value.lower() not in ANON_USERNAMES:
-            return value[:64]
+    value = str(patrol._first(record, patrol.FIELD_ALIASES["username"]) or "").strip()
+    if value and value.lower() not in ANON_USERNAMES:
+        return value[:64]
     return None
 
 

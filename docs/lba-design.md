@@ -586,7 +586,7 @@ Graylog 网关日志自带 UA 分类字段（`ua_pc` / `ua_mobile` / `ua_feishu`
 
 1. **归一阶段仍不补值**：`_record_username()` 返回 `None`，不伪造身份（见 §3 的原则）；
    解析按 `FIELD_ALIASES` 别名链兜底——`username` → `employee_id` → `employee_no` →
-   `account` → 工号/姓名，因为真机 `employee_id` 是**消息级字段**，只有部分消息携带。
+   `account`，**不含姓名**——姓名不是主键：拿它兜底会让同一个人分裂成两个用户、
 2. **聚合阶段以 `(anonymous)` 承载**：流量、IP、域名、时段全部保留，只是不计入用户
    维度（`users` 返回值排除它，设备台账也不建）。这样「拿不到身份」和「没人访问」
    在图表上长得不一样，一次断流不会伪装成一条正常结论。
