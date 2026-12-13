@@ -63,6 +63,13 @@ ZTNA_DEFAULT_MAPPING: dict[str, str] = {
     "display_name": "employee_name",
 }
 
+# 按源预置的设备实测映射。零信任与 WAF 的共同点是：设备列名与平台契约**天生不同名**，
+# 所以「没配映射」不等于「用同名就能取到」，而是**一个字段都取不到**。
+DEFAULT_FIELD_MAPPING: dict[str, dict[str, str]] = {
+    "ztna": ZTNA_DEFAULT_MAPPING,
+    "waf": WAF_DEFAULT_MAPPING,
+}
+
 # 复核字段（optional_fields）：**只请求、不算契约**。
 # 为什么单列一组：Graylog 只回请求过的列，不写进请求清单就永远拿不到，于是
 # 「设备没给」和「我们没要」在页面上长得一样。塞进 required_fields 又会让
@@ -416,13 +423,19 @@ def normalize_streams(raw: Any) -> list[dict[str, Any]]:
         else:
             optional = list(DEFAULT_OPTIONAL.get(code, []))
         optional = [f for f in optional if f not in required]
-        # 映射预填：配置里没写 field_mapping（老配置/新部署）时，给零信任流
-        # 预填真机实测映射；显式给 {} 视为「用户清空过」，不覆盖。
-        mapping_raw = item.get("field_mapping")
-        if mapping_raw is None and code == "ztna":
-            mapping_raw = dict(ZTNA_DEFAULT_MAPPING)
-        if mapping_raw is None and code == "waf":
-            mapping_raw = dict(WAF_DEFAULT_MAPPING)
+        # 映射：**用户配置优先，缺的补设备实测默认**。
+        # 旧语义是「没这个键才预填，显式 {} 视为用户清空、不覆盖」。真机证明这条
+        # 语义会自毁（2026-12-13）：页面保存过一次空表单就把 `{}` 写进库，而零信任
+        # 设备根本没有 `username` 这一列——于是请求清单去要一个不存在的字段，返回
+        # 里没有任何身份数据，采集器判全匿名、整条丢弃，表几小时不涨。更糟的是
+        # 「映射为空」不产生任何错误可报，页面看起来一切正常，只有数据悄悄没了。
+        # 因此零信任 / WAF 改成合并：配一条就只覆盖那一条，其余仍按设备实测值。
+        # 代价是无法单独删掉某条默认映射——对这两类源，删掉它本就等于该字段不可用，
+        # 不值得为它保留一个静默失效的口子。
+        parsed_mapping = _field_mapping(item.get("field_mapping"))
+        preset = DEFAULT_FIELD_MAPPING.get(code)
+        if preset:
+            parsed_mapping = {**preset, **parsed_mapping}
         streams.append({
             "name": str(item.get("name")).upper()[:16],
             "label": str(item.get("label") or item.get("name"))[:64],
@@ -433,7 +446,7 @@ def normalize_streams(raw: Any) -> list[dict[str, Any]]:
             "schema_version": str(item.get("schema_version") or "1.0").strip()[:16],
             "required_fields": required,
             "optional_fields": optional,
-            "field_mapping": _field_mapping(mapping_raw),
+            "field_mapping": parsed_mapping,
             "value_mapping": _value_mapping(item.get("value_mapping")),
             "ip_whitelist": _string_list(item.get("ip_whitelist"), limit=64),
             "enabled": bool(item.get("enabled", True)),

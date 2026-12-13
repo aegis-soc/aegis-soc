@@ -981,7 +981,9 @@ async function save() {
       // 与后端 normalize 同口径：复核字段不能和必填重复，重复的必填优先
       optional_fields: (form.optional_fields || [])
         .filter((f) => !(form.required_fields || []).includes(f)),
-      field_mapping: mapping,
+      // 空映射传 null 而不是 {}：{} 在后端是「用户配了但一条都没有」，
+      // 语义上等价于没配——零信任这类源会据此补设备实测映射。
+      field_mapping: Object.keys(mapping).length ? mapping : null,
       value_mapping,
       ip_whitelist,
       purpose: form.purpose,

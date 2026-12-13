@@ -41,14 +41,44 @@ def test_ztna_default_mapping_prefilled():
     assert ztna["field_mapping"]["display_name"] == "employee_name"
 
 
-def test_ztna_explicit_empty_mapping_not_overwritten():
-    """显式清空 {} 视为用户意图，预填不覆盖；其他源不受预填影响。"""
+def test_ztna_empty_mapping_falls_back_to_defaults():
+    """空映射对零信任等于自毁，必须补回设备实测映射（2026-12-13 真机）。
+
+    旧语义「显式 {} 视为用户清空、不覆盖」会让一次空表单保存永久锁死：
+    请求清单去要 `username`（设备没有这列）→ 返回无身份 → 全匿名 → 整条丢弃，
+    而且不产生任何可报的错误。其他源不受影响。
+    """
     streams = patrol_settings.normalize_streams([
         {"name": "ZTNA", "stream_id": "zzz", "field_mapping": {}},
         {"name": "IPS", "stream_id": "iii"},
     ])
-    assert streams[0]["field_mapping"] == {}
-    assert streams[1]["field_mapping"] == {}
+    assert streams[0]["field_mapping"]["username"] == "employee_id"
+    assert streams[0]["field_mapping"]["url"] == "request_uri"
+    assert streams[0]["field_mapping"]["status_code"] == "response_status"
+    assert streams[0]["field_mapping"]["ua_class"] == "ua_is_pc"
+    assert streams[0]["field_mapping"]["display_name"] == "employee_name"
+    assert streams[1]["field_mapping"] == {}          # 告警类源不预置
+
+
+def test_ztna_partial_mapping_merges_over_defaults():
+    """只配一条时其余仍按默认补：人常常只发现一个字段不对，不该要求配全 6 条。"""
+    streams = patrol_settings.normalize_streams([
+        {"name": "ZTNA", "stream_id": "zzz",
+         "field_mapping": {"username": "employee_no"}},      # 用户改成工号
+    ])
+    mapping = streams[0]["field_mapping"]
+    assert mapping["username"] == "employee_no"              # 用户值优先
+    assert mapping["url"] == "request_uri"                   # 其余仍补默认
+    assert mapping["display_name"] == "employee_name"
+
+
+def test_waf_mapping_merges_over_defaults():
+    streams = patrol_settings.normalize_streams([
+        {"name": "WAF", "stream_id": "www", "field_mapping": {"action": "act"}},
+    ])
+    mapping = streams[0]["field_mapping"]
+    assert mapping["action"] == "act"
+    assert mapping["url"] == "r_url"
 
 
 def test_save_then_load_roundtrip(client):
