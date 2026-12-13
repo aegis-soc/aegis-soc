@@ -138,6 +138,8 @@ def test_run_collect_counts_anonymous(db, monkeypatch):
     assert (result["fetched"], result["anonymous"]) == (2, 2)
     assert (state.last_fetched, state.last_users, state.last_anonymous) == (2, 0, 2)
     assert "anon=2" in state.last_message
+    # 采集器自报代码版本：只升一半时，页面戳来自 api、结果来自 worker
+    assert "rev=" in state.last_message
     # 匿名流量落表，但不计入用户数
     rows = db.query(LbaUserHourly).all()
     assert len(rows) == 1

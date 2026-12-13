@@ -148,8 +148,12 @@ step "4. 重建 api / frontend 并重启"
 # 只重建这两个：worker/beat 与 api 共用同一个镜像 tag，make build 会白白多建一遍
 docker compose build api frontend || die "构建失败，看上面的报错（网络/源问题见 docs/install.md §2.4）"
 ok "镜像已重建"
-docker compose up -d || die "启动失败"
-ok "容器已更新"
+# 必须 --force-recreate：`up -d` 只在「容器配置变化」时重建，而镜像 tag 始终是
+# :local，内容变了 tag 没变，compose 判定无事可做 → worker/beat 继续跑旧容器。
+# 2026-12-13 连续三次踩到这里：api 换了新判据、worker 还在旧代码，页面把
+# 「几千条全匿名」读成「上游没有日志」，而版本戳、健康检查、日志全绿。
+docker compose up -d --force-recreate api worker beat frontend || die "启动失败"
+ok "容器已更新（api / worker / beat / frontend 全部重建）"
 
 # ------------------------------------------------------------------ 5. 自证
 step "5. 三处对齐自证"

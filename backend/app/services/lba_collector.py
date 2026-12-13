@@ -43,6 +43,22 @@ CATCHUP_ROUNDS = 10                # 单轮采集的回溯补拉轮数（被截�
 ANON_USER = "(anonymous)"
 
 
+def _rev() -> str:
+    """本进程的代码版本，写进 ``last_message``。
+
+    为什么采集器要自报版本：只升一半时（api/前端换了、worker 还在跑旧容器），
+    页面上的 commit 戳来自 api，采集结果来自 worker，两者不一致却没有任何一处
+    会显示出来。2026-12-13 现场第三次踩到这里——前端显示 ``f469b00``，而
+    「匿名不入表」的行为证明 worker 还是旧代码。``last_message`` 带 ``rev=``
+    后，一眼就能对上。
+    """
+    try:
+        from app.services.version_info import get_version_info
+        return get_version_info().get("commit") or "unknown"
+    except Exception:       # 版本模块异常绝不能影响采集主流程
+        return "unknown"
+
+
 def _event_key(rec: dict[str, Any]) -> str:
     """事件去重键：时间+身份+动作+目标，同一事件跨轮重复可识别。"""
     raw = "|".join([
@@ -410,7 +426,7 @@ def run_collect(db: Session, trigger: str = "cron",
     state.last_users = users
     state.last_anonymous = anonymous
     state.last_message = (
-        f"fetched={total_fetched} users={users} anon={anonymous} "
+        f"rev={_rev()} fetched={total_fetched} users={users} anon={anonymous} "
         f"window={lba._fmt(fetch_start)}~{lba._fmt(end)}"
         + (f" 回溯{rounds}轮" if rounds else "")
         + ("（仍有缺口，下轮继续补）" if truncated else ""))[:250]
@@ -427,7 +443,7 @@ def _mark(db: Session, now: datetime, status: str, message: str) -> None:
         db.add(state)
     state.last_run_at = now
     state.last_status = status
-    state.last_message = message[:250]
+    state.last_message = (f"rev={_rev()} {message}")[:250]
     # 失败/跳过轮没有可用的条数结论，归零避免页面沿用上一轮的数字
     state.last_fetched = 0
     state.last_users = 0

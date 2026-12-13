@@ -5,6 +5,17 @@
 ## [Unreleased]
 
 ### 修复
+- **只升一半第三次复发：`deploy.sh` 现在强制重建 worker/beat**：`docker compose up -d`
+  只在「容器配置变化」时重建，而镜像 tag 恒为 `:local`，内容变了 tag 没变，compose
+  判定无事可做 → worker/beat 继续跑旧容器。上一轮只做到「自证发现不一致就退出」，
+  没修根；现在第 4 步直接 `--force-recreate api worker beat frontend`。
+  真机表现：前端显示 `f469b00`、页面提示「{anon} 条没有身份字段，全部未入表」，
+  而该版本本应把匿名落表——「窗口内 0 行」正是 worker 还是旧代码的证据。
+- **采集器自报代码版本**：`last_message` 前缀加 `rev=<commit>`（成功轮与失败轮都带）。
+  只升一半时页面戳来自 api、采集结果来自 worker，此前没有任何一处能看出两者不同。
+- **`anonymous_only` 文案去掉「全部未入表」**：匿名记录自 `f469b00` 起落 `(anonymous)`
+  主体，旧文案把「已入表但不计用户数」说成「没入表」，会再制造一次误判。
+
 - **映射一直在，是「空占位」挡住了反写（更正上一轮「employee_id 没取回」的判断）**：
   `norm-ztna` 归一流会预置 `username: ""`，真实身份在 `employee_id`。
   `_apply_field_mapping` 原判断是 `platform_key in record`（键存在即跳过反写），
