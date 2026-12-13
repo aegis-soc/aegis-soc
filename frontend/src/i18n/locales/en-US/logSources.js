@@ -143,6 +143,7 @@ export default {
     unknownBlock: 'Save blocked: {fields} are not platform fields (likely device column names). Click Fix to move them back to Field mapping, or remove them',
     fixUnknown: 'Fix',
     fixUnknownDone: 'Fixed: device column names stay on the mapping right side; the list now uses platform fields',
+    otherSourcesBroken: 'Saved. Other sources still have the same field issue: {names} — marked with a red "!" in the list; open them one by one and fix',
     how_mapping: 'mapped',
     how_alias: 'builtin alias',
     how_same: 'same name',

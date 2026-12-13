@@ -868,8 +868,13 @@ def _clamp(value: Any, low: int, high: int, name: str, default: int) -> int:
 
 
 def save(db: Session, data: dict[str, Any], operator: str = "system",
-         base: Any = None) -> PatrolConfig:
-    """保存配置（单行 upsert）；字段缺失则保留原值，token 留空表示不修改。"""
+         base: Any = None, validate_source: str | None = None) -> PatrolConfig:
+    """保存配置（单行 upsert）；字段缺失则保留原值，token 留空表示不修改。
+
+    ``validate_source`` 为空时校验全部启用的源（配置页整表保存）；
+    传源代码时只校验该源（数据源页单源保存）——校验范围必须与提交范围一致，
+    否则修 A 时被未修的 B 挡住，两条都存不进去。
+    """
     current = load(db, base)
     row = db.get(PatrolSetting, 1) or PatrolSetting(id=1)
 
@@ -908,13 +913,22 @@ def save(db: Session, data: dict[str, Any], operator: str = "system",
     row.mcp_args = str(data.get("mcp_args", current.args) or "").strip()
     row.streams = normalize_streams(data.get("streams", current.streams))
     # 必填字段校验：ts / src_ip 缺失会让时间窗与 IP 聚合静默失效，保存即阻断；
-    # 建议项缺失不阻断，但在返回的 streams.field_status 里带 level 提示
+    # 建议项缺失不阻断，但在返回的 streams.field_status 里带 level 提示。
+    #
+    # ``validate_source``：只对这一条源报错，其余源不参与。
+    # 为什么需要（2026-12-13 真机死循环）：数据源页是 PUT /log-sources/{code}——
+    # 一次只改一条源，但底层走的是同一份「整表 streams」写路径。若仍全量校验，
+    # 用户修好 WAF 保存时会被未修的 ZTNA 挡住，去修 ZTNA 又被 WAF 挡住，
+    # **任何一条都存不进去**，只剩循环。校验范围必须与提交范围一致：
+    # 单源提交只校验该源；配置页整表提交（不带此参数）仍校验全部。
     for stream in row.streams:
         if not stream.get("enabled", True):
             continue
+        if validate_source and str(stream.get("source_code") or "") != validate_source:
+            continue
         errors, _warnings = validate_stream(stream)
         if errors:
-            raise BizError(f"数据源「{stream.get('label') or stream.get('name')}」"
+            raise BizError(f"数据源「{stream.get('label') or stream.get('name')}」："
                            + "；".join(errors), 400, 400)
     row.interval_seconds = _clamp(data.get("interval_seconds", current.interval), 60, 3600,
                                  "巡检间隔", 300)

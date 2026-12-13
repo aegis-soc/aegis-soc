@@ -186,6 +186,59 @@ def test_field_catalog_api_returns_presets(client, auth_headers):
     assert data["items"] and data["presets"]["ztna"]["required"]
 
 
+# ---------------------------------------------------------------- 单源保存 vs 全量校验
+# 数据源页是 PUT /log-sources/{code}：一次只改一条源。但它底下走的是同一份「整表
+# streams」写路径，最初实现里 save() 会校验**全部**启用的源——于是修好 WAF 保存时
+# 被未修的 ZTNA 挡住，去修 ZTNA 又被 WAF 挡住，两条都存不进去，只剩死循环。
+# 校验范围必须与提交范围一致。
+def _break_two_sources(db):
+    """把 ztna / waf 同时写成非法配置，模拟现场两条源都带历史脏数据。"""
+    from app.models import PatrolSetting
+    cfg = patrol_settings.save(db, {"streams": [dict(s) for s in patrol_settings.DEFAULT_STREAMS]},
+                               operator="test")
+    streams = [dict(s) for s in cfg.streams]
+    for stream in streams:
+        if stream["source_code"] == "ztna":
+            stream["required_fields"] = ["ts", "src_ip", "employee_id"]
+        if stream["source_code"] == "waf":
+            stream["required_fields"] = ["ts", "src_ip", "waf_action", "r_url"]
+    row = db.get(PatrolSetting, 1)
+    row.streams = streams
+    db.commit()
+
+
+def test_single_source_save_not_blocked_by_peer(client, auth_headers):
+    """修好一条就让它存进去：不能被另一条未修的源挡死。"""
+    with SessionLocal() as db:
+        _break_two_sources(db)
+
+    resp = client.put("/api/v1/log-sources/waf",
+                      json={"required_fields": ["ts", "src_ip", "action", "url"]},
+                      headers=auth_headers)
+    assert resp.status_code == 200, resp.text
+    # 另一条源的问题要说出来，但不阻断这次保存
+    others = resp.json()["data"]["other_sources"]
+    assert [o["source_code"] for o in others if o["errors"]] == ["ztna"]
+
+    resp = client.put("/api/v1/log-sources/ztna",
+                      json={"required_fields": ["ts", "src_ip", "username"]},
+                      headers=auth_headers)
+    assert resp.status_code == 200, resp.text
+
+
+def test_full_config_save_still_validates_every_source(client):
+    """配置页是整表保存，仍要全量校验——否则坏配置能从另一条路径绕进来。"""
+    import pytest
+    from app.common import BizError
+
+    with SessionLocal() as db:
+        _break_two_sources(db)
+        streams = [dict(s) for s in patrol_settings.load(db).streams]
+        with pytest.raises(BizError) as exc:
+            patrol_settings.save(db, {"streams": streams})
+    assert "设备列名" in str(exc.value)
+
+
 # ---------------------------------------------------------------- query 语法
 def test_query_exists_without_colon_warns():
     stream = _ztna(query="(NOT _exists_l7_app_request_type) AND zt_policy_name:xx")

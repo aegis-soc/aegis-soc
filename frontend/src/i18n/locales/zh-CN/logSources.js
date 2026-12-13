@@ -143,6 +143,7 @@ export default {
     unknownBlock: '保存被拦下：{fields} 不是平台字段（多半是设备列名）。点「一键修正」把它们还给字段映射，或手动删掉',
     fixUnknown: '一键修正',
     fixUnknownDone: '已修正：设备列名保留在映射右侧，清单换回对应的平台字段',
+    otherSourcesBroken: '本条已保存。另有数据源还有同类字段问题：{names}——列表里标着红色「!」，请逐个打开修正',
     how_mapping: '已映射',
     how_alias: '内置别名',
     how_same: '同名直传',

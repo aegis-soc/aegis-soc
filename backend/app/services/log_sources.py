@@ -218,12 +218,30 @@ def update_source(db: Session, source_code: str, data: dict[str, Any],
                     item[key] = value
         streams.append(item)
 
-    saved = patrol_settings.save(db, {"streams": streams}, operator=operator)
+    # 只校验本次提交的这一条源：数据源页一次只改一条，别的源有问题不该挡住它
+    # （否则修 A 被 B 挡、修 B 被 A 挡，用户永远存不进去）。
+    saved = patrol_settings.save(db, {"streams": streams}, operator=operator,
+                                 validate_source=code)
     updated = next((s for s in saved.streams if s.get("source_code") == code), None)
     logger.info("日志源 %s 已更新（by %s）：stream_id=%s enabled=%s",
                 code, operator, (updated or {}).get("stream_id"), (updated or {}).get("enabled"))
     errors, warnings = (patrol_settings.validate_stream(updated)
                         if updated else ([], []))
+    # 其他源的同类问题不阻断这次保存，但要说出来——否则用户以为改完就干净了，
+    # 列表页的红标也没人解释。
+    others: list[dict[str, Any]] = []
+    for stream in saved.streams:
+        if stream.get("source_code") == code or not stream.get("enabled", True):
+            continue
+        other_errors, other_warnings = patrol_settings.validate_stream(stream)
+        if not other_errors and not other_warnings:
+            continue
+        others.append({
+            "source_code": stream.get("source_code"),
+            "label": stream.get("label") or stream.get("name"),
+            "errors": other_errors,
+            "warnings": other_warnings,
+        })
     return {
         "source": updated,
         # 保存结果里带上提示：这条流的配置即使能存下来，也可能让采集静默失效
@@ -231,5 +249,6 @@ def update_source(db: Session, source_code: str, data: dict[str, Any],
         # errors 只在「停用的源」上可能非空（停用不校验），页面照样标红。
         "errors": errors,
         "warnings": warnings,
+        "other_sources": others,
         "updated_at": utcnow().isoformat(),
     }

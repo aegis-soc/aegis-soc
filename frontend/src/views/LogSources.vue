@@ -1149,6 +1149,17 @@ async function save() {
     } else {
       ElMessage.success(t('logSources.form.saved'))
     }
+    // 本次只保存了这一条源，但别的源可能还带着同类问题（列表有红标）。
+    // 这里点名，避免用户以为改完就干净了，也避免他再点一次又被别的源挡住。
+    const others = (res?.other_sources || []).filter((s) => (s.errors || []).length)
+    if (others.length) {
+      ElMessage({
+        type: 'warning', duration: 12000, showClose: true,
+        message: t('logSources.form.otherSourcesBroken', {
+          names: others.map((s) => s.label || s.source_code).join('、'),
+        }),
+      })
+    }
     drawer.open = false
     await load()
   } catch (e) {
