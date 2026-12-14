@@ -187,6 +187,100 @@ def _report_raw_record() -> None:
           "不要动必填清单。")
 
 
+def _present(value: object) -> bool:
+    """设备值是否算「有值」：空串与网关占位符 ``-`` 都不算。"""
+    text = str(value if value is not None else "").strip()
+    return bool(text) and text.lower() not in {"-", "none", "null", "n/a"}
+
+
+def _is_abs_url(value: object) -> bool:
+    return str(value or "").strip().lower().startswith(("http://", "https://"))
+
+
+def _probe(client, cfg, stream: dict, start, end, limit: int, *,
+           with_fields: bool, query: str | None = None) -> list[dict]:
+    """按指定/不指定列各取一次，返回归一记录（不做映射反写，看 Graylog 原样）。"""
+    target = dict(stream)
+    if query is not None:
+        target["query"] = query
+    arguments = patrol.build_search_arguments(client, target, start, end, limit,
+                                              cfg=cfg, with_fields=with_fields)
+    result = client.call_tool(cfg.tool, arguments)
+    return patrol.extract_records(patrol.parse_tool_result(result))
+
+
+def _report_domain_existence() -> None:
+    """第 4 段：同一小时里「指定列」与「不指定列」两次取数，比较 dst_domain 填充率。
+
+    这是把「我们没要」和「设备没给」彻底分开的唯一办法：
+    - 不指定列时有值、指定列时没有 → 请求清单里根本没 dst_domain（映射配得再全也没用）；
+    - 两次都没有 → 设备这条流不给该列（Graylog 里搜到的是别的流的消息）；
+    - 两次都有、页面仍为 ``-`` → 反写/清洗这一段的问题，不在取数。
+    """
+    print()
+    print("=" * 78)
+    print("4) dst_domain 到底在不在：指定列 vs 不指定列（同一小时对比）")
+    print("=" * 78)
+    with SessionLocal() as db:
+        cfg = patrol_settings.load(db)
+    streams = [s for s in cfg.streams
+               if s.get("source_code") == "ztna" and s.get("enabled", True)]
+    if not streams:
+        print("!! 没有启用的零信任流")
+        return
+    stream = streams[0]
+    requested = patrol._request_fields(stream)
+    end = datetime.now(timezone.utc)
+    start = end - timedelta(hours=1)
+    print(f"流：{stream.get('label') or stream.get('name')}  "
+          f"stream_id={stream.get('stream_id') or '-'}  "
+          f"query={(stream.get('query') or '(空)')}")
+    print(f"请求列({len(requested)})含 dst_domain："
+          f"{'是' if 'dst_domain' in requested else '否 ← 清单里没有它，设备给了也取不回来'}")
+    try:
+        client = patrol.build_client(cfg)
+        limit = 100
+        rows_a = _probe(client, cfg, stream, start, end, limit, with_fields=True)
+        rows_b = _probe(client, cfg, stream, start, end, limit, with_fields=False)
+    except Exception as exc:                     # noqa: BLE001 - 诊断要看得见错
+        print(f"!! 取数失败（MCP 地址或凭据？）：{type(exc).__name__}: {exc}")
+        return
+
+    def _rate(rows: list[dict], key: str) -> tuple[int, int]:
+        return sum(1 for r in rows if _present(r.get(key))), len(rows)
+
+    a_dom, a_all = _rate(rows_a, "dst_domain")
+    b_dom, b_all = _rate(rows_b, "dst_domain")
+    a_url, _ = _rate(rows_a, "request_uri")
+    b_url, _ = _rate(rows_b, "request_uri")
+    print(f"\n  A. 只取请求列 {a_all} 条：dst_domain 有值 {a_dom} 条，"
+          f"request_uri 有值 {a_url} 条")
+    print(f"  B. 不指定列  {b_all} 条：dst_domain 有值 {b_dom} 条，"
+          f"request_uri 有值 {b_url} 条")
+    if rows_b:
+        sample = [r for r in rows_b if _present(r.get("dst_domain"))][:3]
+        print("  B 段 dst_domain 样本："
+              + ("；".join(repr(str(r.get("dst_domain"))[:60]) for r in sample)
+                 if sample else "（无一条有值）"))
+    if a_url:
+        print(f"  绝对地址 form 的 request_uri："
+              f"{sum(1 for r in rows_a if _is_abs_url(r.get('request_uri')))}"
+              f"/{a_url}（纯路径派生不出域名）")
+
+    print("\n判读：")
+    if b_dom and not a_dom:
+        print("  ✗ A 类（我们没要）：不指定列有 dst_domain，指定列没有 → "
+              "把 dst_domain 加回必填/复核清单即可，映射不用动。")
+    elif not b_dom and not a_dom:
+        print("  ✗ 设备这条流不给 dst_domain：Graylog 里搜到的 dst_domain 属于别的流；"
+              "该流只能靠 url 是绝对地址派生域名。")
+    elif a_dom:
+        print("  ✓ 取数正常带回了 dst_domain：页面仍为 '-' 就是反写/清洗段的问题，"
+              "把上面的样本值贴出来即可定位。")
+    else:
+        print("  ？ 两次都没有 dst_domain，且请求列里也不含它 —— 先按 A 类处理。")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="LBA 访问路径图域名诊断（只读）")
     parser.add_argument("--username", default=None, help="只看某个用户的小时桶")
@@ -194,6 +288,7 @@ def main() -> int:
     _report_streams()
     _report_events(args.username)
     _report_raw_record()
+    _report_domain_existence()
     print()
     print("判读：A 类改清单（加 dst_domain）或补映射（dst_domain → 设备列名）；"
           "B 类要设备确实给该列，否则 URL 也必须是完整地址才派生得出。")
