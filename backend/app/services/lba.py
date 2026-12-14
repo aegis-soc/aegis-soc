@@ -439,7 +439,10 @@ def _norm_records(records: list[dict[str, Any]], fallback: datetime) -> list[dic
         domain_value = _clean_domain(
             patrol._first(record, patrol.FIELD_ALIASES["domain"]))
         if not domain_value:
-            domain_value = _domain_from_url(record.get("url"))
+            # 兜底也要走别名：url 的契约名可能被映射成 request_uri 之类，
+            # 只认 record["url"] 时映射一改，兜底就静默失效。
+            domain_value = _domain_from_url(
+                patrol._first(record, patrol.FIELD_ALIASES["url"]))
         out.append({
             "username": _record_username(record),
             "display_name": str(record.get("display_name") or "").strip()[:64],
