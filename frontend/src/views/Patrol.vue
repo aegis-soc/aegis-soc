@@ -112,7 +112,12 @@
               <el-table-column :label="t('patrol.exec.scanned')" width="168" align="right">
                 <template #default="{ row }">
                   <span v-if="row.scanned" class="mono">{{ row.scanned.toLocaleString() }} {{ row.unit }}</span>
-                  <span v-else class="exec-zero">{{ t('patrol.exec.notScanned') }}</span>
+                  <!-- 扫描量为 0 就直接写「0 条」：写成「未扫到」会让人往
+                       「字段没配好」上想，而绝大多数时候是这一类原料本轮真的没有 -->
+                  <el-tooltip v-else effect="dark" placement="top"
+                              :content="t('patrol.exec.zeroScannedTip')">
+                    <span class="exec-zero">0 {{ row.unit }}</span>
+                  </el-tooltip>
                   <!-- 打满单轮上限的流：条数只覆盖窗口一部分，不能让「1,638 条」
                        被当成完整量，也不该让「命中 0」显得可疑 -->
                   <el-tooltip v-if="row.truncated" effect="dark" placement="top"

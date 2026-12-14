@@ -3134,6 +3134,21 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
         # 自检：本轮「扫到了但条数不够门槛」的规则逐条报出来。命中 0 有三种原因
         # （没扫到 / 原料不足 / 日志真的干净），只有第三种才算「功能正常且无攻击」。
         # 不报这一行，前两种会被当成第三种，验证就失去意义。
+        # 「带 URL 的告警日志」为 0 有两种完全不同的原因，必须当场分开：
+        # ① 告警流没量；② 带 URL 的记录全在访问类（零信任全量日志），而 URL 规则
+        # 按设计只吃告警类。不显式说出来，页面就只剩一串「未扫到」，人只能猜
+        # 「是不是 url 字段配错了」（2026-12-14 现场）。
+        if scan["with_url_alert"] == 0 and scan["with_url"] > 0:
+            trace.add("口径自检：带 URL 的记录全部来自访问类"
+                      f"（{scan['with_url']:,} 条），URL 类规则只吃告警类 → "
+                      "告警类 0 条带 URL。要么告警流本轮没量，要么它的 url 映射"
+                      "没指到设备真列（如 WAF 的 r_url）",
+                      phase="judge", level="warn")
+        if scan["skipped"]["proxy"] and scan["skipped"]["proxy"] >= max(1, scan["alert"]):
+            trace.add(f"口径自检：{scan['skipped']['proxy']:,} 条记录的源 IP 落在私网/保留段"
+                      "且未还原真实客户端（可信代理网段未配，或设备侧 XFF 缺失），"
+                      "已整条跳过、不入任何判定——告警类因此会几乎无量",
+                      phase="judge", level="warn")
         starved = [r for r in scan_rows if r["short"]]
         if starved:
             detail = "；".join(f"{r['name']} {r['scanned']:,} {r['unit']}（{r['floor_text']}）"
