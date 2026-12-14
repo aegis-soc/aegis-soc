@@ -2270,9 +2270,10 @@ PROBE_SAMPLE_FIELDS = ("timestamp", "ts", "source", "src_ip", "source_ip", "xff_
                        "protocol", "rule_id", "device_id", "site_id",
                        "stream", "ip_verdict", "src_ip_source",
                        "src_ip_confidence", "spoof_reason",
-                       # 域名：访问路径图、域名维度、跨域规则全指着它。以前样本里没有它，
-                       # 「域名是空、是 '-'、还是压根没回这列」在页面上完全看不见，
-                       # 排查只能靠猜（2026-12-14 又卡了一轮）。
+                       # 域名：访问路径图、域名维度、跨域规则全指着它。样本表一直没列它，
+                       # 只能在「服务端原始返回」里翻（还会被 1500 字符截断），
+                       # 所以「值是 '-'」和「没回这列」在页面上分不清（2026-12-14 卡了一轮）。
+                       # display_name 同理：姓名出问题时只能靠猜。
                        "dst_domain", "display_name")
 
 
