@@ -448,6 +448,87 @@
     </el-drawer>
 
     <div class="table-card" style="margin-top: 16px">
+      <div class="card-title" style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+        <span>{{ t('patrol.recent.title', { n: recent.total || recent.items?.length || 0 }) }}</span>
+        <el-radio-group v-model="recentHours" size="small" @change="loadRecent">
+          <el-radio-button v-for="opt in RECENT_RANGES" :key="opt.hours" :value="opt.hours">
+            {{ opt.label }}
+          </el-radio-button>
+        </el-radio-group>
+        <el-button link type="primary" size="small" :loading="recentLoading" @click="loadRecent">
+          {{ t('patrol.recent.refresh') }}
+        </el-button>
+        <span class="text-muted" style="font-size: 12px; font-weight: 400">
+          {{ t('patrol.recent.scope', { rounds: recent.runs_in_window || 0 }) }}
+        </span>
+      </div>
+      <!-- 历史批次一轮一行、绝大多数是 0 候选：想找「这两天有没有 IP 命中过」
+           逐页翻根本查不到，所以上面单独按 IP 反向聚合一张表。 -->
+      <div class="text-muted" style="font-size: 12px; margin-bottom: 8px">{{ t('patrol.recent.tip') }}</div>
+      <el-alert v-if="recent.truncated" type="warning" :closable="false" show-icon style="margin-bottom: 8px"
+                :title="t('patrol.recent.truncated', { n: recent.scanned || 0 })" />
+      <el-table :data="recent.items || []" v-loading="recentLoading" size="small"
+                :empty-text="recentEmptyText">
+        <el-table-column type="expand" width="36">
+          <template #default="{ row }">
+            <RuleEvidence :rules="row.rules || []" :type-map="RULE_TYPE" />
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('patrol.col.ip')" width="176">
+          <template #default="{ row }">
+            <span class="mono ip-link" :title="t('patrol.ipHistory.tip')"
+                  @click.stop="openIpHistory(row.ip_value)">{{ row.ip_value }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('patrol.col.streams')" width="120">
+          <template #default="{ row }">
+            <el-tag v-for="s in row.streams || []" :key="s" size="small" style="margin-right: 4px">{{ s }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('patrol.recent.colHits')" width="120" align="right">
+          <template #default="{ row }">
+            <span class="mono">{{ row.hits_total }}</span>
+            <div class="text-muted" style="font-size: 11px">
+              {{ t('patrol.recent.colRounds', { n: row.rounds, last: row.hits }) }}
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('patrol.col.severity')" width="100">
+          <template #default="{ row }">
+            <el-rate :model-value="row.severity" disabled :max="5" size="small" />
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('patrol.col.reason')" min-width="220">
+          <template #default="{ row }">
+            <el-tooltip v-for="r in row.rules || []" :key="r.key" :content="ruleTip(r)" placement="top">
+              <el-tag size="small" :type="ruleType(r.key)" style="margin: 2px 4px 2px 0">
+                {{ r.name }}<span v-if="r.count > 1"> ×{{ r.count }}</span>
+              </el-tag>
+            </el-tooltip>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('patrol.col.decision')" width="150">
+          <template #default="{ row }">
+            <el-tooltip :content="row.decision_reason || ''" placement="top">
+              <el-tag size="small" :type="decisionType(row.decision)">{{ decisionText(row.decision) }}</el-tag>
+            </el-tooltip>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('patrol.col.lastSeen')" width="160">
+          <template #default="{ row }"><span class="mono text-muted">{{ fmtTime(row.last_seen) }}</span></template>
+        </el-table-column>
+        <el-table-column :label="t('patrol.recent.colBatch')" width="170">
+          <template #default="{ row }">
+            <span class="mono text-muted">{{ fmtTime(row.last_run_at) }}</span>
+            <el-button link type="primary" size="small" @click="openDetail({ id: row.last_run_id })">
+              {{ t('patrol.recent.colBatchView') }}
+            </el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+
+    <div class="table-card" style="margin-top: 16px">
       <div class="card-title">{{ t('patrol.history.title') }}</div>
       <el-table :data="runs" v-loading="loading" size="small" :empty-text="t('patrol.history.empty')">
         <el-table-column :label="t('patrol.col.time')" width="170">
@@ -967,6 +1048,22 @@ const { t, te } = useI18n()
 const route = useRoute()
 const run = ref(null)
 const runs = ref([])
+// 近 N 小时「命中过规则」的候选 IP：历史批次一轮一行、绝大多数是 0，
+// 想找「这两天有没有 IP 命中过」得翻好几页才碰上一个非零行。
+const RECENT_RANGES = [
+  { hours: 24, label: '24h' },
+  { hours: 72, label: '3d' },
+  { hours: 168, label: '7d' },
+]
+const recentHours = ref(24)
+const recentLoading = ref(false)
+const recent = ref({ items: [], total: 0, runs_in_window: 0, scanned: 0, truncated: false })
+// 0 候选要分两种：跑了但都没命中（正常），还是一次都没跑（系统没工作）
+const recentEmptyText = computed(() => (
+  recent.value.runs_in_window
+    ? t('patrol.recent.emptyNoHit', { n: recent.value.runs_in_window })
+    : t('patrol.recent.emptyNoRuns')
+))
 const total = ref(0)
 const page = ref(1)
 const loading = ref(false)
@@ -1268,6 +1365,17 @@ async function loadRuns() {
   } finally { loading.value = false }
 }
 
+async function loadRecent() {
+  recentLoading.value = true
+  try {
+    recent.value = (await api.patrolRecentCandidates({
+      hours: recentHours.value, limit: 100,
+    })) || { items: [], total: 0, runs_in_window: 0 }
+  } catch (e) {
+    recent.value = { items: [], total: 0, runs_in_window: 0, scanned: 0, truncated: false }
+  } finally { recentLoading.value = false }
+}
+
 async function doRun() {
   running.value = true
   // 自动展开执行日志：不展开的话「进度」等于没有——人点了按钮却看不到在跑什么
@@ -1284,6 +1392,7 @@ async function doRun() {
     run.value = await api.patrolRun()
     ElMessage.success(t('patrol.toast.done', { fetched: run.value.fetched, n: run.value.candidate_count }))
     loadRuns()
+    loadRecent()
   } catch (e) {
     if (e?.response?.status !== 401) ElMessage.error(e?.message || t('patrol.toast.failed'))
   } finally {
@@ -1521,7 +1630,7 @@ function banStatusType(row) {
 }
 
 onMounted(async () => {
-  await Promise.all([loadLatest(), loadRuns(), loadLayers(), loadRules()])
+  await Promise.all([loadLatest(), loadRuns(), loadLayers(), loadRules(), loadRecent()])
   // 首页「封禁未生效」提示条带 ?ineffective=1 跳过来：直接展开时间线，
   // 不再让用户自己找哪个卡片能点。
   if (route.query.ineffective) ineffectiveVisible.value = true

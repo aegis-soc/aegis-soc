@@ -63,6 +63,9 @@ export const api = {
   patrolConfig: () => http.get('/patrols/config'),
   patrolConfigSave: (data) => http.put('/patrols/config', data),
   patrolRules: () => http.get('/patrols/rules'),
+  // 近 N 小时命中过规则的候选 IP（按 IP 聚合）：历史批次大多是 0 行，逐页翻
+  // 找不到「这两天到底有没有 IP 命中」，所以单独出一个反向聚合的口子。
+  patrolRecentCandidates: (params) => http.get('/patrols/candidates/recent', { params }),
   // 单个 IP 的逐轮判定：排查「为什么上轮没封」时按 IP 反查，不必逐轮翻历史
   patrolIpHistory: (ip, params) =>
     http.get(`/patrols/ip/${encodeURIComponent(ip)}/history`, { params }),

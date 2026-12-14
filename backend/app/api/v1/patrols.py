@@ -231,6 +231,109 @@ def list_runs(
     })
 
 
+# 聚合「近 N 小时候选 IP」时最多扫多少条候选行。候选只在命中规则时才落库，
+# 24h/288 轮里绝大多数轮次是 0 条，真实规模是几十到几百行；2,000 足够覆盖
+# 一周的偶发攻击，同时给跨 720h 的极端回看留一个上限。
+CANDIDATE_SCAN_LIMIT = 2000
+
+
+@router.get("/patrols/candidates/recent")
+def recent_candidates(
+    hours: int = Query(24, ge=1, le=720, description="回看时长（小时）"),
+    limit: int = Query(50, ge=1, le=500, description="聚合后最多返回多少个 IP"),
+    db: Session = Depends(get_db),
+    _=Depends(require_perms("inspection:read")),
+):
+    """近 N 小时**命中过规则**的候选 IP——按 IP 聚合，取代「逐轮翻历史批次」。
+
+    为什么要有这个接口：历史批次一轮一行，而绝大多数轮次候选为 0，想知道
+    「这两天到底有没有 IP 命中过、被判成什么」得翻好几页才碰上一个非零行。
+    候选本来就是每轮独立落库的，这里反向聚合一次：
+
+    - ``rounds``：出现轮数（``hits_total`` 是窗口内累计命中，不是单轮）；
+    - ``rules`` / ``decision`` / ``decision_reason``：取**最近一轮**的判定，
+      因为处置预判随时间会变（先 skipped_repeat、24h 后再打就是 would_block）；
+    - ``last_run_at`` / ``run_id``：这条最近一次出现在哪个批次，可直接跳详情。
+
+    只返回候选（``patrol_candidate``）里的 IP——「留痕但没达标」的 IP 不在这里，
+    那是另一张表（``patrol_ip_round``）的语义，混进来会把「0 候选」又变回噪音。
+    """
+    now = utcnow()
+    since = now - timedelta(hours=hours)
+    rows = (
+        db.query(PatrolCandidate, PatrolRun)
+        .join(PatrolRun, PatrolRun.id == PatrolCandidate.run_id)
+        .filter(PatrolRun.created_at >= since)
+        .order_by(PatrolRun.created_at.desc(), PatrolRun.id.desc())
+        .limit(CANDIDATE_SCAN_LIMIT)
+        .all()
+    )
+
+    merged: dict[str, dict] = {}
+    for cand, run in rows:
+        ip_value = cand.ip_value or ""
+        if not ip_value:
+            continue
+        rules = cand.rules if isinstance(cand.rules, list) else []
+        item = merged.get(ip_value)
+        if item is None:
+            # 行是按时间倒序取的，第一次遇到就是该 IP 的**最近一轮**
+            merged[ip_value] = {
+                "ip_value": ip_value,
+                "streams": [s for s in (cand.streams or "").split(",") if s],
+                "hits": int(cand.hits or 0),
+                "hits_total": int(cand.hits or 0),
+                "rounds": 1,
+                "severity": int(cand.severity or 0),
+                "rules": rules,
+                "samples": cand.samples,
+                "evidence": cand.evidence,
+                "decision": cand.decision,
+                "decision_reason": cand.decision_reason,
+                "history": cand.history,
+                "first_seen": cand.first_seen,
+                "last_seen": cand.last_seen,
+                "last_run_at": run.created_at,
+                "last_run_id": run.id,
+                "last_window_start": run.window_start,
+                "last_window_end": run.window_end,
+                "mode": run.mode,
+            }
+            continue
+        item["hits_total"] += int(cand.hits or 0)
+        item["rounds"] += 1
+        item["severity"] = max(item["severity"], int(cand.severity or 0))
+        for name in (cand.streams or "").split(","):
+            if name and name not in item["streams"]:
+                item["streams"].append(name)
+        # 业务时间取极值：first_seen 更早、last_seen 更晚（跨轮次合并成一条时
+        # 「第一次出现 / 最后一次出现」必须覆盖整个窗口，不能只看最近一轮）
+        if cand.first_seen and (item["first_seen"] is None
+                                or cand.first_seen < item["first_seen"]):
+            item["first_seen"] = cand.first_seen
+        if cand.last_seen and (item["last_seen"] is None
+                               or cand.last_seen > item["last_seen"]):
+            item["last_seen"] = cand.last_seen
+
+    items = sorted(merged.values(), key=lambda i: i["last_run_at"], reverse=True)
+    return ok({
+        "hours": hours,
+        "since": since,
+        "now": now,
+        "total": len(items),
+        "returned": min(len(items), limit),
+        "scanned": len(rows),
+        "truncated": len(rows) >= CANDIDATE_SCAN_LIMIT,
+        # 窗口内一共跑了多少轮：候选 0 时要能分清「没命中」和「压根没跑」
+        "runs_in_window": int(
+            db.query(func.count(PatrolRun.id))
+            .filter(PatrolRun.created_at >= since)
+            .scalar() or 0
+        ),
+        "items": items[:limit],
+    })
+
+
 @router.get("/patrols/ip/{ip_value}/history")
 def ip_history(
     ip_value: str,
