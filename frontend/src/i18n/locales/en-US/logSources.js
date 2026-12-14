@@ -131,6 +131,10 @@ export default {
     enabledHint: 'When off, neither patrol nor LBA reads this source',
     schemaVersion: 'Schema version',
     schemaVersionHint: 'Must match the schema_version written by the Graylog pipeline',
+    maxRecords: 'Per-round fetch cap',
+    maxRecordsHint: 'Only affects how many records this stream pulls per round. 0 = follow the global cap in Patrol settings; '
+      + 'access streams (ZTNA full access logs) always hit the cap, so raise only this one instead of the global value',
+    maxRecordsGlobal: 'global {n}',
     requiredFields: 'Required fields',
     optionalFields: 'Probe fields',
     optionalHint: 'Requested but not part of the contract: these columns come back so you can see whether the device provides them. Missing values do not affect health or the missing rate — they are evidence, not acceptance criteria',

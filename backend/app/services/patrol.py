@@ -486,6 +486,7 @@ def empty_scan_stat() -> dict[str, Any]:
         # 这三个数不写出来，就只能靠人记得配置。
         "window_seconds": 0,
         "per_stream_limit": 0,
+        "stream_limits": {},   # 覆盖了全局上限的流：{流名: 上限}
         "streams_truncated": [],
     }
 
@@ -1066,6 +1067,26 @@ def _natures(stream_nature: dict[str, str] | None = None) -> dict[str, str]:
 
 def _nature_of_stream(stream: str, natures: dict[str, str]) -> str:
     return natures.get(str(stream or "").upper(), "alert")
+
+
+def _stream_limit(stream: dict[str, Any], cfg: Any) -> int:
+    """单轮取数上限：流自己配了就用它，没配（0/空）跟随全局。
+
+    为什么需要按流覆盖（2026-12-14 真机）：访问类流（零信任全量日志）每轮
+    都能把全局 2,000 打满，而 IPS/WAF 几千条就到顶。共用一个值时，想给零信任
+    更多样本只能把全局调大，代价是每轮把所有流都拉一遍——慢的那条拖住整轮，
+    且告警类流多拉的份额毫无用处。按流覆盖是「只给需要的那条加额度」。
+    """
+    try:
+        own = int(stream.get("max_records") or 0)
+    except (TypeError, ValueError):
+        own = 0
+    if own > 0:
+        return own
+    try:
+        return int(getattr(cfg, "max_records", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 @dataclass
@@ -2938,8 +2959,12 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
               f"{' · ' + created_by if created_by else ''}）：窗口 "
               f"{start:%m-%d %H:%M} → {end:%H:%M}（UTC），回看重叠 {cfg.overlap}s",
               phase="start")
+    overrides = " · ".join(
+        f"{s['name']} {int(s.get('max_records') or 0):,}"
+        for s in cfg.streams if int(s.get("max_records") or 0) > 0)
     trace.add(f"配置：{len(cfg.streams)} 个数据源 · 模式 {mode} · 单轮上限 "
-              f"{cfg.max_records} 条" + (f" · 阈值 {thr_text}" if thr_text else ""),
+              f"{cfg.max_records} 条" + (f"（{overrides}）" if overrides else "")
+              + (f" · 阈值 {thr_text}" if thr_text else ""),
               phase="config")
 
     # 未配置 MCP 时不报错、不刷屏：记一条 skipped，页面能看出"还没接上"
@@ -2975,8 +3000,9 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
         configured = 0
         for stream in cfg.streams:
             label = stream.get("label") or stream["name"]
+            limit = _stream_limit(stream, cfg)
             if stream.get("enabled") is False:
-                items, status = _fetch_stream(client, stream, start, end, cfg.max_records, cfg,
+                items, status = _fetch_stream(client, stream, start, end, limit, cfg,
                                               verdict_cfg=verdict_cfg)
                 stream_status.append(status)
                 trace.add(f"数据源 {label}：跳过（{status.get('skipped') or '已禁用'}）",
@@ -2986,7 +3012,7 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
             if stream.get("stream_id") or stream.get("query"):
                 configured += 1
             began = time.monotonic()
-            items, status = _fetch_stream(client, stream, start, end, cfg.max_records, cfg,
+            items, status = _fetch_stream(client, stream, start, end, limit, cfg,
                                           verdict_cfg=verdict_cfg)
             cost = int((time.monotonic() - began) * 1000)
             records.extend(items)
@@ -3042,6 +3068,10 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
         # 拿 6 分钟去解释 5 分钟的量，等于又造了一个对不上的数。
         scan["window_seconds"] = max(0, int((end - agg_start).total_seconds()))
         scan["per_stream_limit"] = int(cfg.max_records or 0)
+        # 覆盖了全局上限的流单列出来：页面那块「每流上限 2,000 条」如果只说全局值，
+        # 零信任实际按 6,000 拉的时候，人会拿错分母去算「为什么只判了 2,000 条」。
+        scan["stream_limits"] = {s["name"]: _stream_limit(s, cfg) for s in cfg.streams
+                                 if int(s.get("max_records") or 0) > 0}
         scan["streams_truncated"] = [s["name"] for s in stream_status if s.get("truncated")]
         trace.add(f"开始规则判定：{len(RULES)} 条 IP 规则 + {len(ACCOUNT_RULES)} 条账号规则，"
                   f"送入 {len(records):,} 条日志", phase="judge", scanned=len(records))

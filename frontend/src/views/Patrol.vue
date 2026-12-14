@@ -1102,6 +1102,11 @@ const scanChips = computed(() => {
   if (s.per_stream_limit) {
     chips.push(t('patrol.exec.chipLimit', { n: s.per_stream_limit.toLocaleString() }))
   }
+  // 覆盖了全局上限的流逐个点名：否则「每流上限 2,000」和某个流实际拉 6,000
+  // 会同时出现在页面上，算「为什么只判了 N 条」时分母就错了
+  for (const [name, n] of Object.entries(s.stream_limits || {})) {
+    chips.push(t('patrol.exec.chipStreamLimit', { name, n: Number(n || 0).toLocaleString() }))
+  }
   chips.push(t('patrol.exec.chipSplit', {
     alert: (s.alert || 0).toLocaleString(), access: (s.access || 0).toLocaleString(),
   }))

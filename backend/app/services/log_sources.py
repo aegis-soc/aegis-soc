@@ -146,6 +146,8 @@ def list_sources(db: Session) -> dict[str, Any]:
             "configured": sum(1 for item in items if item["configured"]),
             "abnormal": bad,
             "fetched": total_fetched,
+            # 全局单轮上限：页面给「单流上限」数字框当占位说明用（0 = 跟随这个值）
+            "max_records": int(getattr(cfg, "max_records", 0) or 0),
             "last_run_at": run.created_at.isoformat() if run is not None else None,
             "run_status": run.status if run is not None else None,
         },
@@ -187,7 +189,7 @@ def probe_source(db: Session, source_code: str, minutes: int | None = None,
 
 UPDATABLE = {"stream_id", "query", "enabled", "required_fields", "optional_fields",
              "schema_version", "label", "purpose", "field_mapping", "value_mapping",
-             "ip_whitelist", "log_nature"}
+             "ip_whitelist", "log_nature", "max_records"}
 
 
 def update_source(db: Session, source_code: str, data: dict[str, Any],

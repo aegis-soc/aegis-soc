@@ -131,6 +131,10 @@ export default {
     enabledHint: '停用后巡检与 LBA 都不读这个源',
     schemaVersion: '契约版本',
     schemaVersionHint: '与 Graylog pipeline 里写入的 schema_version 保持一致',
+    maxRecords: '单轮取数上限',
+    maxRecordsHint: '只影响这条流每轮从 Graylog 取多少条。0 = 跟随巡检设置页的全局上限；'
+      + '访问类流（零信任全量日志）每轮都会打满，单独调大即可，不必把全局调大（会让每条流都白拉一遍）',
+    maxRecordsGlobal: '全局 {n} 条',
     requiredFields: '必填字段',
     optionalFields: '复核字段',
     optionalHint: '只请求、不算契约：勾上就把这些列取回来，用来看「设备到底给不给」。缺了不影响健康度，也不进缺失率——它是查证用的，不是验收标准',

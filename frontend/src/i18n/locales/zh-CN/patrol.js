@@ -47,6 +47,7 @@ export default {
     chipUrl: '带 URL 告警 {alert} / 访问 {access}',
     chipWindow: '窗口 {n} 分钟',
     chipLimit: '每流上限 {n} 条',
+    chipStreamLimit: '{name} 单流 {n} 条',
     chipSkip: '跳过 {n}（{detail}）',
     skipNoIp: '无源 IP {n}',
     skipProxy: '私网代理 {n}',

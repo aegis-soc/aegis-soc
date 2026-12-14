@@ -15,7 +15,7 @@ required/optional 里出现的平台字段套映射）。结果 4,927 条全判�
 from __future__ import annotations
 
 from app.database import SessionLocal
-from app.services import patrol_settings
+from app.services import patrol, patrol_settings
 
 
 def _ztna(**kwargs):
@@ -276,3 +276,48 @@ def test_saved_broken_config_surfaces_warning(client):
     view = patrol_settings.public(cfg)
     ztna = next(s for s in view["streams"] if s["source_code"] == "ztna")
     assert [w for w in ztna["warnings"] if "没有请求身份列" in w]
+
+# ---------------------------------------------------------------- 单流取数上限
+def test_stream_limit_defaults_to_inherit():
+    """没配就是 0（跟随全局）：老配置读出来不能凭空多一个额度。"""
+    streams = patrol_settings.normalize_streams([_ztna()])
+    assert streams[0]["max_records"] == 0
+
+
+def test_stream_limit_clamped():
+    """乱填退回「跟随全局」，超出上界按 10000 收——这不是安全边界，不该阻断保存。"""
+    for raw, want in ((6000, 6000), ("8000", 8000), (99999, 10000),
+                      (-5, 0), ("abc", 0), (None, 0)):
+        streams = patrol_settings.normalize_streams([_ztna(max_records=raw)])
+        assert streams[0]["max_records"] == want, (raw, streams[0]["max_records"])
+
+
+def test_default_streams_carry_the_key():
+    """空配置回退默认流时形状要一致：缺键会让前端数字框和扫描量口径各读一套。"""
+    from types import SimpleNamespace
+    for stream in patrol_settings.normalize_streams([]):
+        assert "max_records" in stream
+    # 覆盖项优先，0 跟随全局
+    cfg = SimpleNamespace(max_records=2000)
+    assert patrol._stream_limit({"max_records": 6000}, cfg) == 6000
+    assert patrol._stream_limit({"max_records": 0}, cfg) == 2000
+    assert patrol._stream_limit({}, cfg) == 2000
+
+
+def test_single_source_save_persists_max_records(client, auth_headers):
+    """按流上限要能存下来，且列表接口同时给出全局值（页面用它做占位说明）。"""
+    resp = client.put("/api/v1/log-sources/ztna",
+                      json={"max_records": 6000}, headers=auth_headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["source"]["max_records"] == 6000
+
+    listing = client.get("/api/v1/log-sources", headers=auth_headers).json()["data"]
+    ztna = next(s for s in listing["items"] if s["source_code"] == "ztna")
+    assert ztna["max_records"] == 6000
+    assert listing["summary"]["max_records"] > 0
+
+    # 清回 0 就是「跟随全局」，不能因为省略字段而保留旧值
+    resp = client.put("/api/v1/log-sources/ztna",
+                      json={"max_records": 0}, headers=auth_headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["source"]["max_records"] == 0

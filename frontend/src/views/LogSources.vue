@@ -275,6 +275,17 @@
           <div class="form-hint">{{ t('logSources.form.schemaVersionHint') }}</div>
         </el-form-item>
 
+        <el-form-item :label="t('logSources.form.maxRecords')">
+          <el-input-number
+            v-model="form.max_records" :min="0" :max="10000" :step="500"
+            controls-position="right" style="width: 160px"
+          />
+          <span class="dim" style="margin-left: 8px">
+            {{ t('logSources.form.maxRecordsGlobal', { n: (data.summary?.max_records || 0).toLocaleString() }) }}
+          </span>
+          <div class="form-hint">{{ t('logSources.form.maxRecordsHint') }}</div>
+        </el-form-item>
+
         <el-form-item :label="t('logSources.form.requiredFields')">
           <div class="picker-row">
             <el-select
@@ -619,6 +630,9 @@ const form = reactive({
   required_fields: [], optional_fields: [], field_mapping: [], value_mapping: [],
   purpose: [], enabled: true,
   log_nature: 'alert',
+  // 单流取数上限：0 = 跟随全局（巡检设置页）。只有访问类流需要单独调大，
+  // 共用一个值时「给零信任加额度」会连 IPS/WAF 一起拉，整轮被最慢那条拖住。
+  max_records: 0,
 })
 // 平台标准动作词表：规则只认这些值，厂商枚举在值映射里翻过来
 const ACTION_VOCAB = ['observe', 'audit', 'block', 'ban', 'pass', 'reject']
@@ -932,6 +946,7 @@ function openEdit(row) {
   form.purpose = [...(row.purpose || [])]
   // 日志性质：后端已按源补默认（零信任=访问类，其余=告警类），老数据也读得到
   form.log_nature = row.log_nature || (row.source_code === 'ztna' ? 'access' : 'alert')
+  form.max_records = Number(row.max_records || 0)
   form.enabled = row.enabled !== false
   drawer.open = true
   sortStreams()
@@ -1140,6 +1155,8 @@ async function save() {
       purpose: form.purpose,
       enabled: form.enabled,
       log_nature: form.log_nature,
+      // 0 传 0 而不是省略：省略在后端是「保留原值」，用户想把覆盖项清掉就清不掉
+      max_records: Number(form.max_records || 0),
     })
     // 能存下来 ≠ 能采到：身份列不在清单、query 语法失效都属于「保存成功但静默坏掉」，
     // 必须当场说出来，否则只能等采集日志里的 anon 数反过来提醒人。

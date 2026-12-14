@@ -624,6 +624,11 @@ def normalize_streams(raw: Any) -> list[dict[str, Any]]:
             parsed_mapping = {**preset, **parsed_mapping}
         streams.append({
             "name": str(item.get("name")).upper()[:16],
+            # 单流取数上限：0 = 跟随全局（巡检设置页 max_records）。
+            # 存在的唯一理由：访问类流（零信任全量日志）每轮都能打满全局上限，
+            # 而告警类流（IPS/WAF）几千条就到顶——共用一个值时，想给零信任多点
+            # 额度就只能全局调大，代价是每轮把所有流都拉一遍，白等。
+            "max_records": _stream_limit(item.get("max_records")),
             "label": str(item.get("label") or item.get("name"))[:64],
             "stream_id": str(item.get("stream_id") or "").strip()[:64],
             "query": str(item.get("query") or "").strip()[:255],
@@ -639,7 +644,9 @@ def normalize_streams(raw: Any) -> list[dict[str, Any]]:
             # 日志性质：显式配置优先，否则按源类型推导（零信任=全量访问，其余=告警）
             "log_nature": _nature_of(item, code),
         })
-    return streams or [dict(s) for s in DEFAULT_STREAMS]
+    # 空配置回退默认流：默认流走同一条归一化，保证形状一致（缺 max_records
+    # 的键会让前端数字框和扫描量口径各读一套）
+    return streams or normalize_streams([dict(s) for s in DEFAULT_STREAMS])
 
 
 def _field_mapping(raw: Any) -> dict[str, str]:
@@ -658,6 +665,19 @@ def _field_mapping(raw: Any) -> dict[str, str]:
         if k and v and k != v:
             out[k] = v
     return dict(list(out.items())[:24])
+
+
+def _stream_limit(raw: Any) -> int:
+    """单流取数上限：``0`` 表示跟随全局配置。
+
+    上限区间与全局一致（0–10000）：给 0 就是「不覆盖」，给负数/乱填也回 0
+    （退回全局），不报错——这里不是安全边界，少一条配额不该阻断保存。
+    """
+    try:
+        value = int(raw or 0)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(value, 10000))
 
 
 def _value_mapping(raw: Any) -> dict[str, dict[str, str]]:

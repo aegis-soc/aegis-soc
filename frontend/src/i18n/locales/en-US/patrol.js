@@ -47,6 +47,7 @@ export default {
     chipUrl: 'URL: alert {alert} / access {access}',
     chipWindow: 'window {n} min',
     chipLimit: 'per-stream cap {n}',
+    chipStreamLimit: '{name} cap {n}',
     chipSkip: '{n} skipped ({detail})',
     skipNoIp: 'no source IP {n}',
     skipProxy: 'proxy {n}',

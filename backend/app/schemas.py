@@ -633,6 +633,13 @@ class LogSourceUpdate(BaseModel):
     # 日志性质：alert / access。页面本来就在传，但 schema 一直没接——传了被
     # 静默丢掉，勾选「访问类」save 成功却什么都没变，正是最容易误判的那种失效。
     log_nature: str | None = Field(default=None, max_length=16)
+    # 单流取数上限：0 = 跟随巡检设置页的全局值。schema 漏接同样会被 pydantic
+    # 静默丢弃——页面「保存成功」、库里没变（2026-12-14 实测踩到，与
+    # value_mapping / log_nature 是同一个坑）。
+    max_records: int | None = Field(default=None, ge=0, le=10000)
+    # 用途勾选（lba / patrol / soar / edge）：这也是一直没接的一个——页面在传，
+    # 后端收不到，取消「边界分析」保存后又被默认值加回来。
+    purpose: list[str] | None = None
     purpose: list[str] | None = None
 
 
