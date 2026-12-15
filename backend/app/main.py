@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -54,6 +55,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# 日志巡检、用户详情这类响应 JSON 体常有几百 KB到几 MB，
+# 开启 gzip 压缩后传输量下降一个量级；前端 axios 默认自带
+# Accept-Encoding 并自动解压，不需改前端。
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 register_exception_handlers(app)
 app.include_router(api_router)
 

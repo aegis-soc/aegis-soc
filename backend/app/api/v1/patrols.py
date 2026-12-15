@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from datetime import timedelta
 
@@ -204,7 +204,10 @@ def list_runs(
     db: Session = Depends(get_db),
     _=Depends(require_perms("inspection:read")),
 ):
-    stmt = select(PatrolRun)
+    # 执行流水（steps）是整轮每步流水的大 JSON，列表根本用不到：在 SQL 层就
+    # 不取，别为了随后 pop 掉而先把 10 条大 JSON 读出来反序列化一遍
+    # （2026-12-15 反馈打开巡检页变慢）。
+    stmt = select(PatrolRun).options(defer(PatrolRun.steps))
     if status:
         # running = 正在跑（页面轮询会看到这一状态），必须能按它筛；
         # 半路失败会被兜底改写成 failed，不会永远停在 running
@@ -216,10 +219,12 @@ def list_runs(
     cfg = load_config(db)
     items = []
     for r in rows:
-        item = PatrolRunOut.model_validate(r).model_dump(mode="json")
-        # 列表页不返回执行流水：一份 30~40 步，20 条就是几百行 JSON，
-        # 而列表根本用不到；要看进度/流水走详情或最新一轮接口。
-        item.pop("steps", None)
+        # 不能直接 model_validate(r)：取 r.steps 会触发延迟加载，等于又查一遍；
+        # 按已加载的列组装，steps 留空（列表口径不返回执行流水）。
+        state = {c.name: getattr(r, c.name) for c in PatrolRun.__table__.columns
+                 if c.name != "steps"}
+        item = PatrolRunOut.model_validate(state).model_dump(mode="json")
+        item.pop("steps", None)      # 列表口径不带执行流水（与老响应的键集合一致）
         items.append(item)
     return ok({
         "items": items,
@@ -260,8 +265,26 @@ def recent_candidates(
     """
     now = utcnow()
     since = now - timedelta(hours=hours)
+    # 两段取数：第一段只扫**窄列**（不带 rules / samples / evidence / history 这些
+    # 大 JSON），按时间倒序取最近 CANDIDATE_SCAN_LIMIT 条做跨轮合并；第二段只把
+    # 「每个 IP 最近一轮」那几行的完整明细按主键捞回来（≤ limit 条）。
+    # 之前一次性把 2,000 条候选整行 ORM 读出来（含全部大 JSON），打开巡检页
+    # 直接撞前端 15s 超时（2026-12-15 反馈）——合并不需要历史轮的规则/证据。
     rows = (
-        db.query(PatrolCandidate, PatrolRun)
+        db.query(
+            PatrolCandidate.id,
+            PatrolCandidate.ip_value,
+            PatrolCandidate.streams,
+            PatrolCandidate.hits,
+            PatrolCandidate.severity,
+            PatrolCandidate.first_seen,
+            PatrolCandidate.last_seen,
+            PatrolRun.id.label("run_id"),
+            PatrolRun.created_at.label("run_created_at"),
+            PatrolRun.window_start,
+            PatrolRun.window_end,
+            PatrolRun.mode,
+        )
         .join(PatrolRun, PatrolRun.id == PatrolCandidate.run_id)
         .filter(PatrolRun.created_at >= since)
         .order_by(PatrolRun.created_at.desc(), PatrolRun.id.desc())
@@ -270,50 +293,72 @@ def recent_candidates(
     )
 
     merged: dict[str, dict] = {}
-    for cand, run in rows:
-        ip_value = cand.ip_value or ""
+    latest_ids: dict[str, int] = {}
+    for row in rows:
+        ip_value = row.ip_value or ""
         if not ip_value:
             continue
-        rules = cand.rules if isinstance(cand.rules, list) else []
         item = merged.get(ip_value)
         if item is None:
             # 行是按时间倒序取的，第一次遇到就是该 IP 的**最近一轮**
+            latest_ids[ip_value] = row.id
             merged[ip_value] = {
                 "ip_value": ip_value,
-                "streams": [s for s in (cand.streams or "").split(",") if s],
-                "hits": int(cand.hits or 0),
-                "hits_total": int(cand.hits or 0),
+                "streams": [s for s in (row.streams or "").split(",") if s],
+                "hits": int(row.hits or 0),
+                "hits_total": int(row.hits or 0),
                 "rounds": 1,
-                "severity": int(cand.severity or 0),
-                "rules": rules,
-                "samples": cand.samples,
-                "evidence": cand.evidence,
-                "decision": cand.decision,
-                "decision_reason": cand.decision_reason,
-                "history": cand.history,
-                "first_seen": cand.first_seen,
-                "last_seen": cand.last_seen,
-                "last_run_at": run.created_at,
-                "last_run_id": run.id,
-                "last_window_start": run.window_start,
-                "last_window_end": run.window_end,
-                "mode": run.mode,
+                "severity": int(row.severity or 0),
+                "rules": [],
+                "samples": None,
+                "evidence": None,
+                "decision": "",
+                "decision_reason": None,
+                "history": None,
+                "first_seen": row.first_seen,
+                "last_seen": row.last_seen,
+                "last_run_at": row.run_created_at,
+                "last_run_id": row.run_id,
+                "last_window_start": row.window_start,
+                "last_window_end": row.window_end,
+                "mode": row.mode,
             }
             continue
-        item["hits_total"] += int(cand.hits or 0)
+        item["hits_total"] += int(row.hits or 0)
         item["rounds"] += 1
-        item["severity"] = max(item["severity"], int(cand.severity or 0))
-        for name in (cand.streams or "").split(","):
+        item["severity"] = max(item["severity"], int(row.severity or 0))
+        for name in (row.streams or "").split(","):
             if name and name not in item["streams"]:
                 item["streams"].append(name)
         # 业务时间取极值：first_seen 更早、last_seen 更晚（跨轮次合并成一条时
         # 「第一次出现 / 最后一次出现」必须覆盖整个窗口，不能只看最近一轮）
-        if cand.first_seen and (item["first_seen"] is None
-                                or cand.first_seen < item["first_seen"]):
-            item["first_seen"] = cand.first_seen
-        if cand.last_seen and (item["last_seen"] is None
-                               or cand.last_seen > item["last_seen"]):
-            item["last_seen"] = cand.last_seen
+        if row.first_seen and (item["first_seen"] is None
+                               or row.first_seen < item["first_seen"]):
+            item["first_seen"] = row.first_seen
+        if row.last_seen and (item["last_seen"] is None
+                              or row.last_seen > item["last_seen"]):
+            item["last_seen"] = row.last_seen
+
+    # 完整明细只给「每个 IP 最近一轮」：规则、证据样本、跨窗快照、处置判定
+    ids = list(latest_ids.values())
+    if ids:
+        id_to_ip = {cid: ip for ip, cid in latest_ids.items()}
+        for row in db.query(
+            PatrolCandidate.id,
+            PatrolCandidate.rules,
+            PatrolCandidate.samples,
+            PatrolCandidate.evidence,
+            PatrolCandidate.decision,
+            PatrolCandidate.decision_reason,
+            PatrolCandidate.history,
+        ).filter(PatrolCandidate.id.in_(ids)):
+            item = merged[id_to_ip[row.id]]
+            item["rules"] = row.rules if isinstance(row.rules, list) else []
+            item["samples"] = row.samples
+            item["evidence"] = row.evidence
+            item["decision"] = row.decision
+            item["decision_reason"] = row.decision_reason
+            item["history"] = row.history
 
     items = sorted(merged.values(), key=lambda i: i["last_run_at"], reverse=True)
     return ok({

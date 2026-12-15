@@ -56,16 +56,17 @@ export const api = {
   aiCalls: (params) => http.get('/ai/calls', { params }),
 
   patrolRun: () => http.post('/patrols/run', null, { timeout: 120000 }),
-  patrolLatest: () => http.get('/patrols/latest'),
-  patrolRuns: (params) => http.get('/patrols', { params }),
-  patrolRunDetail: (id) => http.get(`/patrols/${id}`),
+  // 巡检页重数据：latest 带候选明细、列表带 summary，弱网/数据多时 15s 会误报超时
+  patrolLatest: () => http.get('/patrols/latest', { timeout: 30000 }),
+  patrolRuns: (params) => http.get('/patrols', { params, timeout: 30000 }),
+  patrolRunDetail: (id) => http.get(`/patrols/${id}`, { timeout: 30000 }),
   patrolMcpStatus: () => http.get('/patrols/mcp/status', { timeout: 60000 }),
   patrolConfig: () => http.get('/patrols/config'),
   patrolConfigSave: (data) => http.put('/patrols/config', data),
   patrolRules: () => http.get('/patrols/rules'),
   // 近 N 小时命中过规则的候选 IP（按 IP 聚合）：历史批次大多是 0 行，逐页翻
   // 找不到「这两天到底有没有 IP 命中」，所以单独出一个反向聚合的口子。
-  patrolRecentCandidates: (params) => http.get('/patrols/candidates/recent', { params }),
+  patrolRecentCandidates: (params) => http.get('/patrols/candidates/recent', { params, timeout: 30000 }),
   // 单个 IP 的逐轮判定：排查「为什么上轮没封」时按 IP 反查，不必逐轮翻历史
   patrolIpHistory: (ip, params) =>
     http.get(`/patrols/ip/${encodeURIComponent(ip)}/history`, { params }),
