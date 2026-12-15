@@ -375,3 +375,25 @@ def test_store_device_merge_across_classification_versions(db, monkeypatch):
     assert dev["last_active"] == la_new
     ip_meta = dev["ips"]["183.211.64.86"]
     assert ip_meta["first_seen"] == la_old and ip_meta["last_seen"] == la_new
+
+
+def test_run_collect_reports_domain_ratio(db, monkeypatch):
+    """采集状态行带 ``domain=X/Y``：判断域名缺是「没请求」还是「设备不给」。
+
+    2026-12-14 真机：试取有 dst_domain，页面域名却是 ``-``。状态行若只有
+    ``fetched/users/anon``，采集器有没有收到 dst_domain 根本看不出来。
+    """
+    def fake_fetch(client, stream, start, end, limit, cfg=None):
+        return ([_norm_rec("zhang", end - timedelta(minutes=1), domain="oa.xx.com"),
+                 _norm_rec("li", end - timedelta(minutes=2), domain="")],
+                {"fetched": 2, "error": ""})
+
+    monkeypatch.setattr(lba_collector.patrol, "_fetch_stream", fake_fetch)
+    monkeypatch.setattr(lba_collector.patrol, "load_config", lambda db=None: None)
+    monkeypatch.setattr(lba_collector.lba, "_ztna_stream", lambda cfg: {"name": "ztna"})
+    monkeypatch.setattr(lba_collector.patrol, "build_client", lambda cfg: None)
+    monkeypatch.setattr(lba_collector.lba, "_norm_records", lambda raw, fb: raw)
+
+    lba_collector.run_collect(db)
+    state = db.query(LbaCollectState).filter_by(source_code="ztna").one()
+    assert "domain=1/2" in state.last_message

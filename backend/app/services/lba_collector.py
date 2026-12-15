@@ -425,8 +425,13 @@ def run_collect(db: Session, trigger: str = "cron",
     state.last_fetched = total_fetched
     state.last_users = users
     state.last_anonymous = anonymous
+    # 域名可见性自证：dst_domain 没进请求清单时整列静默为空，url 又是纯路径，
+    # 页面只剩「-」而看不出是「没请求」还是「设备不给」。把这轮带域名的条数
+    # 写进状态行，采集器到底收到没有一眼可分（分母为归一后记录数）。
+    with_domain = sum(1 for rec in norm if rec.get("domain"))
     state.last_message = (
         f"rev={_rev()} fetched={total_fetched} users={users} anon={anonymous} "
+        f"domain={with_domain}/{len(norm)} "
         f"window={lba._fmt(fetch_start)}~{lba._fmt(end)}"
         + (f" 回溯{rounds}轮" if rounds else "")
         + ("（仍有缺口，下轮继续补）" if truncated else ""))[:250]

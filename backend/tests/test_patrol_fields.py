@@ -423,3 +423,36 @@ def test_threat_type_alias_feeds_attack_cat():
         record = {name: "sqli"}
         value = patrol._first(record, patrol.FIELD_ALIASES["threat_type"])
         assert attack_cat.categorize("某厂商自定义名称", value) == "sqli"
+
+
+def test_request_fields_always_carries_domain_column():
+    """域名列按时间列同等待遇：配置里没提 ``dst_domain`` 也要请求。
+
+    2026-12-14 真机回归：``dst_domain`` 不在请求清单里时整列静默为空，而 url 在
+    零信任流里是 ``/aaa/aaa`` 纯路径、派生不出域名，用户详情的域名就只剩 ``-``。
+    这不是「少一条查证信息」，而是时间线 / 多域名统计整体失效，且不报任何错。
+    """
+    stream = {"required_fields": ["ts", "src_ip", "url"],
+              "field_mapping": {"url": "request_uri"}}
+    out = patrol._request_fields(stream)
+    assert "dst_domain" in out
+    assert "request_uri" in out
+
+
+def test_domain_fallback_follows_mapping():
+    """映射指到别的列时映射列要请求，裸 dst_domain 也要请求。
+
+    试取实测消息里就叫 dst_domain；映射填歪的话，真列也不能丢。"""
+    stream = {"required_fields": ["ts", "src_ip"],
+              "field_mapping": {"dst_domain": "dst_host"}}
+    out = patrol._request_fields(stream)
+    assert "dst_host" in out
+    assert "dst_domain" in out
+
+
+def test_domain_fallback_survives_crowded_optional_budget():
+    """复核字段塞满时被丢的是复核字段，域名列要保住（与时间列同一优先级）。"""
+    stream = {"required_fields": ["ts", "src_ip"],
+              "optional_fields": ["status_code", "method", "query"]}
+    out = patrol._request_fields(stream)
+    assert out.index("dst_domain") < out.index("status_code")

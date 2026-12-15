@@ -2079,6 +2079,17 @@ def _request_fields(stream: dict[str, Any]) -> list[str]:
         out.append("timestamp")
     if "source" not in out and "src" not in out:
         out.append("source")
+    # 域名列兜底（2026-12-14 真机回归）：``dst_domain`` 是 LBA 时间线、多域名统计、
+    # 边界「一台 WAF 挂多个站点」的共同来源，它漏进请求清单时**整列静默为空**，
+    # 而 url 是 ``/aaa/aaa`` 纯路径、派生不出域名，页面就只剩 ``-``。
+    # 这和「漏时间列导致窗口失效」是同一类错：不是少一条查证信息，是让一个功能
+    # 整体失效且不报错。所以按时间列同等待遇——配置里没提也补上。
+    # 映射指到别的列（``dst_domain → dst_host``）时先补映射列；**裸 dst_domain 也补**：
+    # 试取实测零信任消息里就叫 ``dst_domain``，即使映射填歪也不会连真列都不请求。
+    for domain_col in (mapping.get("dst_domain") or mapping.get("domain"),
+                       "dst_domain"):
+        if domain_col and domain_col not in out:
+            out.append(domain_col)
     # 只剩「32 列 - 已占」的额度给复核字段，占满即止；缺了它们只是少几条查证信息。
     # 排序是稳定排序：不在优先级表里的字段保持配置原顺序，排在已知字段之后。
     ranked = {name: i for i, name in enumerate(OPTIONAL_PRIORITY)}

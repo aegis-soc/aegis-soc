@@ -299,7 +299,7 @@ def test_map_arguments_uses_range_seconds_and_fields():
     assert args["streams"] == ["6a30a6ab"]
     assert args["limit"] == 20
     # ts 必须换成真机字段名 timestamp，否则请求的是一个不存在的列
-    assert args["fields"] == ["timestamp", "src_ip", "action", "source"]
+    assert args["fields"] == ["timestamp", "src_ip", "action", "source", "dst_domain"]
     assert "from" not in args and "to" not in args        # schema 没声明就不该发
     assert "query" not in args                            # 空查询不发
 
@@ -321,7 +321,7 @@ def test_request_fields_applies_mapping_and_forces_time_source():
     """映射优先生效；timestamp/source 强制附带——漏时间列时巡检窗口静默失效。"""
     stream = {"required_fields": ["ts", "username", "display_name"],
               "field_mapping": dict(ZTNA_MAPPING)}
-    assert patrol._request_fields(stream) == ["timestamp", "employee_id", "employee_name", "source"]
+    assert patrol._request_fields(stream) == ["timestamp", "employee_id", "employee_name", "source", "dst_domain"]
 
 
 def test_request_fields_respects_custom_ts_mapping():
@@ -329,13 +329,13 @@ def test_request_fields_respects_custom_ts_mapping():
     stream = {"required_fields": ["ts", "src_ip"],
               "field_mapping": {"ts": "occurred_at"}}
     fields = patrol._request_fields(stream)
-    assert fields == ["occurred_at", "src_ip", "source"]
+    assert fields == ["occurred_at", "src_ip", "source", "dst_domain"]
     assert "timestamp" not in fields
 
 
 def test_request_fields_no_mapping_falls_back_to_builtin():
     assert patrol._request_fields({"required_fields": ["ts", "src_ip"]}) == \
-        ["timestamp", "src_ip", "source"]
+        ["timestamp", "src_ip", "source", "dst_domain"]
 
 
 def test_apply_field_mapping_rewrites_platform_names():
@@ -412,7 +412,7 @@ def test_request_fields_real_ztna_stream_shape():
               "field_mapping": dict(ZTNA_DEFAULT_MAPPING)}
     assert patrol._request_fields(stream) == [
         "timestamp", "src_ip", "request_uri", "response_status",
-        "request_user_agent", "ua_is_pc", "employee_id", "employee_name", "source"]
+        "request_user_agent", "ua_is_pc", "employee_id", "employee_name", "source", "dst_domain"]
 
 
 # ---------------------------------------------------------------- 列式返回
