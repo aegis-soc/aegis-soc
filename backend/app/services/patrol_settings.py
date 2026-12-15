@@ -252,6 +252,20 @@ CONTRACT_FIELDS: tuple[str, ...] = tuple(ROLE_LABELS)
 CONTRACT_FIELD_SET: frozenset[str] = frozenset(CONTRACT_FIELDS)
 
 
+def mapping_steals_contract(platform_key: str, graylog_name: str) -> bool:
+    """映射右侧是不是「另一条契约字段自己的设备列」。
+
+    真机事故（2026-12-15）：零信任流配了 ``dst_ip → dst_domain``，请求列里
+    dst_domain 一直有、服务端也回了，但 ``_apply_field_mapping`` 反写时先
+    ``pop`` 掉 ``dst_domain`` 塞进 ``dst_ip``，契约字段 ``dst_domain`` 永远是空，
+    页面域名全是 ``-``，且采集状态只报 ``domain=0/N`` 看不出谁偷的。
+    右侧若是契约字段名（``dst_domain`` / ``source_ip`` …），该列天生属于它
+    自己那个平台字段，任何别的左侧去映射都是抢列；反写层与校验层共用此判据。
+    """
+    return bool(graylog_name) and graylog_name in CONTRACT_FIELD_SET \
+        and graylog_name != platform_key
+
+
 def _tier_of(name: str) -> str:
     """字段在该源的默认档位：required（默认必填）/ optional（默认复核）/ extra。"""
     if any(name in fields for fields in DEFAULT_REQUIRED.values()):
@@ -457,6 +471,15 @@ def validate_stream(stream: dict[str, Any]) -> tuple[list[str], list[str]]:
             identity = [item for item in identity if "必填里写的是设备列名" not in item]
         warnings = identity + warnings
     warnings.extend(_query_warnings(stream.get("query")))
+    # 抢列映射：右侧是别的契约字段同名设备列。运行时反写已忽略，但配置里留着
+    # 会让人误以为 dst_ip 有值，数据源页必须点名让人删掉。
+    mapping = stream.get("field_mapping") or {}
+    for platform_key, graylog_name in mapping.items():
+        if mapping_steals_contract(str(platform_key), str(graylog_name).strip()):
+            warnings.append(
+                f"字段映射 {platform_key} → {graylog_name} 抢了契约字段 {graylog_name} "
+                f"的列：反写会把 {graylog_name} 搬进 {platform_key}，导致 {graylog_name} "
+                f"永远为空；该映射已被忽略（{graylog_name} 同名直取），请删除这行")
     return errors, warnings
 
 

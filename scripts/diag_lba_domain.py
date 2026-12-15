@@ -80,6 +80,12 @@ def _report_streams() -> None:
         print(f"  → dst_domain 在必填：{'是' if in_required else '否'}；"
               f"在复核：{'是' if in_optional else '否'}；"
               f"请求列里：{'是' if target in requested else '否'}")
+        steals = [(k, v) for k, v in mapping.items()
+                  if patrol_settings.mapping_steals_contract(str(k), str(v).strip())]
+        if steals:
+            print("  ✗ 抢列映射：" + "；".join(
+                f"{k} → {v} 会把设备列 {v} 搬给 {k}，契约字段 {v} 恒空" for k, v in steals)
+                + "（运行时已忽略，请删除这行映射）")
         if not (in_required or in_optional):
             print("  ✗ A 类：清单里没有 dst_domain —— 设备给了也取不回来，"
                   "把它加进必填/复核即可（映射右侧填设备真实列名）")

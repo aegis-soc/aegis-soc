@@ -37,7 +37,8 @@ from app.models import AlertEvent, IocIndicator, PatrolCandidate, PatrolIpRound,
 from app.services import (ip_verdict, patrol_notify, patrol_settings, ua_probe,
                           url_exploit, url_payload, url_probe)
 from app.services.mcp_client import McpError, McpHttpClient, mask_url, parse_tool_result
-from app.services.patrol_settings import PatrolConfig, SOURCE_HINTS, DEFAULT_THRESHOLDS
+from app.services.patrol_settings import (PatrolConfig, SOURCE_HINTS, DEFAULT_THRESHOLDS,
+                                          mapping_steals_contract)
 
 logger = logging.getLogger("aegis")
 
@@ -2177,6 +2178,11 @@ def _apply_field_mapping(records: list[dict[str, Any]],
     for record in records:
         for platform_key, graylog_name in mapping.items():
             if platform_key == graylog_name:
+                continue
+            # 抢列映射（真机 2026-12-15）：dst_ip → dst_domain 会在反写时把
+            # dst_domain 列 pop 到 dst_ip，契约字段 dst_domain 恒空、页面全 '-'。
+            # 契约字段同名的设备列只属于该契约字段本身，别的左侧一律不执行。
+            if mapping_steals_contract(str(platform_key), str(graylog_name).strip()):
                 continue
             if graylog_name not in record:
                 continue

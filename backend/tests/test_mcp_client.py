@@ -355,6 +355,21 @@ def test_apply_field_mapping_never_overwrites_native_fields():
     assert out[0]["employee_id"] == "emp_9"     # 原字段保留
 
 
+def test_apply_field_mapping_ignores_column_stealing_mapping():
+    """抢列映射（真机 2026-12-15）：dst_ip → dst_domain 会把 dst_domain 列 pop 走。
+
+    原始记录里 dst_domain 有值（请求列也含它），但反写后 dst_domain 键消失、
+    dst_ip 拿到域名，LBA 域名恒空。契约字段同名的设备列只归该字段，别处映射忽略。
+    """
+    records = [{"dst_domain": "oa.example.com", "request_uri": "/api/x"},
+               {"dst_domain": "erp.example.com", "request_uri": "/api/y"}]
+    stream = {"field_mapping": {"url": "request_uri", "dst_ip": "dst_domain"}}
+    out = patrol._apply_field_mapping(records, stream)
+    assert [r.get("dst_domain") for r in out] == ["oa.example.com", "erp.example.com"]
+    assert all("dst_ip" not in r for r in out)          # 抢列映射未执行
+    assert [r.get("url") for r in out] == ["/api/x", "/api/y"]
+
+
 def test_apply_field_mapping_fills_blank_platform_field():
     """归一流预置的空列不能挡住反写（2026-12-13 现场根因）。
 

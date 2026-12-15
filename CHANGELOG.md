@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+### 修复
+- **LBA 用户详情域名恒空（抢列映射）**：真机零信任流 `field_mapping` 里配了
+  `dst_ip → dst_domain`，请求列与 Graylog 原始记录里 `dst_domain` 都有值（100/100），
+  但 `_apply_field_mapping` 反写时把 `dst_domain` 这列 `pop` 进 `dst_ip`，契约字段
+  `dst_domain` 在记录里消失 → `lba_user_hourly.events[].domain` 恒空、路径图无目标域名。
+  修复：字段映射右侧若是**另一条契约字段同名设备列**则视为抢列，反写层忽略该行
+  （`mapping_steals_contract`），`validate_stream` 给出明确警告点名删除；诊断脚本第 1 段
+  也会直接报出抢列映射。已入库的老事件仍为空，需跑 `scripts/repair_lba_domain.py --apply`
+  回补（或等新采集小时桶）。
+
 ### 工具
 - **诊断脚本在容器内可直接运行**：`docker compose exec -T api python scripts/diag_lba_domain.py`
   之前报 `can't open file`——后端镜像只 COPY 了 `app/plugins/workers/data`，没有 `scripts/`。

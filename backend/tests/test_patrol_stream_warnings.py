@@ -277,6 +277,27 @@ def test_saved_broken_config_surfaces_warning(client):
     ztna = next(s for s in view["streams"] if s["source_code"] == "ztna")
     assert [w for w in ztna["warnings"] if "没有请求身份列" in w]
 
+# ---------------------------------------------------------------- 抢列映射
+def test_stealing_mapping_warns():
+    """真机 2026-12-15：dst_ip → dst_domain 把 dst_domain 列反写进 dst_ip。
+
+    能存但不阻断，必须给明确警告：运行时该映射已被忽略，应删除这一行。
+    """
+    stream = _ztna(field_mapping={"username": "employee_id", "dst_ip": "dst_domain"})
+    errors, warnings = patrol_settings.validate_stream(stream)
+    hit = [w for w in warnings if "抢了契约字段" in w]
+    assert len(hit) == 1
+    assert "dst_ip" in hit[0] and "dst_domain" in hit[0] and "删除" in hit[0]
+    assert not [e for e in errors if "dst_domain" in e]
+
+
+def test_normal_mapping_not_flagged_as_stealing():
+    """右侧是设备列名（不在契约字段里）的映射不能被误报。"""
+    stream = _ztna(field_mapping={"username": "employee_id", "url": "request_uri"})
+    _, warnings = patrol_settings.validate_stream(stream)
+    assert not [w for w in warnings if "抢了契约字段" in w]
+
+
 # ---------------------------------------------------------------- 单流取数上限
 def test_stream_limit_defaults_to_inherit():
     """没配就是 0（跟随全局）：老配置读出来不能凭空多一个额度。"""
