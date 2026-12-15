@@ -354,10 +354,23 @@ def _report_collector() -> None:
     start = end - timedelta(minutes=30)
     try:
         client = patrol.build_client(cfg)
+        print(f"\n字段映射：{json.dumps(stream.get('field_mapping') or {}, ensure_ascii=False)}")
         args = patrol.build_search_arguments(client, stream, start, end, 20, cfg=cfg)
         fields = (args or {}).get("fields") or []
-        print(f"\n实跑参数 fields({len(fields)}) 含 dst_domain："
+        print(f"实跑参数 fields({len(fields)}) 含 dst_domain："
               f"{'是' if 'dst_domain' in fields else '否 ← 当前代码没请求它'}")
+        # 同一参数直接取一次原始记录：_fetch_stream 会跑 _apply_field_mapping，
+        # 如果原始里有 dst_domain 而映射后没了，只能是映射把这一列 pop 到别的键。
+        raw_direct: list[dict] = []
+        raw_error = ""
+        try:
+            schema = patrol._tool_schema(client, cfg.tool)
+            direct_args = patrol.build_search_arguments(
+                client, stream, start, end, 20, cfg=cfg, schema=schema)
+            raw_direct = patrol.extract_records(patrol.parse_tool_result(
+                client.call_tool(cfg.tool, direct_args)))
+        except Exception as exc:                 # noqa: BLE001 - 诊断兜底
+            raw_error = f"{type(exc).__name__}: {exc}"
         records, status = patrol._fetch_stream(client, stream, start, end, 20, cfg=cfg)
     except Exception as exc:                     # noqa: BLE001 - 诊断要看得见错
         print(f"!! 实跑失败（MCP 地址/凭据/超时？）：{type(exc).__name__}: {exc}")
@@ -365,6 +378,12 @@ def _report_collector() -> None:
     print(f"实跑结果：fetched={len(records)}  error={status.get('error') or '-'}  "
           f"skipped={status.get('skipped') or '-'}  "
           f"optional_skipped={status.get('optional_skipped') or '-'}")
+    if raw_error:
+        print(f"!! 同参数直取原始记录失败：{raw_error}")
+    elif raw_direct:
+        raw_dom = sum(1 for r in raw_direct if _present(r.get("dst_domain")))
+        print(f"同参数直取原始记录 {len(raw_direct)} 条：dst_domain 有值 {raw_dom} 条；"
+              f"键普查={json.dumps(patrol._field_census(raw_direct, limit=40), ensure_ascii=False)}")
     if not records:
         print("!! 最近 30 分钟这条流按当前 query 取回 0 条：先确认流/query/时间范围")
         return
@@ -374,6 +393,22 @@ def _report_collector() -> None:
 
     print(f"映射反写后：带 dst_domain 键值 {has('dst_domain')}/{len(records)}，"
           f"带 domain {has('domain')}/{len(records)}，带 url {has('url')}/{len(records)}")
+    # dst_domain 的值若被映射搬走，落在哪个键上？逐个键跟原始记录里的域名值对比。
+    raw_domains = {str(r.get("dst_domain") or "").strip().lower()
+                   for r in raw_direct if _present(r.get("dst_domain"))}
+    if raw_domains:
+        moved: dict[str, int] = {}
+        for r in records:
+            for k, v in r.items():
+                if k in ("dst_domain", "domain"):
+                    continue
+                if str(v if v is not None else "").strip().lower() in raw_domains:
+                    moved[k] = moved.get(k, 0) + 1
+        if moved:
+            print(f"! dst_domain 的值在映射后出现在这些键：{moved}（映射把该列搬到别的平台字段了）")
+        else:
+            print("! dst_domain 的值在映射后任何一个键里都找不到（映射 pop 后丢了）")
+    print(f"映射反写后全部键普查：{json.dumps(patrol._field_census(records, limit=40), ensure_ascii=False)}")
     norm = lba._norm_records(records, end)
     with_dom = sum(1 for r in norm if r.get("domain"))
     print(f"归一后（lba._norm_records）：domain 有值 {with_dom}/{len(norm)}")

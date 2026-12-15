@@ -17,6 +17,10 @@
   「库里都是部署前老事件」三种原因当场分开。新增 `scripts/repair_lba_domain.py`：
   按整点小时回看 Graylog、用同一 `_event_key` 给已入库 `lba_user_hourly.events`
   里空的 `domain` 补值（默认只读 dry-run，`--apply` 才写库）。
+- **第 5 段对齐原始记录与映射后记录**：实跑 `_fetch_stream` 前先用同一参数直取一次
+  原始记录，打印 `field_mapping`、原始键普查，以及 `dst_domain` 的值在映射后落到
+  哪个键——专门定位「请求列含 dst_domain、原始记录也有值，但映射反写后消失」
+  这类被映射抢列的配置问题。
 
 ### 新增
 - **NemesIIS 漏洞巡检规则（CVE-2026-142748）**：IIS + classic ASP.NET 未授权 RCE，
