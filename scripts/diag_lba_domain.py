@@ -281,6 +281,106 @@ def _report_domain_existence() -> None:
         print("  ？ 两次都没有 dst_domain，且请求列里也不含它 —— 先按 A 类处理。")
 
 
+def _report_collector() -> None:
+    """第 5 段：采集器实况 + 用当前代码实跑一次取数→归一，锁死「到底断在哪」。
+
+    为什么需要这段：前 4 段只回答「请求列有没有 dst_domain」「设备给不给」，
+    却看不出**线上 worker 跑的是哪版代码**、以及**最近一轮采集实际收没收到域名**。
+    2026-12-15 用户部署后仍无域名，可能就三种：worker 还是旧镜像（请求清单里
+    没 dst_domain）、新代码但本流这条 query 下 dst_domain 为空、或新代码正常但
+    库里都是部署前的老事件。三种在这段里一行行分开。
+    """
+    print()
+    print("=" * 78)
+    print("5) 采集器实况 + 当前代码实跑一次（取数 → 归一 → 域名填充率）")
+    print("=" * 78)
+    from app.models import LbaCollectState
+    from app.services import lba, version_info
+
+    try:
+        api_rev = version_info.boot_commit()
+    except Exception:                            # noqa: BLE001 - 诊断脚本兜底
+        api_rev = "unknown"
+    print(f"当前进程（api）运行版本：{api_rev}")
+
+    with SessionLocal() as db:
+        cfg = patrol_settings.load(db)
+        state = db.query(LbaCollectState).filter_by(source_code="ztna").first()
+
+    if state is None:
+        print("!! 没有 lba_collect_state 行：采集器从未跑过/没建表")
+    else:
+        msg = state.last_message or ""
+        print(f"采集器最近一轮：last_run_at={state.last_run_at}  "
+              f"last_status={state.last_status}  fetched={state.last_fetched}  "
+              f"users={state.last_users}  anon={state.last_anonymous}")
+        print(f"  watermark={state.watermark}")
+        print(f"  last_message={msg!r}")
+        m_rev = re.search(r"rev=(\S+)", msg)
+        m_dom = re.search(r"domain=(\d+)/(\d+)", msg)
+        if m_rev:
+            worker_rev = m_rev.group(1)
+            if worker_rev != api_rev and "unknown" not in (worker_rev, api_rev):
+                print(f"  !! 版本不一致：api={api_rev} / 采集器(worker)={worker_rev} "
+                      "→ worker 容器/镜像没重建，仍是旧代码，取数请求列还是旧的")
+            else:
+                print(f"  采集器代码版本 rev={worker_rev}（与 api 一致）")
+        else:
+            print("  !! last_message 里没有 rev=：worker 是旧代码（2026-12-13 前的镜像）")
+        if m_dom:
+            hit, total = int(m_dom.group(1)), int(m_dom.group(2))
+            if total and hit == 0:
+                print("  !! 最近一轮 domain=0/N：采集器这轮取回并归一的记录里一条域名都没有 → "
+                      "请求列没带上 dst_domain，或本流这个 query 下的消息 dst_domain 确实为空")
+            elif hit:
+                print(f"  最近一轮域名填充 {hit}/{total}：新数据已带域名；"
+                      "页面仍旧的说明看的是部署前的老小时桶（见第 2 段）")
+        else:
+            print("  !! last_message 里没有 domain=X/Y：worker 是 2026-12-15 48396a0 之前的旧代码")
+
+    streams = [s for s in cfg.streams
+               if s.get("source_code") == "ztna" and s.get("enabled", True)]
+    if not streams:
+        print("!! 没有启用的零信任流")
+        return
+    stream = streams[0]
+    end = datetime.now(timezone.utc)
+    start = end - timedelta(minutes=30)
+    try:
+        client = patrol.build_client(cfg)
+        args = patrol.build_search_arguments(client, stream, start, end, 20, cfg=cfg)
+        fields = (args or {}).get("fields") or []
+        print(f"\n实跑参数 fields({len(fields)}) 含 dst_domain："
+              f"{'是' if 'dst_domain' in fields else '否 ← 当前代码没请求它'}")
+        records, status = patrol._fetch_stream(client, stream, start, end, 20, cfg=cfg)
+    except Exception as exc:                     # noqa: BLE001 - 诊断要看得见错
+        print(f"!! 实跑失败（MCP 地址/凭据/超时？）：{type(exc).__name__}: {exc}")
+        return
+    print(f"实跑结果：fetched={len(records)}  error={status.get('error') or '-'}  "
+          f"skipped={status.get('skipped') or '-'}  "
+          f"optional_skipped={status.get('optional_skipped') or '-'}")
+    if not records:
+        print("!! 最近 30 分钟这条流按当前 query 取回 0 条：先确认流/query/时间范围")
+        return
+
+    def has(key: str) -> int:
+        return sum(1 for r in records if _present(r.get(key)))
+
+    print(f"映射反写后：带 dst_domain 键值 {has('dst_domain')}/{len(records)}，"
+          f"带 domain {has('domain')}/{len(records)}，带 url {has('url')}/{len(records)}")
+    norm = lba._norm_records(records, end)
+    with_dom = sum(1 for r in norm if r.get("domain"))
+    print(f"归一后（lba._norm_records）：domain 有值 {with_dom}/{len(norm)}")
+    for r in norm[:3]:
+        print(f"    样本 url={r.get('url')!r}  domain={r.get('domain')!r}  "
+              f"dst_domain={r.get('dst_domain')!r}")
+    if with_dom == 0:
+        print("→ 当前代码实跑也归不出域名：问题在取数/映射这一段（看上面 dst_domain 计数和样本）")
+    elif status.get("fetched"):
+        print("→ 当前代码实跑能归出域名：worker 若与 api 同版本，下轮采集起新事件就有域名；"
+              "已入库的老事件不会自愈，需要回补脚本")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="LBA 访问路径图域名诊断（只读）")
     parser.add_argument("--username", default=None, help="只看某个用户的小时桶")
@@ -289,6 +389,7 @@ def main() -> int:
     _report_events(args.username)
     _report_raw_record()
     _report_domain_existence()
+    _report_collector()
     print()
     print("判读：A 类改清单（加 dst_domain）或补映射（dst_domain → 设备列名）；"
           "B 类要设备确实给该列，否则 URL 也必须是完整地址才派生得出。")

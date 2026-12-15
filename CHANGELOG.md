@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+### 工具
+- **LBA 域名排查/回补脚本**：`scripts/diag_lba_domain.py` 新增第 5 段——打印
+  api 与采集器（worker）运行版本、`last_message` 里的 `domain=X/Y`，并用当前
+  代码实跑一次「取数→映射→归一」，把「worker 还是旧镜像」「设备不给」
+  「库里都是部署前老事件」三种原因当场分开。新增 `scripts/repair_lba_domain.py`：
+  按整点小时回看 Graylog、用同一 `_event_key` 给已入库 `lba_user_hourly.events`
+  里空的 `domain` 补值（默认只读 dry-run，`--apply` 才写库）。
+
 ### 新增
 - **NemesIIS 漏洞巡检规则（CVE-2026-142748）**：IIS + classic ASP.NET 未授权 RCE，
   载荷在 URL 路径里。新增独立规则 `nemesiis_exploit`（权重 5，单条即判），
