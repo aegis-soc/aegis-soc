@@ -118,6 +118,7 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 | `stream:WAF` | `waf_observed` / `waf_reject` / `bruteforce_login` / `waf_spoofed` | WAF 流本轮条数 |
 | `alert` | `high_freq` / `multi_stream` / `intel_hit` | 告警类合计（IPS+WAF+态感） |
 | `with_url_alert` | 四条 `scan_*` / `webshell_access` / `web_attack_payload` | 告警类里**带 url 或 query** 的条数 |
+| `with_url` | `nemesiis_exploit` | **全部**带 url 或 query 的条数（告警类 + 访问类） |
 | `access` | `ip_multi_account` + 四条账号规则 | 访问类条数 |
 | `ledger` | `slow_scan` / `slow_bruteforce` / `persistent_source` | 本轮留痕 IP 数（单位「个 IP」，不是日志条数） |
 
@@ -125,6 +126,10 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 一条都不会进扫描/载荷判定。所以 `with_url`（合计，展示用）和 `with_url_alert`
 （规则原料）必须分开记——混成一个数会出现「六条 URL 规则扫 1,638 条命中 0」，
 那 1,638 条其实一条都没进过 URL 规则，看着却像全站路径都干净。
+
+**例外：`nemesiis_exploit`（CVE-2026-142748）同时扫访问类**——零信任全量日志里
+同样能看到利用请求，它的判定放在访问类分流之前，扫描量取 `with_url` 而不是
+`with_url_alert`。
 
 **「未扫到」（`scanned = 0`）是这张表最有用的一格**：看到「WebShell 访问：未扫到」，
 说明本轮没取到 `url` / `query` 列（去数据源页配字段映射），**不是没人访问后门**；
@@ -187,6 +192,7 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 | `scan_dir_bruteforce` | 目录爆破 | 同一源 IP 对同一类别探测大量不同路径 | 4 |
 | `web_attack_payload` | URL 攻击载荷 | 参数里出现 SQL 注入 / XSS / 命令执行等载荷特征，**单条即判** | 5 |
 | `webshell_access` | WebShell 访问 | 请求已知后门文件名（`shell.php` / `cmd.jsp` / `c99.php` / 根目录 `1.php`…），**单条即判** | 5 |
+| `nemesiis_exploit` | NemesIIS 漏洞利用（CVE-2026-142748） | URL 路径带 WinSxS 载具页 / VB 注入标记 / 三点穿越 / 反斜杠穿越，**单条即判**，WAF / IPS / 零信任三流共用 | 5 |
 
 字段名通过 `FIELD_ALIASES`（`backend/app/services/patrol.py`）匹配，例如源 IP 依次尝试
 `src_ip / source_ip / client_ip / remote_addr / srcaddr / attacker_ip / sip / ip`。
@@ -367,6 +373,35 @@ url_query / args`，**裸 `query` 收在末位**——它正是复核字段默�
 
 **证据**：命中片段（前后 24 字符）写进候选的 `evidence`，页面上展开就能看到
 `sqli/union_select: …union select 1,2,…`，不需要回 Graylog 也能判断。
+
+## 4.5 NemesIIS 漏洞利用（`nemesiis_exploit`，CVE-2026-142748，单条即判）
+
+IIS + classic ASP.NET 的未授权 RCE（CVSS 9.8，2026-12 已公开 PoC、列入 KEV）：
+一个 GET 请求就能让 ASP.NET 把路径里的攻击者内容编译成 VB 代码并执行，不需要登录。
+利用请求的**路径**里必然带下面几件道具，正常业务 URL 不会出现：
+
+| 特征标签 | 匹配内容 | 说明 |
+|---|---|---|
+| `winsxs_carrier` | `netfx4-aspnet_webadmin` | WinSxS 里的 ASP.NET Web Administration 载具页（PSWA 等同理） |
+| `vb_injection` | `#externalsource` / `shared sub new` | VB.NET 源码注入标记 |
+| `unicode_break` | U+2028 或弯引号 `“ ”`（**仅路径段**） | 跳出 `#ExternalSource("…")` 字符串定界 |
+| `dot_traversal` | 路径段是 3 个以上点（`.../`） | UseLegacyPathHandling 下的三点穿越 |
+| `backslash_traversal` | `\..\` / `\..\..`（含查询串走私 `?\..\..`） | 反斜杠穿越 / 查询串进路径 |
+
+**判据**：先按 `url_payload.decode` 同样的口径（URL 解码两次、去注释、小写）解码，
+且**必须带 `.aspx`**（载具页是 IIS 上的 ASP.NET 页），命中任一标签即算；单条即判、
+不看频次。与 `web_attack_payload` 的载荷（参数里的 SQLi/XSS）分开成独立规则，
+候选表里能一眼看出「这是 NemesIIS 在打」而不是混在「URL 攻击载荷」里翻证据。
+
+**覆盖三流**：WAF、IPS（告警类）与**零信任（访问类）**都扫。访问类原本在 URL 规则
+之前就 `continue` 了，这条规则的判定点放在分流之前，命中同样进候选、可封。
+
+**误报边界**（有测试兜着）：`/default.aspx`、`/oa/notice/detail.aspx?id=1`、
+查询串里的省略号 / 中文弯引号（`/search.aspx?q=hello...world`）、不带 `.aspx` 的
+`.../...` 路径都不命中。
+
+**诚实边界**：这是 URL 特征命中，不是漏洞确认。命中只说明请求形状就是 NemesIIS
+利用，是否成功要看响应码与后续 WebShell 行为。
 
 ## 4.1 账号规则表（仅访问类）
 

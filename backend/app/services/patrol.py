@@ -34,7 +34,8 @@ from app.config import settings
 from app.database import utcnow
 from app.engines.validation import check_whitelist, validate_ioc
 from app.models import AlertEvent, IocIndicator, PatrolCandidate, PatrolIpRound, PatrolRun
-from app.services import ip_verdict, patrol_notify, patrol_settings, ua_probe, url_payload, url_probe
+from app.services import (ip_verdict, patrol_notify, patrol_settings, ua_probe,
+                          url_exploit, url_payload, url_probe)
 from app.services.mcp_client import McpError, McpHttpClient, mask_url, parse_tool_result
 from app.services.patrol_settings import PatrolConfig, SOURCE_HINTS, DEFAULT_THRESHOLDS
 
@@ -265,6 +266,10 @@ RULES: dict[str, tuple[str, int, str]] = {
     # 与 scan_* 的分工：那四条看「探了多少」，这条看「请求的是不是后门本体」，
     # 一条就够；与 STRONG_PATHS（.env / .git）也分开，处置含义不同。
     "webshell_access": ("WebShell 访问", 5, "请求已知后门文件名（shell.php / cmd.jsp / c99.php / 1.php…），单条即判。文件名+后缀双条件，泛名只认站点根"),
+    # CVE-2026-142748（NemesIIS）：IIS + ASP.NET 未授权 RCE，载荷在**路径**里。
+    # 与上面两条 URL 规则不同，这条**同时扫访问类**（零信任全量日志同样
+    # 看得到利用请求）——见 build_candidates 里早退之前的那段判定。
+    "nemesiis_exploit": ("NemesIIS 漏洞利用（CVE-2026-142748）", 5, "URL 路径带 WinSxS/aspnet_webadmin 载具页、VB 注入标记（#ExternalSource / Shared Sub New）、三点穿越或反斜杠穿越，单条即判。匹配 WAF / IPS / 零信任三流"),
     # 跨窗规则：单窗永远不达标，靠 patrol_ip_round 的 1h/24h 累计才看得见。
     # 这三条是「慢速攻击」的唯一出口——把攻击速率压到每窗 4 条即可躲过全部单窗阈值。
     "slow_scan": ("慢速扫描（跨窗）", 5, "24 小时内在多个窗口持续低频命中，累计条数超阈值"),
@@ -316,6 +321,8 @@ RULE_SCOPE: dict[str, tuple[str, str]] = {
     "scan_db_panel": ("with_url_alert", "带 URL 的告警日志"),
     "webshell_access": ("with_url_alert", "带 URL 的告警日志"),
     "web_attack_payload": ("with_url_alert", "带 URL 的告警日志"),
+    # 唯一一条吃访问类的 URL 规则：零信任全量日志里也有利用请求
+    "nemesiis_exploit": ("with_url", "带 URL 的日志（含访问类）"),
     # 跨窗规则的原料是每轮留痕（IP 快照），不是日志条数——量纲不同，单位单列
     "slow_scan": ("ledger", "24h 留痕 IP"),
     "slow_bruteforce": ("ledger", "24h 留痕 IP"),
@@ -391,6 +398,7 @@ RULE_THRESHOLDS: dict[str, str] = {
     "scan_db_panel": f"≥{SCAN_DB_PANELS_MIN} 个不同数据库面板",
     "web_attack_payload": "命中 1 条载荷特征即算",
     "webshell_access": "请求 1 个别名为已知后门的文件即算",
+    "nemesiis_exploit": "命中 1 条 CVE-2026-142748 特征即算",
     "slow_scan": f"24h 累计 ≥{SLOW_SCAN_HITS} 条且 ≥{SLOW_SCAN_ROUNDS} 轮",
     "slow_bruteforce": f"1h 内 REJECT 累计 ≥{SLOW_BF_REJECTS_1H}",
     "persistent_source": f"24h 出现 ≥{PERSIST_ROUNDS} 轮且 ≥{PERSIST_HITS} 条",
@@ -520,6 +528,7 @@ RULE_FLOOR: dict[str, tuple[int, str]] = {
     "scan_db_panel": (SCAN_DB_PANELS_MIN, f"≥{SCAN_DB_PANELS_MIN} 个面板产品"),
     "web_attack_payload": (1, "单条命中载荷特征即可"),
     "webshell_access": (1, "单条后门文件名即可"),
+    "nemesiis_exploit": (1, "单条命中 NemesIIS 利用特征即可"),
     # 跨窗规则的原料是留痕 IP：一条都算，门槛在 24h 累计上
     "slow_scan": (1, "24h 累计判定，单 IP 即可"),
     "slow_bruteforce": (1, "1h REJECT 累计，单 IP 即可"),
@@ -972,6 +981,8 @@ class Candidate:
     evidence: dict[str, list[str]] = field(default_factory=dict)
     # URL 载荷命中（url_payload.PayloadHit）：单条即判，标签去重后最多留 10 条。
     payload_hits: list[Any] = field(default_factory=list)
+    # CVE 专属利用特征命中（url_exploit.ExploitHit）：单条即判，同样去重留 10 条。
+    exploit_hits: list[Any] = field(default_factory=list)
     # 计数型规则的代表性 URL：waf_reject / bruteforce_login 只在阈值达标时
     # 才成为规则，那时循环已经走完了，所以要在当时留一个样本。
     waf_example: str = ""
@@ -1361,6 +1372,27 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         # 里的探针（?s=/index/\think\app）既进不了类别，也留不下证据。
         full_url = url_payload.join_url(url_value, query_value)
         is_access = _nature_of_stream(stream, natures) == "access"
+        # CVE-2026-142748（NemesIIS）：单条即判的**漏洞利用**，必须在访问类分流
+        # 之前判——零信任（访问类）里的利用请求同样要能进候选、能封。放在
+        # is_access 之后 continue 的那边就永远扫不到访问类。
+        hits = url_exploit.scan(url_value, query_value)
+        if hits:
+            candidate = bucket.get(ip)
+            if candidate is None:
+                candidate = Candidate(ip=ip, first_seen=seen_at, last_seen=seen_at)
+                bucket[ip] = candidate
+            if is_access:
+                # 访问类主路径马上 continue，计数在这里补；告警类在下面主路径里加
+                candidate.hits += 1
+                candidate.severity = max(candidate.severity, severity)
+                candidate.first_seen = min(candidate.first_seen or seen_at, seen_at)
+                candidate.last_seen = max(candidate.last_seen or seen_at, seen_at)
+                if stream:
+                    candidate.streams.add(stream)
+            for hit in hits:
+                if len(candidate.exploit_hits) < 10 and all(
+                        h.label != hit.label for h in candidate.exploit_hits):
+                    candidate.exploit_hits.append(hit)
         if scan is not None and (url_value or query_value):
             scan["with_url"] += 1
             # 访问类带 URL 不等于「URL 规则扫过」——它们在下面立刻 continue，
@@ -1547,6 +1579,13 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                 candidate.note("web_attack_payload", f"{hit.category}/{hit.evidence}")
             if len(candidate.samples) < 3:
                 candidate.samples.append(candidate.payload_hits[0].evidence[:80])
+        # NemesIIS（CVE-2026-142748）：命中数即计数值（单条即足够，不要求频次）
+        if candidate.exploit_hits:
+            candidate.rule_counts["nemesiis_exploit"] = len(candidate.exploit_hits)
+            for hit in candidate.exploit_hits:
+                candidate.note("nemesiis_exploit", hit.evidence)
+            if len(candidate.samples) < 3:
+                candidate.samples.append(candidate.exploit_hits[0].evidence[:80])
         # 证据样本：命中的路径写进 samples，运营能直接看到扫了哪些文件
         if (candidate.scan_categories or candidate.scan_strong) and len(candidate.samples) < 3:
             evidence = sorted(candidate.scan_strong) or sorted(
@@ -3152,7 +3191,8 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
         # 「是不是 url 字段配错了」（2026-12-14 现场）。
         if scan["with_url_alert"] == 0 and scan["with_url"] > 0:
             trace.add("口径自检：带 URL 的记录全部来自访问类"
-                      f"（{scan['with_url']:,} 条），URL 类规则只吃告警类 → "
+                      f"（{scan['with_url']:,} 条），形状/载荷类 URL 规则只吃告警类"
+                      "（NemesIIS 单条利用规则例外，它同时扫访问类）→ "
                       "告警类 0 条带 URL。要么告警流本轮没量，要么它的 url 映射"
                       "没指到设备真列（如 WAF 的 r_url）",
                       phase="judge", level="warn")

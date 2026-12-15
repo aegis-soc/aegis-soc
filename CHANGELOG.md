@@ -5,6 +5,14 @@
 ## [Unreleased]
 
 ### 新增
+- **NemesIIS 漏洞巡检规则（CVE-2026-142748）**：IIS + classic ASP.NET 未授权 RCE，
+  载荷在 URL 路径里。新增独立规则 `nemesiis_exploit`（权重 5，单条即判），
+  **WAF / IPS / 零信任三流共用**——访问类原本在 URL 规则之前就 `continue`，
+  该规则的判定点放在分流之前，零信任里的利用请求同样进候选、可封。特征：
+  WinSxS 载具页（`netfx4-aspnet_webadmin`）、VB 注入标记（`#ExternalSource` /
+  `Shared Sub New`）、路径段 U+2028 或弯引号、三点穿越（`.../`）、反斜杠穿越
+  （`\..\`，含查询串走私）；要求带 `.aspx`，URL 解码两次后再匹配，查询串里的
+  省略号 / 中文引号不误判。新模块 `backend/app/services/url_exploit.py`。
 - **历史候选 IP（按 IP 聚合，`GET /patrols/candidates/recent`）**：历史批次一轮一行，
   而绝大多数轮次候选为 0，想回答「这两天到底有没有 IP 命中过、被判成什么」得翻好几页
   才碰上一个非零行。巡检页在「历史批次」上方新增一张只列候选 IP 的表：窗口 24h/3d/7d
