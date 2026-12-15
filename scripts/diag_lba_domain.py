@@ -29,8 +29,14 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-# 同时适配容器（/app/scripts）与宿主机：把仓库根（backend 的父级）放进 import 路径
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
+# 同时适配容器（脚本在 /app/scripts、包在 /app/app）与宿主机（脚本在
+# <repo>/scripts、包在 <repo>/backend/app）：谁能直接看到 app 包就加谁。
+# 容器里没有 /backend，只认 parent.parent/"backend" 会 import 失败。
+_ROOT = Path(__file__).resolve().parent.parent
+for _cand in (_ROOT / "backend", _ROOT):
+    if (_cand / "app").is_dir():
+        sys.path.insert(0, str(_cand))
+        break
 
 from app.database import SessionLocal          # noqa: E402
 from app.models import LbaUserHourly           # noqa: E402

@@ -5,6 +5,12 @@
 ## [Unreleased]
 
 ### 工具
+- **诊断脚本在容器内可直接运行**：`docker compose exec -T api python scripts/diag_lba_domain.py`
+  之前报 `can't open file`——后端镜像只 COPY 了 `app/plugins/workers/data`，没有 `scripts/`。
+  改为 compose 只读挂载 `./scripts:/app/scripts:ro`（锚点 + api 服务级 volumes 都声明，
+  因为 api 的 volumes 会整体覆盖锚点）；同时脚本的 `sys.path` 引导不再写死
+  `parent.parent/"backend"`（容器里没有 `/backend`），改为探测「哪个候选目录直接有
+  `app/` 包」——宿主机走 `<repo>/backend`，容器走 `/app`。改脚本不用重建镜像。
 - **LBA 域名排查/回补脚本**：`scripts/diag_lba_domain.py` 新增第 5 段——打印
   api 与采集器（worker）运行版本、`last_message` 里的 `domain=X/Y`，并用当前
   代码实跑一次「取数→映射→归一」，把「worker 还是旧镜像」「设备不给」

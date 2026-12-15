@@ -31,6 +31,11 @@ x-backend-common: &backend-common
     # 与 mysql 卷放一起，等于锁和钥匙同屉，备份泄露时加密就是摆设。
     # 三个后端容器共用，写在文件里的值被每次读取，页面生成后免重启即生效。
     - aegis-secrets:/app/secrets
+    # 运维/诊断脚本（scripts/diag_lba_domain.py 等）：镜像里只有 app/plugins/workers/data，
+    # 不挂载的话 `docker compose exec -T api python scripts/xxx.py` 会报
+    # 「can't open file」——容器里压根没有 scripts 目录。挂宿主机目录只读，
+    # 改脚本不用重建镜像。
+    - ./scripts:/app/scripts:ro
   restart: unless-stopped
   depends_on:
     mysql:
@@ -87,6 +92,7 @@ services:
       - api-logs:/app/logs
       - ./backend/data:/app/data:ro   # 服务级 volumes 会整体覆盖锚点，这里必须重复声明
       - aegis-secrets:/app/secrets    # 同上：不重复声明，页面生成的主密钥就只落在锚点里，api 读不到
+      - ./scripts:/app/scripts:ro     # 同上：诊断脚本在容器内可见，免手工 docker cp
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/healthz', timeout=3)"]
       interval: 10s
