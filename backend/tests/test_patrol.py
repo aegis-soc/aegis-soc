@@ -359,14 +359,19 @@ def test_ips_observe_below_every_threshold_is_silent():
 
 
 def test_single_waf_observe_is_not_a_candidate():
-    """WAF「放行/仅记录」同样单条不判：WAF 也有误报，看的是有没有铺开。"""
+    """WAF「放行/仅记录」单条不判；第 4 维看不同 URL（目录扫描），不再按条数。"""
     now = utcnow()
     candidates, _ = patrol.build_candidates([_waf("45.33.21.10", action="pass")], now)
     assert candidates == []
-    # 8 条同源放行（同窗高频）才成为规则
+    # 同 URL 连续放行 8 条不算：正常业务/代理的连续放行，旧口径（≥8 条）误报太多
     many = [_waf("45.33.21.10", action="pass", i=i) for i in range(8)]
     candidates, _ = patrol.build_candidates(many, now)
-    assert candidates[0].rule_counts["waf_observed"] == 8
+    assert candidates == []
+    # 同源撞 3 个不同 URL（目录扫描）才成为规则
+    spread = [_waf("45.33.21.10", action="pass", url=f"/admin/p{i}", i=i)
+              for i in range(3)]
+    candidates, _ = patrol.build_candidates(spread, now)
+    assert candidates[0].rule_counts["waf_observed"] == 3
 
 
 def test_shape_thresholds_come_from_config():

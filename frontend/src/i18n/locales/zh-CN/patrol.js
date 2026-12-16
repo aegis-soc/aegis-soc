@@ -58,7 +58,7 @@ export default {
   shape: {
     note: '{name}：{n} 条 / {ips} 个源 IP，{judged} 个因铺开达标',
     hint: '这两条规则要求攻击「铺开」才判（单条告警有误报），阈值在「巡检设置 → 判定阈值」可调。以下为未达标：',
-    nearMiss: '{ip}：{n} 条 · {targets} 目标 · {ports} 端口 · {domains} 域名',
+    nearMiss: '{ip}：{n} 条 · {targets} 目标 · {ports} 端口 · {domains} 域名 · {urls} URL',
   },
   streams: {
     title: '日志流状态',
@@ -203,12 +203,13 @@ export default {
     second: '秒',
     hour: '小时',
     record: '条',
-    thresholds: '判定阈值（多点/高频）',
-    thresholdsHint: 'IPS 未阻断 / WAF 放行两条规则要求「铺开」才判：四个维度任一达标即进候选，都不达标就不判。IPS 有误报，单条告警不算。',
+    thresholds: '判定阈值（多点/多目录）',
+    thresholdsHint: 'IPS 未阻断 / WAF 放行两条规则要求「铺开」才判：四个维度任一达标即进候选，都不达标就不判。IPS 按目标 IP / 端口 / 域名 / 同窗条数；WAF 按目标 IP / 端口 / 域名 / 不同 URL 数（目录扫描，默认 >3 个）。单条告警有误报，不算。',
     thTargets: '目标 IP',
     thPorts: '端口',
     thDomains: '域名',
     thHits: '同窗条数',
+    thUrls: '不同 URL 数',
     shape: {
       ips_observed: 'IPS 告警未阻断',
       waf_observed: 'WAF 放行/仅记录',

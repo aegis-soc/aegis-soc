@@ -516,13 +516,24 @@ def field_status(stream: dict[str, Any]) -> list[dict[str, Any]]:
 # 就已经是扫描；而一个多站点托管区，3 个目标域名可能只是正常巡检。
 # 默认值偏保守（宁可少报），现场按真实数据调；页面在「巡检设置 → 判定阈值」。
 SHAPE_RULES: tuple[str, ...] = ("ips_observed", "waf_observed")
-SHAPE_DIMENSIONS: tuple[str, ...] = ("targets", "ports", "domains", "hits")
-DEFAULT_SHAPE: dict[str, int] = {"targets": 3, "ports": 4, "domains": 3, "hits": 8}
+# 前三维两条规则共用；第 4 维不同：
+# - IPS：同窗条数（hits，默认 8）——多条未阻断告警说明设备持续误判/攻击持续；
+# - WAF：不同 URL 数（urls，默认 3）——按条数 >8 判高频会误伤正常用户/代理
+#   的连续放行；同源命中 3 个以上不同 URL（目录扫描）才是扫描器/探测特征。
+SHAPE_DIMENSIONS: dict[str, tuple[str, ...]] = {
+    "ips_observed": ("targets", "ports", "domains", "hits"),
+    "waf_observed": ("targets", "ports", "domains", "urls"),
+}
+DEFAULT_SHAPE: dict[str, int] = {
+    "targets": 3, "ports": 4, "domains": 3, "hits": 8, "urls": 3,
+}
 SHAPE_LIMITS: dict[str, tuple[int, int]] = {
-    "targets": (2, 50), "ports": (2, 200), "domains": (2, 50), "hits": (2, 1000),
+    "targets": (2, 50), "ports": (2, 200), "domains": (2, 50),
+    "hits": (2, 1000), "urls": (2, 200),
 }
 DEFAULT_THRESHOLDS: dict[str, dict[str, int]] = {
-    rule: dict(DEFAULT_SHAPE) for rule in SHAPE_RULES
+    rule: {dim: DEFAULT_SHAPE[dim] for dim in SHAPE_DIMENSIONS[rule]}
+    for rule in SHAPE_RULES
 }
 
 

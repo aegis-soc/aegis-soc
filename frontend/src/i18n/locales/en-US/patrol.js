@@ -58,7 +58,7 @@ export default {
   shape: {
     note: '{name}: {n} alerts / {ips} sources, {judged} spread enough',
     hint: 'These rules require the attack to spread (single alerts include false positives). Thresholds are configurable under "Patrol settings → Decision thresholds". Not qualified:',
-    nearMiss: '{ip}: {n} alerts · {targets} targets · {ports} ports · {domains} domains',
+    nearMiss: '{ip}: {n} alerts · {targets} targets · {ports} ports · {domains} domains · {urls} URLs',
   },
   streams: {
     title: 'Feed status',
@@ -203,12 +203,13 @@ export default {
     second: 's',
     hour: 'h',
     record: 'logs',
-    thresholds: 'Decision thresholds (spread / volume)',
-    thresholdsHint: 'The IPS-not-blocked and WAF-observed rules require the attack to spread: any one dimension qualifies, none means no candidate. Single IPS alerts are not judged — they include false positives.',
+    thresholds: 'Decision thresholds (spread / directories)',
+    thresholdsHint: 'The IPS-not-blocked and WAF-observed rules require the attack to spread: any one dimension qualifies, none means no candidate. IPS uses target IPs / ports / domains / alerts per window; WAF uses target IPs / ports / domains / distinct URLs (directory scan, >3 by default). Single alerts include false positives.',
     thTargets: 'Target IPs',
     thPorts: 'Ports',
     thDomains: 'Domains',
     thHits: 'Alerts / window',
+    thUrls: 'Distinct URLs',
     shape: {
       ips_observed: 'IPS alerts not blocked',
       waf_observed: 'WAF allowed / logged only',

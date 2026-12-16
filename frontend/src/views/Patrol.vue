@@ -778,8 +778,9 @@
                 </el-form-item>
               </el-col>
               <el-col :span="6">
-                <el-form-item :label="t('patrol.cfg.thHits')">
-                  <el-input-number v-model="form.thresholds[rule].hits" :min="2" :max="1000"
+                <el-form-item :label="shapeLastLabel(rule)">
+                  <el-input-number v-model="form.thresholds[rule][shapeLastKey(rule)]"
+                                   :min="2" :max="shapeLastMax(rule)"
                                    controls-position="right" style="width: 100%" />
                 </el-form-item>
               </el-col>
@@ -1122,10 +1123,10 @@ const form = reactive({
   max_records: 2000,
   timeout_seconds: 30,
   notify: { enabled: false, feishu_url: '', min_would_block: 1, max_items: 10 },
-  // 形状阈值：IPS 未阻断 / WAF 放行两条规则共用同一组维度（页面可调）
+  // 形状阈值（页面可调）：前三维共用；第 4 维 IPS 是同窗条数，WAF 是不同 URL 数
   thresholds: {
     ips_observed: { targets: 3, ports: 4, domains: 3, hits: 8 },
-    waf_observed: { targets: 3, ports: 4, domains: 3, hits: 8 },
+    waf_observed: { targets: 3, ports: 4, domains: 3, urls: 3 },
   },
   clear_feishu: false,
 })
@@ -1156,8 +1157,12 @@ const coverageDetail = computed(() => {
   return parts.join(' · ') || t('patrol.coverage.desc')
 })
 
-// 形状阈值：两条规则用同一组维度，页面按行渲染，键名与后端 SHAPE_RULES 一致
+// 形状阈值：两条规则前三维共用；第 4 维 IPS 判同窗条数，WAF 判不同 URL（目录扫描）
 const SHAPE_RULES = ['ips_observed', 'waf_observed']
+const shapeLastKey = (rule) => (rule === 'waf_observed' ? 'urls' : 'hits')
+const shapeLastMax = (rule) => (rule === 'waf_observed' ? 200 : 1000)
+const shapeLastLabel = (rule) => t(shapeLastKey(rule) === 'urls'
+  ? 'patrol.cfg.thUrls' : 'patrol.cfg.thHits')
 
 // 形状规则（IPS 未阻断 / WAF 放行）的诊断：这两条规则要求「铺开」才判，
 // 所以候选为 0 时必须让人分清「本轮真没攻击」和「有告警但没铺开」。
@@ -1171,6 +1176,7 @@ const shapeNotes = computed(() => (summary.value.shape_observe
   }),
   details: (d.near_miss || []).map((n) => t('patrol.shape.nearMiss', {
     ip: n.ip, n: n.observed, targets: n.targets, ports: n.ports, domains: n.domains,
+    urls: n.urls || 0,
   })),
 })))
 

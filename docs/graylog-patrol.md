@@ -179,7 +179,7 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 | key | 名称 | 判据 | 权重 |
 |---|---|---|---|
 | `ips_observed` | IPS 告警未阻断（多点/高频） | 动作=observe/audit、严重度∉(1,2)，**且至少一个维度铺开**：≥3 个目标 IP / ≥4 个端口 / ≥3 个域名 / 本窗口 ≥8 条。**单条告警不算**——IPS 本身有误报 | 3 |
-| `waf_observed` | WAF 放行/仅记录（多点/高频） | 动作=pass/observe，**且至少一个维度铺开**：目标 IP / 端口 / 域名 / 条数（默认 3/4/3/8，页面可配）。**单条不算**——WAF 同样有误报 | 2 |
+| `waf_observed` | WAF 放行/仅记录（多点/多目录） | 动作=pass/observe，**且至少一个维度铺开**：目标 IP / 端口 / 域名 / **不同 URL 数**（默认 3/4/3/3，页面可配）。第 4 维按归一化后的 URL 路径去重——同源撞 >3 个不同目录才算目录扫描；原「同窗条数 >8」误报太多已替换。**单条不算**——WAF 同样有误报 | 2 |
 | `waf_reject` | WAF 拒绝高频 | 同 IP ≥ 5 次 REJECT/窗口 | 3 |
 | `bruteforce_login` | 登录爆破 | 同 IP 登录页 REJECT ≥ 10 次/窗口 | 3 |
 | `waf_spoofed` | WAF 伪造源 IP | XFF 链尾与直连 L3 不一致 | 2 |

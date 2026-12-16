@@ -222,7 +222,7 @@ Graylog 原始列 → ① field_mapping(平台字段→厂商列, 页面可配)
 | key | 名称 | 触发条件 |
 |---|---|---|
 | ips_observed | IPS 告警未阻断（多点/高频） | 动作=observe/audit 且 severity∉(1,2)，**并且** ≥3 目标 IP / ≥4 端口 / ≥3 域名 / 同窗 ≥8 条（任一）；单条告警不判 |
-| waf_observed | WAF 放行/仅记录（多点/高频） | WAF 动作=observe/pass，**并且** 目标 IP / 端口 / 域名 / 同窗条数任一达标；单条不判 |
+| waf_observed | WAF 放行/仅记录（多点/多目录） | WAF 动作=observe/pass，**并且** 目标 IP / 端口 / 域名 / 不同 URL 数（默认 3）任一达标；单条不判 |
 | waf_reject | WAF 拒绝高频 | 同 IP REJECT ≥ 5 |
 | bruteforce_login | 登录爆破 | 同 IP 登录页 REJECT ≥ 10 |
 | waf_spoofed | WAF 伪造源 IP | XFF 链尾 ≠ 直连 L3 |

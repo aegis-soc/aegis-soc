@@ -276,7 +276,8 @@ def test_thresholds_default_partial_and_clamped(client):
         cfg = patrol_settings.load(db, base=settings)
         assert cfg.thresholds["ips_observed"] == {
             "targets": 3, "ports": 4, "domains": 3, "hits": 8}
-        assert cfg.thresholds["waf_observed"] == cfg.thresholds["ips_observed"]
+        assert cfg.thresholds["waf_observed"] == {
+            "targets": 3, "ports": 4, "domains": 3, "urls": 3}
 
         saved = patrol_settings.save(db, {
             "thresholds": {"ips_observed": {"targets": 5, "hits": 20}},
@@ -285,14 +286,23 @@ def test_thresholds_default_partial_and_clamped(client):
         assert (need["targets"], need["hits"]) == (5, 20)
         assert need["ports"] == 4        # 没提交的维度保持原值
         assert saved.thresholds["waf_observed"]["targets"] == 3   # 另一条不受影响
+        assert saved.thresholds["waf_observed"]["urls"] == 3
 
         # 0 / 越界都不接受：阈值变 0 会让规则变成「全判」，比配错更危险
         bad = patrol_settings.save(db, {
-            "thresholds": {"waf_observed": {"hits": 0, "ports": 9999}},
+            "thresholds": {"waf_observed": {"urls": 0, "ports": 9999}},
         }, operator="admin")
-        assert bad.thresholds["waf_observed"]["hits"] == 8
+        assert bad.thresholds["waf_observed"]["urls"] == 3
         assert bad.thresholds["waf_observed"]["ports"] == 4
         assert bad.thresholds["ips_observed"]["targets"] == 5   # 前一次保存不被冲掉
+
+        # 旧配置里 WAF 的 hits 维度已废弃：读取时忽略，不能把 urls 冲掉
+        legacy = patrol_settings.load(db, base=settings)
+        monkeypatch_row = {"thresholds": {"waf_observed": {"hits": 9}}}
+        assert patrol_settings._thresholds(
+            monkeypatch_row["thresholds"])["waf_observed"] == {
+                "targets": 3, "ports": 4, "domains": 3, "urls": 3}
+        assert legacy.thresholds["waf_observed"]["urls"] == 3
 
 
 def test_api_thresholds_roundtrip_and_rule_text(client, auth_headers):
@@ -313,3 +323,4 @@ def test_api_thresholds_roundtrip_and_rule_text(client, auth_headers):
     assert "≥7 目标 IP" in ips["threshold"] and "≥30 条" in ips["threshold"]
     waf = next(r for r in rules if r["key"] == "waf_observed")
     assert "≥3 目标 IP" in waf["threshold"]          # WAF 仍用默认值
+    assert "≥3 个不同 URL" in waf["threshold"] and "≥8 条" not in waf["threshold"]

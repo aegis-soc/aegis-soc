@@ -244,7 +244,7 @@ def normalize_action(value: str, value_map: dict[str, str] | None = None) -> str
 # 全部是「告警类」规则：每条日志本身就是一次已判定事件，条数即风险强度。
 RULES: dict[str, tuple[str, int, str]] = {
     "ips_observed": ("IPS 告警未阻断（多点/高频）", 3, "IPS 只告警未阻断，且攻击已铺开（多目标 IP / 多端口 / 多域名）或高频持续。单条告警不算——IPS 本身有误报"),
-    "waf_observed": ("WAF 放行/仅记录（多点/高频）", 2, "WAF 对攻击请求放行或仅记录，且已铺开（多目标 IP / 多端口 / 多域名）或高频。单条不算——WAF 同样有误报"),
+    "waf_observed": ("WAF 放行/仅记录（多点/多目录）", 2, "WAF 对攻击请求放行或仅记录，且已铺开（多目标 IP / 多端口 / 多域名 / 多个不同 URL——目录扫描）。单条不算——WAF 同样有误报"),
     "waf_reject": ("WAF 拒绝高频", 3, "同一 IP 窗口内被 WAF 多次 REJECT，建议拉黑"),
     "bruteforce_login": ("登录爆破", 3, "同一 IP 高频访问登录页被 WAF 拒绝"),
     "waf_spoofed": ("WAF 伪造源 IP", 2, "XForwardedFor 与来源 IP 不一致，疑似伪造"),
@@ -434,8 +434,11 @@ def _shape(key: str, thresholds: dict[str, dict[str, int]] | None = None
 
 
 def _shape_threshold_text(t: dict[str, int]) -> str:
+    # WAF 第 4 维是「不同 URL 数」（目录扫描），IPS 仍是「同窗条数」
+    last = (f"≥{t.get('urls')} 个不同 URL" if "urls" in t
+            else f"≥{t.get('hits')} 条")
     return (f"≥{t.get('targets')} 目标 IP / ≥{t.get('ports')} 端口"
-            f" / ≥{t.get('domains')} 域名 / ≥{t.get('hits')} 条，任一满足")
+            f" / ≥{t.get('domains')} 域名 / {last}，任一满足")
 
 
 def rule_meta(key: str, thresholds: dict[str, dict[str, int]] | None = None
@@ -552,11 +555,13 @@ def _rule_floor(key: str, thresholds: dict[str, dict[str, int]] | None = None
     """规则本轮所需的最低原料量 ``(条数下限, 人话)``。"""
     if key in ("ips_observed", "waf_observed"):
         shape = _shape(key, thresholds)
-        # 四维取「或」：一条日志最多贡献 1 个目标 / 端口 / 域名，所以条数下限
-        # 就是四个维度门槛里最小的那个（维度之间可以叠加，不会更高）。
-        floor = min(shape["targets"], shape["ports"], shape["domains"], shape["hits"])
+        # 四维取「或」：一条日志最多贡献 1 个目标 / 端口 / 域名 / URL，所以条数
+        # 下限就是四个维度门槛里最小的那个（维度之间可以叠加，不会更高）。
+        floor = min(shape.values())
+        last = (f"同源 ≥{shape['urls']} 个不同 URL" if "urls" in shape
+                else f"同源 {shape['hits']} 条")
         return floor, (f"需铺开：{shape['targets']} 目标 / {shape['ports']} 端口 / "
-                       f"{shape['domains']} 域名 / 同源 {shape['hits']} 条")
+                       f"{shape['domains']} 域名 / {last}")
     table = ACCOUNT_FLOOR if key in ACCOUNT_RULES else RULE_FLOOR
     return table.get(key, (1, ""))
 
@@ -961,6 +966,7 @@ class Candidate:
     waf_targets: set[str] = field(default_factory=set)
     waf_ports: set[str] = field(default_factory=set)
     waf_domains: set[str] = field(default_factory=set)
+    waf_urls: set[str] = field(default_factory=set)           # 不同 URL 路径（目录扫描）
     # 生效的形状阈值（由 run_patrol 注入），让规则说明里的门槛与页面配置一致。
     # 只用于展示，不参与判定（判定时阈值已按这份配置算完）。
     thresholds: dict[str, dict[str, int]] = field(default_factory=dict)
@@ -1210,9 +1216,11 @@ def _remember(bucket: set[str], value: str, cap: int = SHAPE_SET_CAP) -> None:
 # 形状规则 → Candidate 上的四个计数器属性名。用一张表而不是两个分支，
 # 是为了让「采集 / 结算 / 诊断」三处永远用同一组字段——漏一个属性名
 # 就是一条静默失效的规则（配了阈值却永远不触发）。
-SHAPE_FIELDS: dict[str, tuple[str, str, str, str]] = {
-    "ips_observed": ("ips_observes", "ips_targets", "ips_ports", "ips_domains"),
-    "waf_observed": ("waf_observes", "waf_targets", "waf_ports", "waf_domains"),
+# 第 5 项是该规则用于第 4 维的 URL 集合字段（只有 WAF 用；IPS 第 4 维仍是条数）。
+SHAPE_FIELDS: dict[str, tuple[str, str, str, str, str]] = {
+    "ips_observed": ("ips_observes", "ips_targets", "ips_ports", "ips_domains", ""),
+    "waf_observed": ("waf_observes", "waf_targets", "waf_ports", "waf_domains",
+                     "waf_urls"),
 }
 
 
@@ -1222,7 +1230,7 @@ def _collect_shape(candidate: Candidate, key: str, record: dict[str, Any],
 
     只采集，不判定——判定在循环后由 :func:`_settle_shape` 统一做。
     """
-    count_attr, targets_attr, ports_attr, domains_attr = SHAPE_FIELDS[key]
+    count_attr, targets_attr, ports_attr, domains_attr, urls_attr = SHAPE_FIELDS[key]
     setattr(candidate, count_attr, getattr(candidate, count_attr) + 1)
     dst_ip = str(_first(record, FIELD_ALIASES["dst_ip"]) or "").strip()
     dst_port = str(_first(record, FIELD_ALIASES["dst_port"]) or "").strip()
@@ -1230,6 +1238,12 @@ def _collect_shape(candidate: Candidate, key: str, record: dict[str, Any],
     _remember(getattr(candidate, targets_attr), dst_ip)
     _remember(getattr(candidate, ports_attr), dst_port)
     _remember(getattr(candidate, domains_attr), domain)
+    if urls_attr:
+        # 不同 URL（归一为路径：去 query / fragment / 尾斜杠、小写）——
+        # 同一接口带不同参数只算 1 个，扫描器换目录才算多个。
+        url_path = url_probe.normalize_path(
+            str(_first(record, FIELD_ALIASES["url"]) or ""))
+        _remember(getattr(candidate, urls_attr), url_path)
     bucket = candidate.evidence.get(key, [])
     if len(bucket) < 3:
         target = f"{dst_ip}:{dst_port}" if dst_ip and dst_port else (
@@ -1241,10 +1255,12 @@ def _settle_shape(candidate: Candidate, key: str,
                   thresholds: dict[str, dict[str, int]] | None = None) -> None:
     """循环后结算形状规则：四个维度取「或」，任一铺开才成为规则。
 
+    WAF 的第 4 维是「不同 URL 数」（目录扫描），IPS 的第 4 维仍是同窗条数。
+
     **都不达标就不记任何东西**：候选会在上层消失（留痕仍然发生，慢速累计还能
     把它捞回来）。证据第一行写达标维度，值班员第一眼就能看出「凭什么判封」。
     """
-    count_attr, targets_attr, ports_attr, domains_attr = SHAPE_FIELDS[key]
+    count_attr, targets_attr, ports_attr, domains_attr, urls_attr = SHAPE_FIELDS[key]
     observes = getattr(candidate, count_attr)
     if not observes:
         return
@@ -1262,7 +1278,12 @@ def _settle_shape(candidate: Candidate, key: str,
     if len(domains) >= limit["domains"]:
         reasons.append(f"多域名：{len(domains)} 个 · "
                        + " / ".join(sorted(domains)[:3]))
-    if observes >= limit["hits"]:
+    if urls_attr:
+        urls = getattr(candidate, urls_attr)
+        if len(urls) >= limit["urls"]:
+            reasons.append(f"多 URL（目录扫描）：{len(urls)} 个不同路径 · "
+                           + " / ".join(sorted(urls)[:3]))
+    elif observes >= limit["hits"]:
         reasons.append(f"高频：窗口内 {observes} 条")
     if not reasons:
         return
@@ -1629,7 +1650,7 @@ def _shape_diag_of(bucket: dict[str, Candidate]) -> dict[str, Any]:
     """
     out: dict[str, Any] = {}
     for key, attrs in SHAPE_FIELDS.items():
-        count_attr, targets_attr, ports_attr, domains_attr = attrs
+        count_attr, targets_attr, ports_attr, domains_attr, urls_attr = attrs
         entries = []
         for candidate in bucket.values():
             observed = getattr(candidate, count_attr)
@@ -1641,6 +1662,7 @@ def _shape_diag_of(bucket: dict[str, Candidate]) -> dict[str, Any]:
                 "targets": len(getattr(candidate, targets_attr)),
                 "ports": len(getattr(candidate, ports_attr)),
                 "domains": len(getattr(candidate, domains_attr)),
+                "urls": len(getattr(candidate, urls_attr)) if urls_attr else 0,
                 "judged": key in candidate.rule_counts,
             })
         out[key] = {
@@ -1650,7 +1672,8 @@ def _shape_diag_of(bucket: dict[str, Candidate]) -> dict[str, Any]:
             "judged": sum(1 for e in entries if e["judged"]),
             "near_miss": sorted(
                 (e for e in entries if not e["judged"]),
-                key=lambda e: (-e["observed"], -e["targets"], -e["ports"]),
+                key=lambda e: (-e["observed"], -e["targets"], -e["ports"],
+                               -e.get("urls", 0)),
             )[:5],
         }
     return out
