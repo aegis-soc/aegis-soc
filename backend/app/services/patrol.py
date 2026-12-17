@@ -980,6 +980,9 @@ class Candidate:
     severity: int = 0
     first_seen: datetime | None = None
     last_seen: datetime | None = None
+    # 窗口内每条命中日志的时间（仅内存判定用）：封禁未生效必须按「封禁下发时刻」
+    # 切分，只看严格晚于 banned_at 的命中；只留 first/last 会把封前记录算进命中。
+    hit_times: list[datetime] = field(default_factory=list)
     samples: list[str] = field(default_factory=list)
     # 规则 → 证据（命中的路径 / 载荷片段 / 账号名 / XFF 原值…），每条规则最多 3 条。
     # 为什么按规则分桶而不是只留一个 samples：运营看到「多向量扫描」需要知道
@@ -1000,6 +1003,10 @@ class Candidate:
     # 只在闸门判定为 ban_ineffective 时填充，其余决策留空。
     banned_at: datetime | None = None
     banned_source: str = ""
+    # 封后命中证据（只统计严格晚于 banned_at 的日志）：判定阈值、时间线、落库都用它
+    after_ban_hits: int | None = None
+    after_ban_first_seen: datetime | None = None
+    after_ban_last_seen: datetime | None = None
     # 该 IP 在黑名单流水里的记录条数：与列表页逐条对得上，避免用户拿
     # 「窗口内命中 3 条」去对「黑名单 1 条」以为算错了。
     ban_records: int = 0
@@ -1406,6 +1413,7 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
             if is_access:
                 # 访问类主路径马上 continue，计数在这里补；告警类在下面主路径里加
                 candidate.hits += 1
+                candidate.hit_times.append(seen_at)
                 candidate.severity = max(candidate.severity, severity)
                 candidate.first_seen = min(candidate.first_seen or seen_at, seen_at)
                 candidate.last_seen = max(candidate.last_seen or seen_at, seen_at)
@@ -1452,6 +1460,7 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
             candidate = Candidate(ip=ip, first_seen=seen_at, last_seen=seen_at)
             bucket[ip] = candidate
         candidate.hits += 1
+        candidate.hit_times.append(seen_at)
         candidate.severity = max(candidate.severity, severity)
         candidate.first_seen = min(candidate.first_seen or seen_at, seen_at)
         candidate.last_seen = max(candidate.last_seen or seen_at, seen_at)
@@ -1907,6 +1916,31 @@ def _iso(value: datetime | None) -> str | None:
     return value.isoformat() + "Z" if value else None
 
 
+def _after_ban_window(candidate: Candidate, ban_at: datetime | None
+                      ) -> tuple[int, datetime | None, datetime | None]:
+    """按封禁下发时刻切分本轮命中：返回 ``(封后命中数, 封后首次, 封后末次)``。
+
+    封前记录（告警先到、封禁后到，本轮窗口必然读到）不算「仍命中」，也不能
+    用来凑失效阈值。优先按逐条日志时间精确切分；没有逐条时间的旧调用/跨窗
+    补建候选按 first/last 保守兜底（整轮都早于下发 → 0 条；时间缺失 → 按全量）。
+    """
+    times = [t for t in candidate.hit_times if t is not None]
+    if ban_at is not None and times:
+        after = [t for t in times if t > ban_at]
+        if not after:
+            return 0, None, None
+        return len(after), min(after), max(after)
+    if ban_at is not None and candidate.last_seen is not None and candidate.last_seen <= ban_at:
+        return 0, None, None
+    if candidate.from_access and not times:
+        # 访问类只按账号研判，不参与 IP 封禁失效判定
+        return 0, None, None
+    first = (candidate.first_seen
+             if candidate.first_seen and (ban_at is None or candidate.first_seen > ban_at)
+             else None)
+    return candidate.hits, first, candidate.last_seen
+
+
 def apply_gates(db: Session, candidates: list[Candidate], now: datetime,
                 cfg: PatrolConfig | None = None) -> None:
     """闸门预判：把"如果 auto 会怎样"算清楚，P0 只写报告不执行。
@@ -1934,40 +1968,43 @@ def apply_gates(db: Session, candidates: list[Candidate], now: datetime,
                 IocIndicator.normalized_value == candidate.ip,
                 IocIndicator.status == "active",
             )
+            # 与展示口径一致：同一 IP 多条 active 流水时取最近一次下发（旧代码
+            # 不排序，可能拿到更早一条，于是日志都在最新封禁之前却判了未生效）
+            .order_by(IocIndicator.created_at.desc(), IocIndicator.id.desc())
             .first()
         )
         if existing is not None:
-            if candidate.hits >= ineffective_hits:
-                source = (existing.source_type or "UNKNOWN").upper()
-                candidate.banned_at = existing.created_at
-                candidate.banned_source = source
+            source = (existing.source_type or "UNKNOWN").upper()
+            ban_at = existing.created_at
+            after_hits, after_first, after_last = _after_ban_window(candidate, ban_at)
+            candidate.banned_at = ban_at
+            candidate.banned_source = source
+            candidate.after_ban_hits = after_hits
+            candidate.after_ban_first_seen = after_first
+            candidate.after_ban_last_seen = after_last
+            if after_hits >= ineffective_hits:
                 candidate.ban_records = int(db.query(func.count(IocIndicator.id)).filter(
                     IocIndicator.ioc_type == "IP",
                     IocIndicator.normalized_value == candidate.ip,
                 ).scalar() or 0)
-                # 关键：只有「封禁下发之后」仍有日志，才是没挡住。封锁是告警先到、
-                # 封禁后到，本轮窗口里必然读到几条封禁前的日志——拿它们判未生效
-                # 会天天误报（实测封禁 06:25:44，日志 06:25:36-37，差 8 秒）。
-                # 时间戳缺失（last_seen 为空）时保守上报，宁可多看一条。
-                still_after_ban = (
-                    existing.created_at is None
-                    or candidate.last_seen is None
-                    or candidate.last_seen > existing.created_at
+                candidate.decision = "ban_ineffective"
+                candidate.decision_reason = (
+                    f"已由{SOURCE_LABELS.get(source, source)}封禁，"
+                    f"封后仍命中 {after_hits} 次：封禁未生效"
                 )
-                if still_after_ban:
-                    candidate.decision = "ban_ineffective"
+            else:
+                candidate.decision = "skipped_existing"
+                if after_hits > 0:
                     candidate.decision_reason = (
-                        f"已由{SOURCE_LABELS.get(source, source)}封禁，"
-                        f"本轮仍命中 {candidate.hits} 次：封禁未生效"
+                        f"该 IP 已在生效黑名单，封后仅命中 {after_hits} 次"
+                        f"（未达失效阈值 {ineffective_hits} 次），其余为封前记录"
                     )
-                else:
-                    candidate.decision = "skipped_existing"
+                elif candidate.hits:
                     candidate.decision_reason = (
                         "该 IP 已在生效黑名单，本轮日志均早于封禁下发时间（封前记录）"
                     )
-            else:
-                candidate.decision = "skipped_existing"
-                candidate.decision_reason = "该 IP 已在生效黑名单中"
+                else:
+                    candidate.decision_reason = "该 IP 已在生效黑名单中"
             continue
         repeated = (
             db.query(PatrolCandidate)
@@ -1993,8 +2030,9 @@ def _ineffective_payload(c: Candidate) -> dict[str, Any]:
     只报一个命中数没法判断是封禁没生效，还是这一轮取数早于下发时间（封前就在打）。
     把 ``banned_at`` / ``first_seen`` / ``last_seen`` 一起给出来，前端才能并排比较。
     """
-    first = c.first_seen or c.hist_first
-    last = c.last_seen or c.hist_last
+    first = c.after_ban_first_seen or c.first_seen or c.hist_first
+    last = c.after_ban_last_seen or c.last_seen or c.hist_last
+    hits = c.after_ban_hits if c.after_ban_hits is not None else c.hits
     after_seconds = None
     if first is not None and c.banned_at is not None:
         after_seconds = int((first - c.banned_at).total_seconds())
@@ -2003,9 +2041,9 @@ def _ineffective_payload(c: Candidate) -> dict[str, Any]:
         # 时间不进文本：封禁下发有独立列（UTC+Z 由前端转本地），文本里再塞一个
         # 未带时区的时间会出现同一行两个相差 8 小时的钟面，直接被当成数据错误。
         reason = (f"已由{SOURCE_LABELS.get(c.banned_source, c.banned_source)}封禁，"
-                  f"本轮仍命中 {c.hits} 次：封禁未生效")
+                  f"封后仍命中 {hits} 次：封禁未生效")
     return {
-        "ip": c.ip, "hits": c.hits, "severity": c.severity,
+        "ip": c.ip, "hits": hits, "hits_window": c.hits, "severity": c.severity,
         "streams": sorted(c.streams), "rules": c.rules_payload(),
         "reason": reason, "history": c.history_payload(),
         "banned_at": _iso(c.banned_at),
@@ -3381,7 +3419,8 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
             # 已封仍命中：不是"要不要封"，而是"封了没挡住"，单列供排查设备/规则
             "ineffective": [_ineffective_payload(c) for c in sorted(
                 (c for c in candidates if c.decision == "ban_ineffective"),
-                key=lambda c: (-c.hits, -c.severity),
+                key=lambda c: (-(c.after_ban_hits if c.after_ban_hits is not None
+                                 else c.hits), -c.severity),
             )[:10]],
             "top_ips": [
                 {
@@ -3417,6 +3456,11 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
                 decision_reason=candidate.decision_reason[:255] if candidate.decision_reason else None,
                 first_seen=candidate.first_seen,
                 last_seen=candidate.last_seen,
+                banned_at=candidate.banned_at,
+                banned_source=(candidate.banned_source or None) if candidate.banned_source else None,
+                after_ban_hits=candidate.after_ban_hits,
+                after_ban_first_seen=candidate.after_ban_first_seen,
+                after_ban_last_seen=candidate.after_ban_last_seen,
                 history=candidate.history_payload() or None,
             ))
         run.duration_ms = int((time.monotonic() - started) * 1000)

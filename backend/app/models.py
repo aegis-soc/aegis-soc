@@ -545,6 +545,14 @@ class PatrolCandidate(Base):
     decision_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
     first_seen: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_seen: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # 封禁未生效（ban_ineffective）按封禁下发时刻切分后的证据：
+    # 只有严格晚于 banned_at 的日志才计入「封后命中」；封前记录不算未生效。
+    # 落库固定判定当时的 ban 时间/来源，后续重封不会再漂移出负间隔。
+    banned_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    banned_source: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    after_ban_hits: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    after_ban_first_seen: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    after_ban_last_seen: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # 跨窗统计快照（hits_1h / hits_24h / rounds_24h / persist_ratio）：
     # 单窗判定看不见慢速攻击，页面要能直接看到「为什么这条现在才出现」。
     history: Mapped[Any | None] = mapped_column(JSON, nullable=True)

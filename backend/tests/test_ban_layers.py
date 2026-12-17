@@ -84,8 +84,8 @@ def test_apply_gates_treats_pre_ban_logs_as_existing(client):
         assert "封前" in candidate.decision_reason
 
 
-def test_apply_gates_reports_logs_after_ban(client):
-    """封禁之后还有日志（哪怕只有一条）才是真未生效。"""
+def test_apply_gates_ignores_pre_ban_hits_for_threshold(client):
+    """封前记录不能凑失效阈值：3 条里 2 条封前、仅 1 条封后 → 不算未生效。"""
     ban = datetime(2026, 12, 7, 6, 25, 44)
     with SessionLocal() as db:
         db.add(IocIndicator(
@@ -97,15 +97,70 @@ def test_apply_gates_reports_logs_after_ban(client):
 
         candidate = Candidate(
             ip="45.33.22.2", hits=3,
-            first_seen=ban - timedelta(seconds=8),
+            first_seen=ban - timedelta(minutes=2),
             last_seen=ban + timedelta(seconds=12),
+            hit_times=[ban - timedelta(minutes=2), ban - timedelta(seconds=30),
+                       ban + timedelta(seconds=12)],
         )
         patrol.apply_gates(db, [candidate], utcnow(), cfg)
 
-        assert candidate.decision == "ban_ineffective"
-        assert candidate.ban_records == 1
-        assert "封禁未生效" in candidate.decision_reason
-        assert "12-07" not in candidate.decision_reason   # 时间交给独立列，避免时区打架
+        assert candidate.decision == "skipped_existing"
+        assert candidate.after_ban_hits == 1
+        assert candidate.after_ban_first_seen == ban + timedelta(seconds=12)
+        assert "封后仅命中 1 次" in candidate.decision_reason
+        assert candidate.ban_records == 0          # 未判未生效，不算封禁流水条数
+
+        # 阈值只按封后命中数算：同样 hits=3 但全在封后 → 未生效
+        all_after = Candidate(
+            ip="45.33.22.2", hits=3,
+            first_seen=ban + timedelta(seconds=8),
+            last_seen=ban + timedelta(seconds=30),
+            hit_times=[ban + timedelta(seconds=8), ban + timedelta(seconds=20),
+                       ban + timedelta(seconds=30)],
+        )
+        patrol.apply_gates(db, [all_after], utcnow(), cfg)
+        assert all_after.decision == "ban_ineffective"
+        assert all_after.after_ban_hits == 3
+        assert all_after.ban_records == 1
+        assert "封后仍命中 3 次" in all_after.decision_reason
+        assert "12-07" not in all_after.decision_reason   # 时间交给独立列
+
+
+def test_apply_gates_uses_latest_active_ban_record(client):
+    """同一 IP 多条 active 流水：取最近一次下发，与明细展示口径一致。
+
+    旧代码不排序，可能拿更早一条 active；日志都在最新封禁之前却判了未生效。
+    """
+    older = datetime(2026, 12, 7, 6, 15, 0)
+    latest = datetime(2026, 12, 7, 6, 25, 44)
+    with SessionLocal() as db:
+        db.add_all([
+            IocIndicator(
+                ioc_type="IP", ioc_value="45.33.22.3", normalized_value="45.33.22.3",
+                status="active", source_type="IPS", created_at=older, updated_at=older,
+            ),
+            IocIndicator(
+                ioc_type="IP", ioc_value="45.33.22.3", normalized_value="45.33.22.3",
+                status="active", source_type="WAF", created_at=latest, updated_at=latest,
+            ),
+        ])
+        db.commit()
+        cfg = replace(patrol.load_config(db), ineffective_hits=3)
+
+        candidate = Candidate(
+            ip="45.33.22.3", hits=4,
+            first_seen=latest - timedelta(minutes=1),
+            last_seen=latest - timedelta(seconds=7),
+            hit_times=[latest - timedelta(seconds=40), latest - timedelta(seconds=30),
+                       latest - timedelta(seconds=20), latest - timedelta(seconds=7)],
+        )
+        patrol.apply_gates(db, [candidate], utcnow(), cfg)
+
+        assert candidate.decision == "skipped_existing"
+        assert candidate.banned_at == latest
+        assert candidate.banned_source == "WAF"
+        assert candidate.after_ban_hits == 0
+        assert "封前记录" in candidate.decision_reason
 
 
 def test_whitelist_wins_over_ineffective(client):
@@ -229,8 +284,8 @@ def test_ban_layers_ineffective_timeline(client):
         assert row["first_seen"] < row["last_seen"]
 
 
-def test_ban_layers_ineffective_gap_negative_when_logs_predate_ban(client):
-    """首条日志早于封禁下发：不是「没挡住」，只是本轮复核到封前的日志。"""
+def test_ban_layers_hides_legacy_pre_ban_false_positive(client):
+    """旧口径落库的封前记录不再列为未生效（实测 12-17 两条例行）。"""
     now = utcnow()
     ban_at = now - timedelta(minutes=5)
     with SessionLocal() as db:
@@ -239,18 +294,94 @@ def test_ban_layers_ineffective_gap_negative_when_logs_predate_ban(client):
             normalized_value="45.33.21.11", status="active",
             source_type="IPS", created_at=ban_at, updated_at=ban_at,
         ))
+        # 整轮都在封禁前：明显是封前记录
         db.add(PatrolCandidate(
             run_id=3, ip_value="45.33.21.11", hits=5,
             decision="ban_ineffective", decision_reason="封禁未生效",
             first_seen=now - timedelta(minutes=20),
             last_seen=now - timedelta(minutes=19), created_at=now,
         ))
+        # 封前+封后混合的旧行：没有逐条时间，无法复核封后是否达阈值，同样不列
+        db.add(PatrolCandidate(
+            run_id=3, ip_value="45.33.21.12", hits=3,
+            decision="ban_ineffective", decision_reason="封禁未生效",
+            first_seen=now - timedelta(minutes=7),
+            last_seen=now - timedelta(minutes=4, seconds=58), created_at=now,
+        ))
+        db.add(IocIndicator(
+            ioc_type="IP", ioc_value="45.33.21.12",
+            normalized_value="45.33.21.12", status="active",
+            source_type="WAF", created_at=ban_at, updated_at=ban_at,
+        ))
         db.commit()
 
         stats = ban_layers.collect(db, 7)
-        row = next(r for r in stats["ineffective_ips"] if r["ip"] == "45.33.21.11")
 
-        assert row["after_ban_minutes"] == -15
+        assert stats["ineffective_ips"] == []
+        assert stats["ineffective_ip_count"] == 0
+        assert stats["ineffective_count"] == 0
+
+
+def test_ban_layers_uses_stored_post_ban_evidence(client):
+    """新口径行直接展示落库的封后命中数/封后首末时间，不再被后续重封拉出负间隔。"""
+    now = utcnow()
+    ban_at = now - timedelta(minutes=40)
+    later_reban = now - timedelta(minutes=1)
+    with SessionLocal() as db:
+        db.add_all([
+            IocIndicator(
+                ioc_type="IP", ioc_value="45.33.21.14",
+                normalized_value="45.33.21.14", status="active",
+                source_type="WAF", created_at=ban_at, updated_at=ban_at,
+            ),
+            # 之后的另一次 active 下发：历史行仍应展示判定当时的 ban 时间
+            IocIndicator(
+                ioc_type="IP", ioc_value="45.33.21.14",
+                normalized_value="45.33.21.14", status="active",
+                source_type="PATROL", created_at=later_reban, updated_at=later_reban,
+            ),
+        ])
+        db.add(PatrolCandidate(
+            run_id=9, ip_value="45.33.21.14", hits=6,
+            decision="ban_ineffective", decision_reason="封禁未生效",
+            first_seen=ban_at - timedelta(minutes=2),
+            last_seen=ban_at + timedelta(minutes=8),
+            banned_at=ban_at, banned_source="WAF", after_ban_hits=3,
+            after_ban_first_seen=ban_at + timedelta(minutes=5),
+            after_ban_last_seen=ban_at + timedelta(minutes=8),
+            created_at=now,
+        ))
+        db.commit()
+
+        stats = ban_layers.collect(db, 7)
+        row = next(r for r in stats["ineffective_ips"] if r["ip"] == "45.33.21.14")
+
+        assert row["hits"] == 3                 # 只算封后命中，不是窗口总命中 6
+        assert row["hits_total"] == 3
+        assert row["ban_at"] == ban_at.isoformat() + "Z"
+        assert row["ban_source"] == "WAF"
+        assert row["ban_source_label"] == "WAF 阻断"
+        assert row["first_seen"] == (ban_at + timedelta(minutes=5)).isoformat() + "Z"
+        assert row["after_ban_seconds"] == 300
+        assert row["after_ban_minutes"] == 5
+        assert "封后仍命中 3 次" in row["reason"]
+        assert row["ban_records"] == 2          # 黑名单流水 2 条（含后来那次）
+
+
+def test_build_candidates_records_each_hit_time():
+    """候选必须带逐条命中时间，否则 apply_gates 无法按封禁时刻切分封前/封后。"""
+    now = utcnow()
+    items = [{
+        "src_ip": "45.33.20.95", "_stream": "WAF", "action": "pass",
+        "severity": 4, "dst_ip": "10.0.0.5", "dst_port": "80",
+        "r_url": f"/admin/p{i}",
+        "timestamp": (now - timedelta(minutes=3 - i)).isoformat() + "Z",
+    } for i in range(3)]
+    candidates, _ = patrol.build_candidates(items, now)
+    candidate = next(c for c in candidates if c.ip == "45.33.20.95")
+    assert candidate.hits == 3
+    assert len(candidate.hit_times) == 3
+    assert sorted(candidate.hit_times) == candidate.hit_times
 
 
 def test_ineffective_payload_carries_ban_time():
@@ -271,6 +402,29 @@ def test_ineffective_payload_carries_ban_time():
     assert payload["first_seen"] == "2026-12-07T12:03:00Z"
     assert payload["reason"].startswith("已由WAF 阻断封禁")   # 不带钟面时间
     assert "12:00" not in payload["reason"]
+
+
+def test_ineffective_payload_uses_post_ban_window():
+    """封后命中数与封后首末时间优先于窗口整体 first/last。"""
+    banned = datetime(2026, 12, 7, 12, 0, 0)
+    candidate = Candidate(
+        ip="45.33.21.15", hits=6, decision="ban_ineffective",
+        banned_at=banned, banned_source="WAF",
+        first_seen=banned - timedelta(minutes=2),
+        last_seen=banned + timedelta(minutes=9),
+        after_ban_hits=3,
+        after_ban_first_seen=banned + timedelta(minutes=7),
+        after_ban_last_seen=banned + timedelta(minutes=9),
+    )
+
+    payload = patrol._ineffective_payload(candidate)
+
+    assert payload["hits"] == 3
+    assert payload["hits_window"] == 6
+    assert payload["first_seen"] == "2026-12-07T12:07:00Z"
+    assert payload["last_seen"] == "2026-12-07T12:09:00Z"
+    assert payload["after_ban_seconds"] == 420
+    assert "封后仍命中 3 次" in payload["reason"]
 
 
 def test_ban_layers_ineffective_keeps_ban_time_after_expiry(client):

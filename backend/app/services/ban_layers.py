@@ -14,8 +14,9 @@
 
 - ``second_layer_unique_ips``：第一层没封、由巡检补上的 IP 数——这就是第二层的
   净增量，也是检测率从 70% 往上抬的那部分；
-- ``ineffective_count``：已封但窗口内仍在命中的 IP 数——封禁没落到真正产生日志
-  的设备（封错设备 / 规则未覆盖 / 设备侧仍是观察模式），属于比"漏封"更隐蔽的缺口。
+- ``ineffective_count``：已封但**封禁下发后**窗口内仍在命中的 IP 数——封禁没落到
+  真正产生日志的设备（封错设备 / 规则未覆盖 / 设备侧仍是观察模式），属于比"漏封"
+  更隐蔽的缺口。封前记录（告警先到、封禁后到）不算。
 """
 from __future__ import annotations
 
@@ -103,10 +104,16 @@ def collect(db: Session, days: int = 7) -> dict[str, Any]:
 
     ineffective: list[dict[str, Any]] = []
     by_ip: dict[str, dict[str, Any]] = {}
-    for ip_value, hits, reason, created, first_seen, last_seen in db.execute(
+    for (ip_value, hits, reason, created, first_seen, last_seen,
+         cand_banned_at, cand_banned_source, after_ban_hits,
+         after_ban_first, after_ban_last) in db.execute(
         select(PatrolCandidate.ip_value, PatrolCandidate.hits,
                PatrolCandidate.decision_reason, PatrolCandidate.created_at,
-               PatrolCandidate.first_seen, PatrolCandidate.last_seen)
+               PatrolCandidate.first_seen, PatrolCandidate.last_seen,
+               PatrolCandidate.banned_at, PatrolCandidate.banned_source,
+               PatrolCandidate.after_ban_hits,
+               PatrolCandidate.after_ban_first_seen,
+               PatrolCandidate.after_ban_last_seen)
         .where(
             PatrolCandidate.decision == "ban_ineffective",
             PatrolCandidate.created_at >= since,
@@ -114,14 +121,20 @@ def collect(db: Session, days: int = 7) -> dict[str, Any]:
         .order_by(PatrolCandidate.created_at.desc(), PatrolCandidate.id.desc())
         .limit(2000)
     ).all():
+        # 新逻辑落库的行带封后命中数/封后首末时间（按 banned_at 切分过）；
+        # 旧行这些列为空，只能按整轮 first/last 兜底，后面再过滤不可证实的。
+        is_new = after_ban_hits is not None or cand_banned_at is not None
+        eff_hits = int(after_ban_hits) if after_ban_hits is not None else int(hits or 0)
+        eff_first = after_ban_first if after_ban_first is not None else first_seen
+        eff_last = after_ban_last if after_ban_last is not None else last_seen
         item = by_ip.get(ip_value)
         if item is None:
             # 同一 IP 可能连续多轮被判「已封仍命中」：首行为最新一轮（desc 排序），
             # 明细按 IP 去重，但轮数/累计命中要累加——只报最后一次会低估持续性。
             item = {
                 "ip": ip_value,
-                "hits": int(hits or 0),          # 最新一轮的窗口命中数
-                "hits_total": 0,                 # 窗口期内累计命中
+                "hits": eff_hits,                # 最新一轮的封后命中数
+                "hits_total": 0,                 # 窗口期内累计封后命中
                 "rounds": 0,                     # 被判「未生效」的轮数
                 "reason": reason,
                 "round_at": _iso(created),       # 最近一次判定时间
@@ -129,15 +142,25 @@ def collect(db: Session, days: int = 7) -> dict[str, Any]:
                 "last_seen": None,               # 最近一次再出现
                 "_first": None,
                 "_last": None,
+                "_ban_at": cand_banned_at,
+                "_ban_source": (str(cand_banned_source).upper()
+                                if cand_banned_source else None),
+                "_legacy": not is_new,
             }
             by_ip[ip_value] = item
             ineffective.append(item)
+        if is_new:
+            item["_legacy"] = False
+        if cand_banned_at is not None and item["_ban_at"] is None:
+            item["_ban_at"] = cand_banned_at
+        if cand_banned_source and not item["_ban_source"]:
+            item["_ban_source"] = str(cand_banned_source).upper()
         item["rounds"] += 1
-        item["hits_total"] += int(hits or 0)
-        if first_seen and (item["_first"] is None or first_seen < item["_first"]):
-            item["_first"] = first_seen
-        if last_seen and (item["_last"] is None or last_seen > item["_last"]):
-            item["_last"] = last_seen
+        item["hits_total"] += eff_hits
+        if eff_first is not None and (item["_first"] is None or eff_first < item["_first"]):
+            item["_first"] = eff_first
+        if eff_last is not None and (item["_last"] is None or eff_last > item["_last"]):
+            item["_last"] = eff_last
 
     # 封禁提交时间：同值不合并的流水表里取最近一条，说明「最后一次是什么时候
     # 下发的」；展示上界用于和 first_seen 对比，判断到底是不是封了还在打。
@@ -168,15 +191,27 @@ def collect(db: Session, days: int = 7) -> dict[str, Any]:
             if status == "active":
                 ban_active_records[value] = ban_active_records.get(value, 0) + 1
 
+    visible: list[dict[str, Any]] = []
     for item in ineffective:
-        ban_source, ban_at = ban_map.get(item["ip"], (None, None))
+        ban_source, fallback_ban_at = ban_map.get(item["ip"], (None, None))
+        ban_at = item.pop("_ban_at") or fallback_ban_at
+        stored_source = item.pop("_ban_source")
+        legacy = item.pop("_legacy", True)
+        # 旧口径落库的行没有逐条时间，无法复核「封后命中 ≥ 阈值」；只有整轮
+        # 日志都晚于封禁时间（first_seen > ban_at）才能确定是封后再次命中。
+        # 封前记录或封前/封后混合的旧行不再报未生效（新行已按 banned_at 切分）。
+        if legacy and ban_at is not None:
+            if item["_first"] is not None and item["_first"] <= ban_at:
+                continue
+            if item["_last"] is not None and item["_last"] <= ban_at:
+                continue
+        ban_source = stored_source or ((str(ban_source).upper()) if ban_source else None)
         item["first_seen"] = _iso(item["_first"])
         item["last_seen"] = _iso(item["_last"])
         item["ban_at"] = _iso(ban_at)
-        item["ban_source"] = (ban_source or "").upper() or None
+        item["ban_source"] = ban_source
         item["ban_source_label"] = (
-            SOURCE_LABELS.get(item["ban_source"], item["ban_source"])
-            if item["ban_source"] else None
+            SOURCE_LABELS.get(ban_source, ban_source) if ban_source else None
         )
         # 黑名单记录条数（含已到期/被拦截），与黑名单列表逐条对得上
         item["ban_records"] = ban_records.get(item["ip"], 0)
@@ -194,10 +229,12 @@ def collect(db: Session, days: int = 7) -> dict[str, Any]:
         if item["ban_source_label"]:
             item["reason"] = (
                 f"已由{item['ban_source_label']}封禁，"
-                f"本轮仍命中 {item['hits']} 次：封禁未生效"
+                f"封后仍命中 {item['hits']} 次：封禁未生效"
             )
         item.pop("_first", None)
         item.pop("_last", None)
+        visible.append(item)
+    ineffective = visible
 
     others = [b for k, b in buckets.items()
               if k not in FIRST_LAYER_SOURCES and k not in SECOND_LAYER_SOURCES]
@@ -215,7 +252,8 @@ def collect(db: Session, days: int = 7) -> dict[str, Any]:
         "second_layer_increment_share": _pct(len(second_unique), len(union)),
         "other_sources": sorted(others, key=lambda b: -b["records"]),
         "decisions": decisions,
-        "ineffective_count": decisions.get("ban_ineffective", 0),
+        # 只统计实际展示的「封后仍命中」记录（旧口径混入的封前记录不再计入）
+        "ineffective_count": sum(item["rounds"] for item in ineffective),
         "ineffective_ip_count": len(ineffective),
         "ineffective_ips": ineffective[:50],
         "note": "第一层=Graylog 告警通道自动封禁（IPS/WAF/ZTNA/NTA 等来源）；"

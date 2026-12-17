@@ -118,7 +118,13 @@ def _create_missing_tables() -> None:
     # 列不存在则 INSERT 报错），所以必须与模型同步补
     ensure_columns(engine, "patrol_candidate",
                    {"history": "JSON NULL", "samples": "JSON NULL",
-                    "evidence": "JSON NULL"})
+                    "evidence": "JSON NULL",
+                    # 封禁未生效按封后日志判定：落库判定当时的 ban 时间与封后命中证据
+                    "banned_at": "DATETIME(3) NULL",
+                    "banned_source": "VARCHAR(32) NULL",
+                    "after_ban_hits": "INT NULL",
+                    "after_ban_first_seen": "DATETIME(3) NULL",
+                    "after_ban_last_seen": "DATETIME(3) NULL"})
     # 执行流水：缺列时「进度」整块不可见（且 running 状态的 run 无法落步骤）
     ensure_columns(engine, "patrol_run", {"steps": "JSON NULL"})
     # 设备台账二级平台 / 三级入口：老库补列，缺列时概览读不到子分类（回退为未识别）

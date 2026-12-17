@@ -11,6 +11,14 @@
   前端配置表单同步更新；已保存的旧 `waf_observed.hits` 配置在读取时自动忽略并回落新默认。
 
 ### 修复
+- **封禁未生效逻辑纠正（封前记录不再算命中）**：原先阈值用窗口总命中数、时间线用整轮
+  `first_seen`，封前记录（告警先到、封禁后到）也凑阈值并导致明细显示「封后首次出现
+  14:39:34 / 封前 2 分钟」这类负间隔，实测误报 `162.243.23.150`、`114.80.200.131`。
+  现在逐条日志按封禁下发时间切分：只有**严格晚于**生效封禁时间的命中才计数，且需达到
+  `ineffective_hits`（默认 3）才判 `ban_ineffective`；同一 IP 多条 active 流水统一取
+  最近一次下发（判定与展示同排序）。判定当时的 `banned_at/banned_source/after_ban_*`
+  落库（`patrol_candidate` 新列，自动迁移 + `sql/migrate_20261217_patrol_after_ban.sql`），
+  后续重封不改写历史行；旧口径落库无法证明封后命中的行不再列出/计数。
 - **LBA 用户详情域名恒空（抢列映射）**：真机零信任流 `field_mapping` 里配了
   `dst_ip → dst_domain`，请求列与 Graylog 原始记录里 `dst_domain` 都有值（100/100），
   但 `_apply_field_mapping` 反写时把 `dst_domain` 这列 `pop` 进 `dst_ip`，契约字段
