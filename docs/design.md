@@ -223,8 +223,8 @@ Graylog 原始列 → ① field_mapping(平台字段→厂商列, 页面可配)
 |---|---|---|
 | ips_observed | IPS 告警未阻断（多点/高频） | 动作=observe/audit 且 severity∉(1,2)，**并且** ≥3 目标 IP / ≥4 端口 / ≥3 域名 / 同窗 ≥8 条（任一）；单条告警不判 |
 | waf_observed | WAF 放行/仅记录（多点/多目录） | WAF 动作=observe/pass，**并且** 目标 IP / 端口 / 域名 / 不同 URL 数（默认 3）任一达标；单条不判 |
-| waf_reject | WAF 拒绝高频 | 同 IP REJECT ≥ 5 |
-| bruteforce_login | 登录爆破 | 同 IP 登录页 REJECT ≥ 10 |
+| waf_reject | WAF 拒绝高频 | 同 IP REJECT ≥ 5；证据列 URL 数 / 目标数并逐条 `URL → 目标 IP（域名）` |
+| bruteforce_login | 登录爆破 | 同 IP 登录页 REJECT ≥ 10；证据同上，列登录页 URL 与目标 |
 | waf_spoofed | WAF 伪造源 IP | XFF 链尾 ≠ 直连 L3 |
 | high_freq | 高频访问 | 同 IP 日志条数 ≥ 50 |
 | multi_stream | 跨流命中 | 同 IP 出现在 ≥ 2 条告警类流 |

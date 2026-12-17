@@ -196,6 +196,83 @@ def test_waf_reject_and_bruteforce_login():
     assert all("waf_reject" not in c.rule_counts for c in candidates)
 
 
+def test_waf_reject_evidence_lists_url_and_target():
+    """waf_reject 证据贴出被拒 URL 与目标 IP/域名，不再只给「x 次 REJECT · 无样本」。"""
+    now = utcnow()
+    # 同一路径换参数只算 1 个 URL；目标是同一台（IP:端口 + 域名）
+    items = [
+        _waf("45.33.20.40", url=f"/admin/login?u={i}",
+             extra={"dst_ip": "10.0.0.8", "dst_port": "443",
+                    "dst_domain": "oa.example.com"}, i=i)
+        for i in range(5)
+    ]
+    candidates, _ = patrol.build_candidates(items, now)
+    ev = candidates[0].evidence["waf_reject"]
+    assert ev[0] == "窗口内 5 次 REJECT · 1 个 URL · 1 个目标"
+    assert ev[1] == "/admin/login?u=0 → 10.0.0.8:443（oa.example.com）"
+    assert len(ev) <= 4
+    assert all("无样本" not in line for line in ev)
+
+
+def test_waf_reject_evidence_distinct_counts_and_no_url_fallback():
+    """不同路径/不同目标分别计数并列样本；设备不给 URL 时仍贴目标 IP / 域名。"""
+    now = utcnow()
+    items = [
+        _waf("45.33.20.41", url="/a",
+             extra={"dst_ip": "10.0.0.8", "dst_domain": "oa.example.com"}, i=i)
+        for i in range(3)
+    ] + [
+        _waf("45.33.20.41", url="/b",
+             extra={"dst_ip": "10.0.0.9", "dst_domain": "biz.example.com"}, i=10 + i)
+        for i in range(2)
+    ]
+    candidates, _ = patrol.build_candidates(items, now)
+    ev = candidates[0].evidence["waf_reject"]
+    assert ev[0] == "窗口内 5 次 REJECT · 2 个 URL · 2 个目标"
+    assert "/a → 10.0.0.8（oa.example.com）" in ev
+    assert "/b → 10.0.0.9（biz.example.com）" in ev
+
+    no_url = [
+        _waf("45.33.20.42", url=None,
+             extra={"dst_ip": "10.0.0.8", "dst_domain": "oa.example.com"}, i=i)
+        for i in range(5)
+    ]
+    candidates, _ = patrol.build_candidates(no_url, now)
+    ev = candidates[0].evidence["waf_reject"]
+    assert ev[0] == "窗口内 5 次 REJECT · 1 个目标"
+    assert ev[1] == "（无 URL）→ 10.0.0.8（oa.example.com）"
+
+
+def test_bruteforce_login_evidence_lists_url_and_target():
+    """登录爆破同样贴出登录页 URL 与目标，而不是「无样本」。"""
+    now = utcnow()
+    items = [
+        _waf("45.33.20.43", url="/portal/login.jsp",
+             extra={"dst_ip": "10.0.0.7", "dst_domain": "sso.example.com"}, i=i)
+        for i in range(10)
+    ]
+    candidates, _ = patrol.build_candidates(items, now)
+    ev = candidates[0].evidence["bruteforce_login"]
+    assert ev[0] == "窗口内 10 次登录页 REJECT · 1 个 URL · 1 个目标"
+    assert ev[1] == "/portal/login.jsp → 10.0.0.7（sso.example.com）"
+
+
+def test_reject_evidence_keeps_target_within_note_limit():
+    """超长 URL 截断后仍要保住目标：单条证据上限 120 字不能把目标截掉。"""
+    now = utcnow()
+    long_url = "/" + "a" * 200
+    items = [
+        _waf("45.33.20.44", url=long_url,
+             extra={"dst_ip": "10.0.0.8", "dst_port": "8443",
+                    "dst_domain": "oa.example.com"}, i=i)
+        for i in range(5)
+    ]
+    candidates, _ = patrol.build_candidates(items, now)
+    line = candidates[0].evidence["waf_reject"][1]
+    assert len(line) <= 120
+    assert "10.0.0.8:8443（oa.example.com）" in line
+
+
 def test_derive_ip_layers():
     """三层 IP 派生：各存各的、XFF 取链尾、缺字段留空、src_ip 主判定不变。"""
     # WAF 场景：src_ip + source_ip(L3) + XFF 链并存

@@ -245,7 +245,7 @@ def normalize_action(value: str, value_map: dict[str, str] | None = None) -> str
 RULES: dict[str, tuple[str, int, str]] = {
     "ips_observed": ("IPS 告警未阻断（多点/高频）", 3, "IPS 只告警未阻断，且攻击已铺开（多目标 IP / 多端口 / 多域名）或高频持续。单条告警不算——IPS 本身有误报"),
     "waf_observed": ("WAF 放行/仅记录（多点/多目录）", 2, "WAF 对攻击请求放行或仅记录，且已铺开（多目标 IP / 多端口 / 多域名 / 多个不同 URL——目录扫描）。单条不算——WAF 同样有误报"),
-    "waf_reject": ("WAF 拒绝高频", 3, "同一 IP 窗口内被 WAF 多次 REJECT，建议拉黑"),
+    "waf_reject": ("WAF 拒绝高频", 3, "同一 IP 窗口内被 WAF 多次 REJECT；证据列出被拒 URL 与目标 IP/域名，确认是持续攻击再封禁"),
     "bruteforce_login": ("登录爆破", 3, "同一 IP 高频访问登录页被 WAF 拒绝"),
     "waf_spoofed": ("WAF 伪造源 IP", 2, "XForwardedFor 与来源 IP 不一致，疑似伪造"),
     "high_freq": ("高频访问", 2, "窗口内同源日志条数超过阈值"),
@@ -335,6 +335,9 @@ ACCOUNT_SCOPE_LABEL = "访问类日志"
 HIGH_FREQ_THRESHOLD = 50   # 同一 IP 在本窗口内的日志条数
 WAF_REJECT_THRESHOLD = 5   # 同一 IP 窗口内 WAF REJECT 次数
 BRUTE_LOGIN_THRESHOLD = 10 # 同一 IP 窗口内登录页 REJECT 次数
+# 单条规则留几条 REJECT 样本（url → 目标）。多了页面也不是给人看的，样本
+# 只用于值班员判断「打的是不是同一处、要不要封」。
+REJECT_SAMPLE_LIMIT = 6
 MAX_CANDIDATES = 200       # 单轮最多落库的候选 IP，防止异常日志把表撑爆
 
 # ---- URL 扫描特征阈值：判「形状」而不是判单条路径 ----
@@ -993,10 +996,16 @@ class Candidate:
     payload_hits: list[Any] = field(default_factory=list)
     # CVE 专属利用特征命中（url_exploit.ExploitHit）：单条即判，同样去重留 10 条。
     exploit_hits: list[Any] = field(default_factory=list)
-    # 计数型规则的代表性 URL：waf_reject / bruteforce_login 只在阈值达标时
-    # 才成为规则，那时循环已经走完了，所以要在当时留一个样本。
-    waf_example: str = ""
-    brute_example: str = ""
+    # WAF REJECT 证据（waf_reject / bruteforce_login 达阈值才成规则，循环里先攒）：
+    # 原来只留一个「首次 URL」，设备没带 URL 就只剩「无样本」——值班员看不到打的
+    # 是哪个 URL、落到哪台目标，没法判断该不该封。现在记去重 URL 数、去重目标数
+    # 和样本「URL → 目标 IP:端口（域名）」。
+    waf_reject_urls: set[str] = field(default_factory=set)
+    waf_reject_targets: set[str] = field(default_factory=set)
+    waf_reject_samples: list[tuple[str, str, str]] = field(default_factory=list)
+    brute_login_urls: set[str] = field(default_factory=set)
+    brute_login_targets: set[str] = field(default_factory=set)
+    brute_login_samples: list[tuple[str, str, str]] = field(default_factory=list)
     decision: str = "would_block"
     decision_reason: str = ""
     # 「已封仍命中」时要能对比时间：封禁什么时候下发、封后日志什么时候又出现。
@@ -1258,6 +1267,84 @@ def _collect_shape(candidate: Candidate, key: str, record: dict[str, Any],
         candidate.note(key, f"{rule_name or '未给规则名'} · action={action} · {target}")
 
 
+def _reject_dest(record: dict[str, Any]) -> tuple[str, str]:
+    """取一条 WAF REJECT 的目标：``(目标 IP[:端口], 域名)``，缺就给空串。"""
+    dst_ip = str(_first(record, FIELD_ALIASES["dst_ip"]) or "").strip()
+    dst_port = str(_first(record, FIELD_ALIASES["dst_port"]) or "").strip()
+    target = f"{dst_ip}:{dst_port}" if dst_ip and dst_port else dst_ip
+    domain = str(_first(record, FIELD_ALIASES["domain"]) or "").strip().lower()
+    return target[:48], domain[:64]
+
+
+def _collect_reject(candidate: Candidate, key: str, url: str,
+                    record: dict[str, Any]) -> None:
+    """攒一条 WAF REJECT 的证据：去重 URL 数、去重目标数、样本（URL → 目标）。
+
+    按「归一化路径 + 目标 + 域名」去重：同一路径换参数不占多个样本位；
+    样本最多 ``REJECT_SAMPLE_LIMIT`` 条，超出只计数。
+    """
+    dest, domain = _reject_dest(record)
+    if key == "waf_reject":
+        urls, targets, samples = (candidate.waf_reject_urls,
+                                  candidate.waf_reject_targets,
+                                  candidate.waf_reject_samples)
+    else:
+        urls, targets, samples = (candidate.brute_login_urls,
+                                  candidate.brute_login_targets,
+                                  candidate.brute_login_samples)
+    shown = " ".join(str(url or "").split())[:160]
+    path = url_probe.normalize_path(shown) if shown else ""
+    if path:
+        urls.add(path)
+    if dest or domain:
+        targets.add(f"{dest}|{domain}")
+    if len(samples) >= REJECT_SAMPLE_LIMIT:
+        return
+    for old_url, old_dest, old_domain in samples:
+        old_path = url_probe.normalize_path(old_url) if old_url else ""
+        if old_path == path and old_dest == dest and old_domain == domain:
+            return
+    samples.append((shown, dest, domain))
+
+
+def _reject_sample_text(url: str, dest: str, domain: str, limit: int = 120) -> str:
+    """一条 REJECT 证据的展示串：``URL → 目标 IP:端口（域名）``，总长不超 120。
+
+    单条证据被 ``Candidate.note`` 截断到 120 字，URL 一长就会把目标截掉——
+    所以这里按预算先缩 URL / 域名，保证「URL + 目标」两段都留得住。
+    """
+    shown_url = url if len(url) <= 56 else url[:55] + "…"
+    shown_target = dest if len(dest) <= 24 else dest[:23] + "…"
+    shown_domain = domain if len(domain) <= 30 else domain[:29] + "…"
+    where = shown_target
+    if shown_domain:
+        where = f"{where}（{shown_domain}）" if where else f"域名 {shown_domain}"
+    if shown_url and where:
+        text = f"{shown_url} → {where}"
+    elif shown_url:
+        text = shown_url
+    elif where:
+        text = f"（无 URL）→ {where}"
+    else:
+        text = "（该条日志未带 URL / 目标 IP / 域名）"
+    return text[:limit]
+
+
+def _reject_evidence(total: int, label: str, urls: set[str], targets: set[str],
+                     samples: list[tuple[str, str, str]]) -> list[str]:
+    """REJECT 规则的整组证据：首行次数与铺开程度，其后逐条 URL → 目标。"""
+    head = f"窗口内 {total} 次{label}"
+    if urls:
+        head += f" · {len(urls)} 个 URL"
+    if targets:
+        head += f" · {len(targets)} 个目标"
+    lines = [head]
+    lines.extend(_reject_sample_text(u, d, dom) for u, d, dom in samples)
+    if len(lines) == 1:
+        lines.append("日志未带 URL / 目标 IP / 域名（设备缺列或字段映射没接上）")
+    return lines
+
+
 def _settle_shape(candidate: Candidate, key: str,
                   thresholds: dict[str, dict[str, int]] | None = None) -> None:
     """循环后结算形状规则：四个维度取「或」，任一铺开才成为规则。
@@ -1479,12 +1566,10 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                 _collect_shape(candidate, "waf_observed", record, rule_name, action)
             elif action == "reject":
                 candidate.waf_rejects += 1
-                if not candidate.waf_example and url_value:
-                    candidate.waf_example = url_value[:120]
+                _collect_reject(candidate, "waf_reject", full_url, record)
                 if "login" in url_value.lower():
                     candidate.brute_logins += 1
-                    if not candidate.brute_example and url_value:
-                        candidate.brute_example = url_value[:120]
+                    _collect_reject(candidate, "bruteforce_login", full_url, record)
             xff = _first(record, ip_verdict.xff_aliases())
             # 伪造判定统一到研判层：ip_verdict 已给出 xff_conflict（L3 公网 + XFF
             # 声明了别的公网 IP）时直接采信；没有研判字段（旧记录/未跑判定）才
@@ -1563,10 +1648,18 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         # 计数型规则：达阈值才升级，计数值写进 rule_counts 供告警详情展示
         if candidate.waf_rejects >= WAF_REJECT_THRESHOLD:
             candidate.rule_counts["waf_reject"] = candidate.waf_rejects
-            candidate.note("waf_reject", f"{candidate.waf_rejects} 次 REJECT · {candidate.waf_example or '无样本'}")
+            for line in _reject_evidence(
+                    candidate.waf_rejects, " REJECT",
+                    candidate.waf_reject_urls, candidate.waf_reject_targets,
+                    candidate.waf_reject_samples):
+                candidate.note("waf_reject", line, limit=4)
         if candidate.brute_logins >= BRUTE_LOGIN_THRESHOLD:
             candidate.rule_counts["bruteforce_login"] = candidate.brute_logins
-            candidate.note("bruteforce_login", f"{candidate.brute_logins} 次登录页 REJECT · {candidate.brute_example or '无样本'}")
+            for line in _reject_evidence(
+                    candidate.brute_logins, "登录页 REJECT",
+                    candidate.brute_login_urls, candidate.brute_login_targets,
+                    candidate.brute_login_samples):
+                candidate.note("bruteforce_login", line, limit=4)
         if candidate.spoofed:
             candidate.add_rule("waf_spoofed")
         # IPS / WAF「有告警但没拦」：四个维度取「或」——横向、端口扫描、多站点、
