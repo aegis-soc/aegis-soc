@@ -881,3 +881,66 @@ class AiCallLog(Base):
     reply_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class ThreatDomain(Base):
+    """恶意域名台账（微步 IPS 出向 DNS 告警等）：只备查，不进封禁链路。
+
+    与 ``ioc_indicator(ioc_type=DOMAIN)`` 刻意分开：那张表是「封禁口径」，
+    active 记录会自动生成设备任务并带过期时间；这里的域名只是**发现记录**，
+    不产生任何任务、不过期，按域名去重累计首次/最近出现与命中次数。
+    """
+    __tablename__ = "threat_domain"
+    __table_args__ = (
+        UniqueConstraint("domain", name="uk_threat_domain"),
+        Index("idx_threat_domain_last_seen", "last_seen"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    domain: Mapped[str] = mapped_column(String(255), nullable=False)
+    # 威胁分类原值（如「黑产团伙」），同域名多种分类用英文逗号拼接，便于直接展示与 LIKE 筛选
+    threat_names: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    app_name: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    hit_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    first_seen: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_seen: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_src_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_label: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    sample: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class ThreatDomainSetting(Base):
+    """恶意域名清单的采集配置 + 增量水位（单行，id=1）。
+
+    配置与状态同行：只有一个采集器、一条流，拆两张表只会多一次 JOIN/查询。
+    改配置时只更新配置列，采集状态列由采集器单独写，互不覆盖（保存时重置
+    ``cursor_end`` 仅在切换数据源/stream/查询时才做，避免换源后按旧水位跳过日志）。
+    """
+    __tablename__ = "threat_domain_setting"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    enabled: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1)
+    # 复用已有数据源（ips/waf/ztna/nta）的 stream_id；也可用 stream_id 显式覆盖
+    source_code: Mapped[str] = mapped_column(String(16), nullable=False, default="ips")
+    stream_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    query: Mapped[str] = mapped_column(String(255), nullable=False, default="onesig_app_name:dns")
+    domain_field: Mapped[str] = mapped_column(String(64), nullable=False, default="onesig_object")
+    threat_field: Mapped[str] = mapped_column(String(64), nullable=False, default="onesig_threat_name")
+    app_field: Mapped[str] = mapped_column(String(64), nullable=False, default="onesig_app_name")
+    src_ip_field: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    source_label: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    interval_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=300)
+    backfill_days: Mapped[int] = mapped_column(Integer, nullable=False, default=7)
+    record_src_ip: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1)
+    # 采集状态
+    cursor_end: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    last_message: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    last_fetched: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_new: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_changed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)

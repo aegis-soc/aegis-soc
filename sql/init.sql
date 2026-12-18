@@ -671,3 +671,49 @@ CREATE TABLE IF NOT EXISTS `ai_call_log` (
   KEY `idx_ai_call_created` (`created_at`),
   KEY `idx_ai_call_purpose` (`purpose`, `created_at`)
 ) ENGINE=InnoDB COMMENT='AI 外发审计';
+
+-- 恶意域名台账（微步 IPS 出向 DNS 威胁等）：只备查、不封禁，按域名去重累计
+CREATE TABLE IF NOT EXISTS `threat_domain` (
+  `id`           BIGINT       NOT NULL AUTO_INCREMENT,
+  `domain`       VARCHAR(255) NOT NULL COMMENT '归一后的域名（onesig_object）',
+  `threat_names` VARCHAR(255) NULL COMMENT '威胁分类（onesig_threat_name，多值逗号拼接）',
+  `app_name`     VARCHAR(32)  NULL COMMENT '威胁类型（onesig_app_name，如 dns）',
+  `hit_count`    INT          NOT NULL DEFAULT 0,
+  `first_seen`   DATETIME     NULL,
+  `last_seen`    DATETIME     NULL,
+  `last_src_ip`  VARCHAR(64)  NULL COMMENT '出向日志里的客户端来源 IP',
+  `source_label` VARCHAR(128) NULL COMMENT '来源展示名，如 微步 IPS · 出向',
+  `sample`       JSON         NULL COMMENT '最近一次命中的原始字段摘录（证据）',
+  `created_at`   DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updated_at`   DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_threat_domain` (`domain`),
+  KEY `idx_threat_domain_last_seen` (`last_seen`)
+) ENGINE=InnoDB COMMENT='恶意域名台账（只备查不封禁）';
+
+-- 恶意域名采集配置 + 增量水位（单行）：复用已有数据源的 stream_id，用自己的 query/列名
+CREATE TABLE IF NOT EXISTS `threat_domain_setting` (
+  `id`               TINYINT      NOT NULL DEFAULT 1,
+  `enabled`          TINYINT      NOT NULL DEFAULT 1,
+  `source_code`      VARCHAR(16)  NOT NULL DEFAULT 'ips',
+  `stream_id`        VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '留空=取 source_code 对应数据源的 stream_id',
+  `query`            VARCHAR(255) NOT NULL DEFAULT 'onesig_app_name:dns',
+  `domain_field`     VARCHAR(64)  NOT NULL DEFAULT 'onesig_object',
+  `threat_field`     VARCHAR(64)  NOT NULL DEFAULT 'onesig_threat_name',
+  `app_field`        VARCHAR(64)  NOT NULL DEFAULT 'onesig_app_name',
+  `src_ip_field`     VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '留空=按常见来源 IP 列自动取',
+  `source_label`     VARCHAR(128) NOT NULL DEFAULT '' COMMENT '清单「来源」展示名，留空=数据源 label',
+  `interval_seconds` INT          NOT NULL DEFAULT 300,
+  `backfill_days`    INT          NOT NULL DEFAULT 7,
+  `record_src_ip`    TINYINT      NOT NULL DEFAULT 1,
+  `cursor_end`       DATETIME     NULL COMMENT '已处理到的窗口终点（增量水位）',
+  `last_run_at`      DATETIME     NULL,
+  `last_status`      VARCHAR(16)  NULL COMMENT 'ok / error / skipped',
+  `last_message`     VARCHAR(255) NULL,
+  `last_fetched`     INT          NOT NULL DEFAULT 0,
+  `last_new`         INT          NOT NULL DEFAULT 0,
+  `last_changed`     INT          NOT NULL DEFAULT 0,
+  `updated_by`       VARCHAR(64)  NULL,
+  `updated_at`       DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB COMMENT='恶意域名采集配置与增量水位';

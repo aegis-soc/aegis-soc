@@ -206,6 +206,19 @@ RBAC 角色：
 「AI 接入」页的「接入配置」表单复用 `/system/config` 与 `/system/config/ai/test`，
 写入需要 `system:*`，读取状态仍只需 `inspection:read`。
 
+### 恶意域名清单（只备查，不封禁）
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/threat-domains` | `inspection:read` | 域名台账（`page`/`page_size`/`keyword`/`threat`），按最近命中倒序 |
+| GET | `/threat-domains/overview` | `inspection:read` | 总数、24h 新增、威胁分类分布、最近一次采集结果 |
+| GET | `/threat-domains/export` | `inspection:read` | 按筛选导出 CSV（UTF-8 BOM） |
+| GET | `/threat-domains/config` | `inspection:read` | 采集设置 + 生效 `stream_id` + 可选数据源 |
+| PUT | `/threat-domains/config` | `system:*` | 保存采集设置；切换数据源/stream/查询会清空增量水位 |
+| POST | `/threat-domains/collect?backfill_days=` | `inspection:run` | 立即采集；带 `backfill_days` 强制回填（重复回填会重复累计命中次数） |
+
+口径、表结构与排错见 `threat-domain-ledger.md`。**不建 IOC、不生成任务、不写黑名单。**
+
 ## 4. 关键业务规则（调用方需知）
 
 1. **白名单优先**：命中白名单的地址一律豁免，手动加入黑名单返回 `403`；

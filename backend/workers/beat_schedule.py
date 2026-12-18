@@ -45,6 +45,13 @@ def build_beat_schedule() -> dict[str, Any]:
             "schedule": 300.0,
             "options": {"queue": "aegis"},
         },
+        # 恶意域名清单采集：每分钟唤醒，间隔由页面配置（默认 300s）决定，
+        # 与巡检一样「改配置无需重启 Beat」；只备查、不封禁
+        "threat-domain-collect-every-minute": {
+            "task": "aegis.run_threat_domain_collect",
+            "schedule": 60.0,
+            "options": {"queue": "aegis"},
+        },
         # 小时预聚合表保留策略：每天 03:17 删除保留期外的历史桶（默认 45 天，
         # 覆盖 30 天查询窗口）；0 天 = 永久保留，任务内部自行跳过
         "cleanup-hourly-tables-daily": {

@@ -268,6 +268,21 @@ def run_edge_collect_task() -> dict[str, Any]:
         db.close()
 
 
+@celery_app.task(name="aegis.run_threat_domain_collect")
+def run_threat_domain_collect_task() -> dict[str, Any]:
+    """恶意域名清单采集：Beat 每分钟唤醒，真正是否跑由页面配置的开关与间隔决定。
+
+    只读台账，不建 IOC、不下发任务；MCP 失败不推进水位，下轮自动重试同段。
+    """
+    from app.services.threat_domains import run_collect
+
+    db = SessionLocal()
+    try:
+        return run_collect(db, trigger="cron", operator="celery")
+    finally:
+        db.close()
+
+
 @celery_app.task(name="aegis.cleanup_hourly")
 def cleanup_hourly_task() -> dict[str, Any]:
     """小时预聚合表保留策略：Beat 每天清理一次，删除保留期外的历史桶。

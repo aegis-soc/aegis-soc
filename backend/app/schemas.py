@@ -735,3 +735,21 @@ class ChatAskOut(BaseModel):
 class ChatCatalogOut(BaseModel):
     sources: list[dict[str, Any]] = Field(default_factory=list)
     suggestions: list[str] = Field(default_factory=list)
+
+
+# ---------------- 恶意域名清单（只备查，不封禁） ----------------
+class ThreatDomainConfigIn(BaseModel):
+    """采集设置；字段都可选，未传的保持原值。"""
+
+    enabled: bool | None = None
+    source_code: str | None = Field(default=None, max_length=16)
+    stream_id: str | None = Field(default=None, max_length=64)
+    query: str | None = Field(default=None, max_length=255)
+    domain_field: str | None = Field(default=None, max_length=64)
+    threat_field: str | None = Field(default=None, max_length=64)
+    app_field: str | None = Field(default=None, max_length=64)
+    src_ip_field: str | None = Field(default=None, max_length=64)
+    source_label: str | None = Field(default=None, max_length=128)
+    interval_seconds: int | None = Field(default=None, ge=60, le=86400)
+    backfill_days: int | None = Field(default=None, ge=0, le=90)
+    record_src_ip: bool | None = None

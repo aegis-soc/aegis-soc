@@ -13,6 +13,7 @@ export default {
   wafAnalysis: 'WAF log analysis',
   situAnalysis: 'Situational awareness',
   patrol: 'Log inspection',
+  threatDomains: 'Malicious domains',
   inspections: 'AI inspection',
   chat: 'AI assistant',
   aiGateway: 'AI access',

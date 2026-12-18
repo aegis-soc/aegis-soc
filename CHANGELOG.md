@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+### 新功能
+- **恶意域名清单（只备查、不封禁）**：新增「AI 分析 → 恶意域名清单」（`/threat-domains`），
+  把微步 IPS 出向 DNS 威胁日志里的恶意域名定时归档：复用日志巡检的 Graylog MCP 连接与 IPS
+  源的 `stream_id`（不新建数据源、不改巡检取数、不做 Graylog Pipeline 字段归一），按本模块
+  配置的原始列名（默认 `onesig_object` / `onesig_threat_name` / `onesig_app_name`）拉取，
+  按域名去重累计命中次数、首末时间、威胁分类、最近来源 IP 与最近原始记录样本；首轮/回填按天
+  切片、之后按 `cursor_end` 增量，MCP 失败不推进水位下轮重试。新表 `threat_domain` /
+  `threat_domain_setting`（`init.sql`），接口 `/api/v1/threat-domains`（列表/概览/导出/配置/
+  立即采集），Beat 新增 `aegis.run_threat_domain_collect`。全程不建 IOC、不生成任务、不写
+  黑名单表；口径见 `docs/threat-domain-ledger.md`。
+
 ### 规则调整
 - **WAF 拒绝高频 / 登录爆破证据补全**：原先 `waf_reject` / `bruteforce_login` 只留首个 URL，设备没给 URL 时页面仅显示「x 次 REJECT · 无样本」，看不到打的是哪个站点哪条路径，值班员没法判断是否该封。现在证据首行列「窗口次数 · 不同 URL 数 · 不同目标数」，其后逐条列出 `URL → 目标 IP:端口（域名）`（按归一化路径+目标去重，最多 6 条样本、展示 3 条；无 URL 时退化为 `（无 URL）→ 目标`，超长 URL 截断但公式内保住目标字段）；规则说明同步提示按证据确认后再封禁。
 - **WAF 放行/仅记录第 4 维改为「不同 URL 数」**：原先按同窗条数 ≥8 判高频，正常用户/代理

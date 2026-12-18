@@ -110,6 +110,14 @@ export const api = {
   exportIocDomains: (params) => http.get('/ioc/domains/export', { params, responseType: 'blob' }),
   importIocDomains: (formData) => http.post('/ioc/domains/import', formData, { timeout: 120000 }),
 
+  // 恶意域名清单：只备查不封禁（从微步 IPS 出向日志拉取）
+  threatDomains: (params) => http.get('/threat-domains', { params }),
+  threatDomainsOverview: () => http.get('/threat-domains/overview'),
+  threatDomainsExport: (params) => http.get('/threat-domains/export', { params, responseType: 'blob' }),
+  threatDomainConfig: () => http.get('/threat-domains/config'),
+  threatDomainConfigSave: (data) => http.put('/threat-domains/config', data),
+  threatDomainCollect: (params) => http.post('/threat-domains/collect', null, { params, timeout: 120000 }),
+
   whitelist: (params) => http.get('/whitelist/ips', { params }),
   checkWhitelist: (ip) => http.get('/whitelist/ips/check', { params: { ip } }),
   addWhitelist: (data) => http.post('/whitelist/ips', data),

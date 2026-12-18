@@ -14,6 +14,7 @@ const routes = [
       { path: 'analysis/:module', name: 'edge-analysis', component: () => import('../views/EdgeAnalysis.vue'), props: true, meta: { titleKey: 'menu.edgeAnalysis' } },
       { path: 'inspections', name: 'inspections', component: () => import('../views/Inspection.vue'), meta: { titleKey: 'menu.inspections', icon: 'Search' } },
       { path: 'patrol', name: 'patrol', component: () => import('../views/Patrol.vue'), meta: { titleKey: 'menu.patrol', icon: 'Aim' } },
+      { path: 'threat-domains', name: 'threat-domains', component: () => import('../views/ThreatDomains.vue'), meta: { titleKey: 'menu.threatDomains', icon: 'Notebook' } },
       { path: 'chat', name: 'chat', component: () => import('../views/Chat.vue'), meta: { titleKey: 'menu.chat', icon: 'ChatDotRound' } },
       { path: 'ai', name: 'ai-access', component: () => import('../views/AiAnalysis.vue'), meta: { titleKey: 'menu.aiGateway', icon: 'Cpu' } },
       { path: 'alerts', name: 'alerts', component: () => import('../views/Alerts.vue'), meta: { titleKey: 'menu.alerts', icon: 'Bell' } },
