@@ -1,7 +1,13 @@
 export default {
   title: 'AI access',
-  desc: 'This is not a chat with AI — it is what AI sent out. Every model call logs one row: who received it, which field groups were sent, how many characters, how many values were redacted. Configuration stays in environment variables; this page is read-only.',
+  desc: 'This is not a chat with AI — it is what AI sent out. Every model call logs one row: who received it, which field groups were sent, how many characters, how many values were redacted. Administrators can edit the endpoint, key, model and egress level under "Access configuration" below; changes take effect on save.',
   refresh: 'Refresh',
+
+  config: {
+    title: 'Access configuration',
+    desc: 'Changes take effect immediately on save; secrets are encrypted in the database and only the last 4 characters are shown. You can test unsaved values with "Test connection" before saving.',
+    adminOnly: 'Only administrators can edit access configuration (also available under System → Runtime config → AI & callback credentials).',
+  },
 
   card: {
     access: 'Connection',

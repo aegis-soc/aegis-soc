@@ -195,7 +195,7 @@ RBAC 角色：
 | **POST** | **`/system/config/ai/test`** | **测试 AI 接口连通性：`{base_url?, api_key?, model?}` 可传页面上未保存的值，空则用已保存配置。只发一句固定握手语、不带业务数据；返回 `status`（ok/invalid/failed）、`reason`/`advice`、`endpoint`（去 query）、`key_tail`、`reply_preview`、`hints`。失败也写 `ai_call_log` 与审计 `AI_CONNECTION_TEST`，不记 Key** |
 | GET | `/api/healthz` | 健康检查（非 `/api/v1` 前缀） |
 
-### AI 接入（只读）
+### AI 接入（状态与外发记录）
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
@@ -203,6 +203,8 @@ RBAC 角色：
 | GET | `/ai/calls?limit=` | `inspection:read` | 最近外发记录（`limit` 1–200，默认 20），含 `blocked` / `failed`，字段清单只记逻辑名 |
 
 口径见 `ai-data-boundary.md`；配置本身在 `/system/config`（页面管理、加密落库）。
+「AI 接入」页的「接入配置」表单复用 `/system/config` 与 `/system/config/ai/test`，
+写入需要 `system:*`，读取状态仍只需 `inspection:read`。
 
 ## 4. 关键业务规则（调用方需知）
 

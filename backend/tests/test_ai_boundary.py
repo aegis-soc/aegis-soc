@@ -281,7 +281,7 @@ def test_ai_status_reports_configuration(client, auth_headers, monkeypatch):
     assert payload["level"] in payload["levels"]
     assert payload["stats"]["ok"] == 0
     assert payload["last_call"] is None
-    assert any("AI_LLM_BASE_URL" in note["text"] for note in payload["notes"])
+    assert any("未配置 AI 接口" in note["text"] for note in payload["notes"])
     # 字段范围要能给前端渲染，且不能把 C 档字段名当"可发字段"暴露出去
     assert "rule" in payload["field_scope"]["safe"]
     assert payload["field_scope"]["forbidden_count"] > 0

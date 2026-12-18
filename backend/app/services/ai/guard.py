@@ -171,6 +171,14 @@ _DIAGNOSES: tuple[tuple[str, str, str], ...] = (
      "把地址的 http:// 改成 https://，或反过来。"),
     ("certificate verify failed", "TLS 证书校验失败",
      "对方用的是自签证书或中间有代理拦截；换官方地址，别用 HTTPS 代理的 MITM 证书。"),
+    ("Remote end closed connection", "对端在返回响应前关闭了连接",
+     "地址/端口可能不对（例如 https 打到了不提供 HTTPS 的端口），或出网被防火墙、"
+     "代理直接重置、上游网关主动断开。先在能出网的机器上 curl 同一地址确认；"
+     "要走代理需在后端进程环境变量里配 http_proxy/https_proxy。"),
+    ("Connection reset by peer", "连接被对端重置",
+     "常见于代理/防火墙拦截或服务端主动断开：确认这台机器能出网，并检查是否需要配置 http_proxy/https_proxy。"),
+    ("EOF occurred in violation of protocol", "TLS 握手被中断",
+     "确认地址的 http/https 协议与端口匹配，以及中间代理没有拦截 TLS。"),
     ("地址不合法", "接口地址里有空格或非法字符",
      "去掉地址里的空格、换行或中文标点；复制粘贴时最容易带进来。"),
     ("control characters", "接口地址里有空格或非法字符",

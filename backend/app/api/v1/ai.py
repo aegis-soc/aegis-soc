@@ -1,8 +1,8 @@
-"""AI 接入状态与外发审计（只读）。
+"""AI 接入状态与外发审计。
 
 权限沿用 ``inspection:read``——这和巡检是同一类问题：看「AI 做了什么、发出去了
-什么」，而不是改配置。配置仍只在环境变量里，页面只做展示：密钥不落库、不进
-前端，攻击面最小；要换模型/换档位改 `.env` 重启即可。
+什么」。配置写入仍走 ``/system/config``（``system:*``，AI 接入页的编辑表单复用它）：
+密钥加密落库、接口只回尾号，任何情况下不回明文。
 
 这里额外做一件数据库看不出来的事：**把配置组合翻译成一句人话的诊断**。运维
 最常见的问题是「为什么我的总结没有 AI 标签」，原因只有三种——没配接口、
@@ -34,19 +34,21 @@ def _notes(configured: bool, level: str) -> list[dict[str, str]]:
     if not configured:
         items.append({
             "level": "warning",
-            "text": "未配置 AI_LLM_BASE_URL / AI_LLM_API_KEY：所有 AI 分析自动跳过，"
-                    "巡检总结回退内置规则模板，不会发起任何外发请求。",
+            "text": "未配置 AI 接口地址或 API Key：所有 AI 分析自动跳过，"
+                    "巡检总结回退内置规则模板，不会发起任何外发请求。"
+                    "管理员可在本页「接入配置」填写并保存，保存后立即生效。",
         })
     if level == "none":
         items.append({
             "level": "warning",
-            "text": "AI_EXTERNAL_LEVEL=none：已完全关闭外发。即使配了接口也不会有任何调用。",
+            "text": "外发档位为「不外发」：已完全关闭外发。即使配了接口也不会有任何调用。"
+                    "管理员可在本页「接入配置」改为「仅摘要」或「摘要 + 脱敏特征」。",
         })
     if not (runtime.ai_redact_salt or "").strip():
         items.append({
             "level": "warning",
-            "text": "未设置 AI_REDACT_SALT：账号别名用内置常量做 HMAC，工号空间小、可被穷举。"
-                    "建议填随机 32 字节（换盐后历史别名无法再对齐）。",
+            "text": "未设置脱敏盐：账号别名用内置常量做 HMAC，工号空间小、可被穷举。"
+                    "建议在本页「接入配置」填写随机 32 字节（换盐后历史别名无法再对齐）。",
         })
     if configured and level == "summary":
         items.append({

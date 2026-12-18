@@ -109,6 +109,9 @@ def test_probe_success_and_audit(client, saved_endpoint, monkeypatch):
     ("timed out", "超时"),
     ("<urlopen error [Errno -2] Name or service not known>", "解析"),
     ("[WinError 10061] 由于目标计算机积极拒绝，无法连接。", "拒绝"),
+    ("Remote end closed connection without response", "关闭了连接"),
+    ("Connection reset by peer", "重置"),
+    ("EOF occurred in violation of protocol", "TLS"),
     ("接口返回空内容", "没有回复"),
 ])
 def test_probe_translates_errors(client, saved_endpoint, monkeypatch, error, fragment):
