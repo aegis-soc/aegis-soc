@@ -21,6 +21,7 @@ import json
 import logging
 import time
 import urllib.error
+import uuid
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
@@ -30,6 +31,8 @@ from typing import Any
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
+from app.cache import cache
+from app.common import BizError
 from app.config import settings
 from app.database import utcnow
 from app.engines.validation import check_whitelist, validate_ioc
@@ -3145,9 +3148,9 @@ def _flush_trace(db: Session, run: PatrolRun, trace: PatrolTrace) -> None:
             pass
 
 
-def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system",
-               now: datetime | None = None, client: McpHttpClient | None = None,
-               cfg: PatrolConfig | None = None) -> PatrolRun:
+def _run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system",
+                now: datetime | None = None, client: McpHttpClient | None = None,
+                cfg: PatrolConfig | None = None) -> PatrolRun:
     """执行一轮只读巡检并落库；任何异常都转成 run.status，不向上抛。"""
     started = time.monotonic()
     trace = PatrolTrace(started)
@@ -3592,3 +3595,33 @@ def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system"
             db.rollback()
         logger.info("日志巡检失败：%s", failed.error)
         return failed
+
+
+
+# 巡检互斥：Beat 每分钟唤醒 + 手动按钮都能触发；单轮取数慢时（多流串行、MCP
+# 超时）没有互斥会叠加跑，两轮同时打 Graylog / 写候选，占满单队列与 DB。
+PATROL_LOCK_KEY = "aegis:patrol:run:lock"
+PATROL_LOCK_TTL = 900       # 15 分钟自动过期兜底（进程崩溃/被杀也不会永久锁死）
+
+
+def run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system",
+               now: datetime | None = None, client: McpHttpClient | None = None,
+               cfg: PatrolConfig | None = None) -> PatrolRun:
+    """执行一轮只读巡检（互斥）：同一时刻只允许一轮。
+
+    用 Redis ``set_nx`` 占锁（降级内存后端同样生效）；拿不到锁直接抛
+    ``BizError(409)``——手动接口返回 409，定时任务捕获后记 skipped 不占新行。
+    拿锁不会改变既有异常语义：内部步骤仍兜底写 run.status，不向上抛。
+    """
+    token = uuid.uuid4().hex
+    if not cache.set_nx(PATROL_LOCK_KEY, token, ex=PATROL_LOCK_TTL):
+        raise BizError("已有巡检正在执行，请稍后再试", 409, 409)
+    try:
+        return _run_patrol(
+            db, trigger=trigger, created_by=created_by, now=now,
+            client=client, cfg=cfg,
+        )
+    finally:
+        # 只释放自己持有的锁：超时后锁可能已被另一轮拿到
+        if cache.get(PATROL_LOCK_KEY) == token:
+            cache.delete(PATROL_LOCK_KEY)

@@ -649,7 +649,8 @@ def list_domains(db: Session, *, page: int = 1, page_size: int = 20,
     page = max(1, int(page or 1))
     page_size = max(1, min(int(page_size or 20), 200))
     query = _filtered(db, keyword, threat)
-    total = query.count()
+    # Query.count() 会把整行（含 sample JSON）包进派生表；计数只数主键。
+    total = int(query.with_entities(func.count(ThreatDomain.id)).scalar() or 0)
     rows = (
         query.order_by(ThreatDomain.last_seen.desc(), ThreatDomain.id.desc())
         .offset((page - 1) * page_size)

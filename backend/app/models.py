@@ -81,6 +81,10 @@ class AlertEvent(Base):
         Index("idx_dedupe_key", "dedupe_key"),
         Index("idx_alert_status", "status"),
         Index("idx_alert_received", "received_at"),
+        # 2026-12-19：处置率/缺口/趋势按 created_at（及 status+created_at）过滤，
+        # 没有索引时告警表一大这些统计就全表扫
+        Index("idx_alert_created", "created_at"),
+        Index("idx_alert_status_created", "status", "created_at"),
     )
 
     id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
@@ -678,6 +682,9 @@ class LbaUserHourly(Base):
         UniqueConstraint("username", "bucket", name="uk_lba_user_hour"),
         Index("idx_lba_user_hour_bucket", "bucket"),
         Index("idx_lba_user_hour_last_active", "last_active"),
+        # 2026-12-19：概览候选用户聚合（SUM(fails)/MAX(last_active)）与全局总数
+        # （COUNT/SUM(requests)）按 bucket 范围扫；覆盖索引可 index-only 不读大 JSON
+        Index("idx_lba_user_hour_scan", "bucket", "username", "requests", "fails", "last_active"),
     )
 
     id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)

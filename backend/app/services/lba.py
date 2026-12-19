@@ -663,22 +663,41 @@ def _candidate_usernames(db: Session, start: datetime, now: datetime,
     双轨取：一半按「401/403 失败次数」倒序（抓真异常），一半按最近活跃
     倒序（抓最新登录）。两路并集去重后通常 300 人左右，覆盖异常清单与
     概览分布图；总数类指标另走 SQL 聚合，不受候选集影响。
+
+    2026-12-19 性能：原实现对窗口每个用户做两遍 GROUP BY（风险轨 + 活跃轨），
+    每遍都要扫整个窗口。改为**一次**分组取 (username, SUM(fails), MAX(last_active))，
+    在内存里各自截前一半（结果只有用户数行）。配合覆盖索引
+    idx_lba_user_hour_scan 时整条查询 index-only，不读 events/ips/devices 大 JSON。
     """
     if limit <= 0:
         return set()
-    base = db.query(LbaUserHourly.username).filter(
-        LbaUserHourly.bucket >= start - timedelta(hours=1),
-        LbaUserHourly.bucket <= now)
+    rows = (
+        db.query(
+            LbaUserHourly.username,
+            func.coalesce(func.sum(LbaUserHourly.fails), 0).label("fails"),
+            func.max(LbaUserHourly.last_active).label("last_active"),
+        )
+        .filter(
+            LbaUserHourly.bucket >= start - timedelta(hours=1),
+            LbaUserHourly.bucket <= now,
+        )
+        .group_by(LbaUserHourly.username)
+        .all()
+    )
+    if not rows:
+        return set()
     half = max(1, limit // 2)
-    risk_names = (base.group_by(LbaUserHourly.username)
-                  .order_by(func.coalesce(func.sum(LbaUserHourly.fails), 0).desc(),
-                            func.max(LbaUserHourly.last_active).desc())
-                  .limit(half).all())
-    fresh_names = (base.group_by(LbaUserHourly.username)
-                   .order_by(func.max(LbaUserHourly.last_active).desc())
-                   .limit(limit - half).all())
+    risk_names = sorted(
+        rows,
+        key=lambda r: (int(r[1] or 0), r[2] or datetime.min),
+        reverse=True,
+    )[:half]
+    fresh_names = sorted(
+        rows,
+        key=lambda r: r[2] or datetime.min,
+        reverse=True,
+    )[:limit - half]
     return {r[0] for r in risk_names} | {r[0] for r in fresh_names}
-
 
 def _users_from_store(db: Session, now: datetime, window: timedelta,
                       username: str | None = None,
@@ -696,7 +715,16 @@ def _users_from_store(db: Session, now: datetime, window: timedelta,
     from app.services.lba_collector import EVENTS_CAP  # 事件封顶说明：边界行裁剪在封顶内进行
     start = now - window
     start_ms = _ts_ms(start)
-    query = db.query(LbaUserHourly).filter(
+    # 只查需要的列：events / event_keys / domains 都是大 TEXT，概览/列表不解析
+    # 时间线时整列读出来纯属浪费（1 万用户 × 24 桶 × events JSON 是真机超时主因）。
+    columns = [
+        LbaUserHourly.id, LbaUserHourly.username, LbaUserHourly.display_name,
+        LbaUserHourly.bucket, LbaUserHourly.requests, LbaUserHourly.fails,
+        LbaUserHourly.ips, LbaUserHourly.devices, LbaUserHourly.last_active,
+    ]
+    if with_timeline:
+        columns.append(LbaUserHourly.events)
+    query = db.query(*columns).filter(
         LbaUserHourly.bucket >= start - timedelta(hours=1),
         LbaUserHourly.bucket <= now)
     if username is not None:
@@ -710,13 +738,26 @@ def _users_from_store(db: Session, now: datetime, window: timedelta,
                         "candidates": 0}
         query = query.filter(LbaUserHourly.username.in_(candidates))
     rows = query.all()
+    # 非时间线场景：边界桶（窗口起点落在整点中间的那一小时）仍需按事件时间
+    # 精确裁剪，单独批量取这些行的 events（每候选用户最多 1 行，不逐行查）。
+    boundary_events: dict[int, str | None] = {}
+    if not with_timeline:
+        boundary_ids = [r.id for r in rows if r.bucket < start]
+        for offset in range(0, len(boundary_ids), 400):
+            chunk = boundary_ids[offset:offset + 400]
+            for bid, raw_events in db.query(
+                LbaUserHourly.id, LbaUserHourly.events
+            ).filter(LbaUserHourly.id.in_(chunk)).all():
+                boundary_events[bid] = raw_events
 
     users: dict[str, dict[str, Any]] = {}
     for row in rows:
         boundary = row.bucket < start
         if boundary:
-            # 边界桶：窗口起点落在小时中间，必须按事件时间精确裁剪
-            events = [e for e in (_loads_json(row.events) or [])
+            # 边界桶：窗口起点落在小时中间，必须按事件时间精确裁剪。
+            # with_timeline=False 时主查询没取 events，用批量预取的边界行内容。
+            raw_events = row.events if with_timeline else boundary_events.get(row.id)
+            events = [e for e in (_loads_json(raw_events) or [])
                       if e.get("ts", 0) >= start_ms]
             delta_req = len(events)
             delta_fail = sum(1 for e in events if e.get("status_code") in (401, 403))

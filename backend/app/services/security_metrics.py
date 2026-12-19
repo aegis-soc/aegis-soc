@@ -70,6 +70,11 @@ GAP_REASONS: dict[str, dict[str, str]] = {
 # 设计内豁免：不计入「该封未封」
 EXEMPT_REASONS = {"whitelist", "invalid_ioc"}
 
+# 封禁缺口归因单次最多读多少条告警（2026-12-19）：告警暴增时把 24h 全量告警
+# 读进 Python 分类会拖垮同步的 AI 巡检；按时间倒序只取最近 N 条并标记
+# truncated，正常量级（测试/日常几千条）完全不受影响。
+ALERT_SCAN_LIMIT = 20000
+
 
 def _alert_ips(alert: Any) -> list[str]:
     """取告警涉及的源 IP：优先 src_ips，退化到 dedupe_key。"""
@@ -107,12 +112,16 @@ def gap_breakdown(db: Session, hours: int = 24) -> dict[str, Any]:
     用于回答运营最关心的问题：这个 IP 明明在攻击，为什么没封？
     """
     since = utcnow() - timedelta(hours=hours)
-    alerts = (
+    rows = (
         db.query(AlertEvent.status, AlertEvent.process_msg, AlertEvent.src_ips,
                  AlertEvent.dedupe_key, AlertEvent.title)
         .filter(AlertEvent.created_at >= since)
+        .order_by(AlertEvent.created_at.desc(), AlertEvent.id.desc())
+        .limit(ALERT_SCAN_LIMIT + 1)
         .all()
     )
+    truncated = len(rows) > ALERT_SCAN_LIMIT
+    alerts = rows[:ALERT_SCAN_LIMIT]
     ioc_rows = (
         db.query(IocIndicator.normalized_value, IocIndicator.status,
                  IocIndicator.geo_country)
@@ -181,6 +190,8 @@ def gap_breakdown(db: Session, hours: int = 24) -> dict[str, Any]:
     return {
         "window_hours": hours,
         "alerts": len(alerts),
+        "truncated": truncated,
+        "alert_scan_limit": ALERT_SCAN_LIMIT,
         "detected_ips": len(per_ip),
         "blocked_ips": blocked_ips,
         "gap_ips": gap_ips,

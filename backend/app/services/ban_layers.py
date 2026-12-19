@@ -20,6 +20,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 from datetime import timedelta
 from typing import Any
@@ -27,11 +28,23 @@ from typing import Any
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
+from app.cache import cache
 from app.database import utcnow
 from app.models import IocIndicator, PatrolCandidate
 from app.services.patrol import SOURCE_LABELS
 
 logger = logging.getLogger("aegis")
+
+# 分层账本是只读聚合：巡检页、首页、分层接口会重复调用（间隔几秒内）。
+# 结果在 Redis 缓存 30s，避免同一窗口的一次性全量统计反复压 MySQL；
+# 新封禁/新巡检最多晚 30s 反映到账本上（页面有手动刷新/重进页面自然更新）。
+CACHE_TTL = 30
+CACHE_PREFIX = "ban_layers:collect:"
+
+
+def invalidate() -> None:
+    """清掉分层账本缓存（写黑名单后可调用立即失效，不删也无妨：30s TTL）。"""
+    cache.delete_prefix("ban_layers:")
 
 
 def _iso(value: Any) -> str | None:
@@ -57,9 +70,21 @@ def _union(ips_by_source: dict[str, set[str]], sources: list[str]) -> set[str]:
     return total
 
 
-def collect(db: Session, days: int = 7) -> dict[str, Any]:
-    """统计窗口内（默认 7 天）两层的封禁 IP、重合与净增量。"""
+def collect(db: Session, days: int = 7, *, refresh: bool = False) -> dict[str, Any]:
+    """统计窗口内（默认 7 天）两层的封禁 IP、重合与净增量。
+
+    结果缓存 30s（``refresh=True`` 跳过缓存重算）；测试/诊断可显式刷新。
+    """
     days = max(1, min(int(days or 7), 90))
+    # 注意别叫 key：下面聚合循环里的局部变量 key 会把它覆盖掉（缓存写到错键）
+    cache_key = f"{CACHE_PREFIX}{days}"
+    if not refresh:
+        cached = cache.get(cache_key)
+        if cached:
+            try:
+                return json.loads(cached)
+            except (ValueError, TypeError):
+                cache.delete(cache_key)
     since = utcnow() - timedelta(days=days)
 
     rows = db.execute(
@@ -239,7 +264,7 @@ def collect(db: Session, days: int = 7) -> dict[str, Any]:
     others = [b for k, b in buckets.items()
               if k not in FIRST_LAYER_SOURCES and k not in SECOND_LAYER_SOURCES]
 
-    return {
+    payload = {
         "window_days": days,
         "since": since.isoformat() + "Z",
         "first_layer": layer_payload(first_sources, first_ips),
@@ -259,3 +284,9 @@ def collect(db: Session, days: int = 7) -> dict[str, Any]:
         "note": "第一层=Graylog 告警通道自动封禁（IPS/WAF/ZTNA/NTA 等来源）；"
                 "第二层=AI 巡检补封（PATROL）；占比以两层去重 IP 并集为分母",
     }
+    try:
+        cache.set(cache_key, json.dumps(payload, ensure_ascii=False, default=str),
+                  ex=CACHE_TTL)
+    except Exception:
+        logger.warning("分层账本缓存写入失败", exc_info=True)
+    return payload

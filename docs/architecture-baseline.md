@@ -310,3 +310,21 @@ B1～B8 已一次性施工完成，交付物位于 `C:\SOAR\aegis-soc\`：
 - 现有 6 个参考文件保持在 `C:\SOAR\` 原地，未搬动、未入库
 
 > 未完成项（按约定归入 v1.1）：AI 巡检插件实现、DAG 编排、DMZ 中转 Agent、Demo 模式全套 Graylog 编排、插件独立进程/签名校验；4 项真实设备联调待凭据到位后进行。
+
+---
+
+## 11. 容量与性能基线（P0，2026-12-19）
+
+本轮只做**不改表结构字段、不动封禁链路（`patrol_ban.py` / 策略引擎 / 任务下发）**的低风险优化，专门处理大表增长后的慢查询与页面卡顿：
+
+| 维度 | 落地内容 | 说明 |
+|---|---|---|
+| 索引（幂等迁移 `sql/migrate_20261219_p0_perf.sql`，`deploy.sh` 自动执行） | `alert_event(created_at)`、`alert_event(status, created_at)`、`lba_user_hourly` 覆盖索引 `idx_lba_user_hour_scan(bucket, username, requests, fails, last_active)` | `sql/init.sql` 新库同步；处置率趋势/缺口归因/首页今日告警按 `created_at` 过滤不再全表扫；LBA 候选聚合 index-only 不读大 JSON |
+| 大查询瘦身 | LBA 非时间线取窄列 + 边界桶批量补 `events` 裁剪；候选用户单次 `GROUP BY`；边界概览主查询排除 `ip_detail` / `event_keys`，Top IP 明细按主键单独补取一次 | 避免整行 ORM 把 `events` / `raw_payload` / `ip_detail` 等大 TEXT/JSON 全量读入再丢弃 |
+| 分页计数与列表 | `common.count_select`：单实体单表无 GROUP BY/DISTINCT/HAVING 时用 `count(主键)`，否则回退派生表；告警/巡检报告列表 SQL `defer(raw_payload/checks)` 且响应剔除该键；任务指标 SQL `GROUP BY task_status`；恶意域名列表计数只数主键 | 不再把整行大 JSON 包进 `SELECT COUNT(*) FROM (SELECT ...)`；任务指标不拉全表到 Python 累加 |
+| 缓存 | 首页大盘整页 30s（`dashboard:overview`，`kill_switch` 每次实时读取）；封禁分层账本 30s（`ban_layers:collect:{days}`，接口 `?refresh=true` 跳过，`ban_layers.invalidate()` 清前缀） | 首页/巡检页重复打开不再反复跑同一份全量统计；熔断开关安全语义不受缓存影响 |
+| 统计上限 | 封禁缺口归因单次最多读 `ALERT_SCAN_LIMIT=20000` 条告警（按 `created_at` 倒序），返回 `truncated` / `alert_scan_limit` | 告警暴增时同步 AI 巡检不被拖垮 |
+| 巡检首屏与互斥 | `GET /patrols/latest`、`GET /patrols/{id}` 支持 `?candidates=false` 只回轻量头（不查 `patrol_candidate`）；前端首屏只等轻量头/历史批次/规则目录，候选明细、封禁分层、历史候选首帧后异步加载；`run_patrol` 用 Redis 锁 `aegis:patrol:run:lock`（`SET NX`，TTL 900s，token 释放），手动遇锁 409、Beat 任务返回 `{"skipped": ...}` | 候选明细单轮可达数 MB；防止定时与手动叠加跑两轮巡检 |
+| 回归与验证 | `backend/tests/test_perf_p0.py`（14 项：SQL 收敛/缓存/锁/索引声明）；相关回归 175+ 项 + 全量 pytest；前端 `vite build` | `docs/api.md`、`docs/graylog-patrol.md`、`docs/lba-api.md`、`docs/user-manual.md`、`CHANGELOG.md` 同步 |
+
+**明确不在本轮（待确认的 P1/P2）**：nginx gzip / Element Plus 按需引入 / ECharts 拆包、Celery 队列拆分（巡检取数与下发隔离）、大表保留与归档策略（巡检/告警/LBA 聚合保留天数）、全局搜索任务移出 API 进程、读写分离/分库分表等扩容方案。

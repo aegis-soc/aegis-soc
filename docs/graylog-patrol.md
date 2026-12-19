@@ -551,11 +551,17 @@ len(after) >= ineffective_hits   # 封后命中数达标才判 ban_ineffective
 | `GET /patrols` 列表 | SQL 层 `defer(steps)`，按已加载列组装 | 列表不展示执行流水；`.steps` 属性访问会触发懒加载再查一遍 |
 | `GET /patrols/candidates/recent` | 先查窗口内 `patrol_run`（`idx_patrol_time`）→ 按 200 轮/批查候选 `run_id IN (...)`（`idx_patrol_run`），拿满 `CANDIDATE_SCAN_LIMIT=2000` 条即停；排序截断后**只**为最终返回的 ≤ limit 条捞明细 | 直接 JOIN + `ORDER BY patrol_run.created_at LIMIT 2000` 依赖优化器选驱动表，候选表大了可能全表扫 `patrol_candidate` + filesort；旧实现还会为窗口内全部 IP（最多 2,000 条）读大 JSON 明细，而响应只回 limit 条 |
 | `GET /ioc/stats/ban-layers` | 依赖复合索引 `patrol_candidate(decision, created_at)`、`ioc_indicator(ioc_type, created_at)` | 原先按判定+时间窗过滤/分组无对应索引，巡检页和首页每次打开都全表扫 |
+| `GET /patrols/latest`、`GET /patrols/{id}` | 支持 `?candidates=false` 只返回轻量头（统计卡/执行流水/状态，**不查 `patrol_candidate`**）；巡检页首屏先取轻量头，候选明细随后按 `run.id` 异步补拉，封禁分层/近 N 小时候选在首帧后加载 | 候选行含 `rules` / `samples` / `evidence` / `history` 多个 JSON，单轮最多 200 条时整包可达数 MB；首屏同时等 5 个接口既慢又互相抢 DB/连接 |
+| `POST /patrols/run`、Beat `aegis.run_patrol` | Redis 互斥锁 `aegis:patrol:run:lock`（`SET NX`，TTL 900s 兜底，按 token 校验后释放）：手动触发遇锁返回 409「已有巡检正在执行，请稍后再试」；定时任务遇锁返回 `{"skipped": ...}` 且不新建批次 | Beat 每分钟唤醒 + 手动按钮在单轮取数慢时会叠加跑，两轮同时打 Graylog / 写候选，占满单队列与 DB |
 
 索引由 `sql/init.sql`（新库）与 `sql/migrate_20261219_patrol_perf.sql`（老库，幂等，
 `deploy.sh` 自动执行）维护；回归测试见 `tests/test_patrol_perf.py`。若页面仍慢，先在库上
 `SHOW INDEX FROM patrol_candidate;` 确认索引存在，再用 `EXPLAIN` 看上述查询是否走
 `idx_patrol_run` / `idx_patrol_time` / `idx_patrol_decision_created`。
+同一批 P0 容量优化还通过 `sql/migrate_20261219_p0_perf.sql`（幂等，部署自动执行）补了
+`alert_event(created_at)`、`alert_event(status, created_at)` 与 `lba_user_hourly`
+覆盖索引 `idx_lba_user_hour_scan(bucket, username, requests, fails, last_active)`，
+供首页/处置率指标/缺口归因与行为分析聚合走索引，详见 `lba-api.md` 与 `architecture-baseline.md`。
 
 ## 5.2 分层账本：两层封禁各封了多少
 
@@ -601,6 +607,11 @@ len(after) >= ineffective_hits   # 封后命中数达标才判 ban_ineffective
 卡片显示的是 IP 数，**点击数字右侧卡片可下钻时间线明细**。
 第一层漏封率可用 `second_layer_unique_ips / union_ips` 近似——这是把检测率从
 70% 往上抬的那部分，也是判断「巡检该不该继续加规则」的依据。
+
+**缓存与刷新**：本接口（以及首页调用的 `days=1`）结果在 Redis 缓存 **30s**（key 按 `days`
+隔离），避免巡检页与首页在短时间内重复跑同一份全量聚合；新封禁/新巡检最多晚 30s 反映到账本，
+需要立即看最新数可传 `refresh=true`（巡检页「刷新」/诊断脚本用）。写黑名单后可调用
+`ban_layers.invalidate()` 清 `ban_layers:` 前缀立即失效（不调也只延迟 30s）。
 
 ### 封禁未生效的提示口径
 
@@ -741,10 +752,10 @@ Beat 固定每分钟唤醒一次，真正的间隔由任务内部按「距上轮
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| POST | `/api/v1/patrols/run` | `inspection:run` | 立即跑一轮（同步返回候选） |
-| GET | `/api/v1/patrols/latest` | `inspection:read` | 最近一轮含明细 |
+| POST | `/api/v1/patrols/run` | `inspection:run` | 立即跑一轮（同步返回候选）；同一时刻已有巡检在跑时返回 409，不叠加执行 |
+| GET | `/api/v1/patrols/latest` | `inspection:read` | 最近一轮含明细；`?candidates=false` 只返回轻量头（`candidates=[]`，不查候选表） |
 | GET | `/api/v1/patrols` | `inspection:read` | 历史批次分页 |
-| GET | `/api/v1/patrols/{id}` | `inspection:read` | 指定批次明细 |
+| GET | `/api/v1/patrols/{id}` | `inspection:read` | 指定批次明细；`?candidates=false` 只返回轻量头 |
 | GET | `/api/v1/patrols/mcp/status` | `inspection:read` | MCP 连通性、工具与流清单 |
 | GET | `/api/v1/patrols/config` | `inspection:read` | 当前生效配置（token 只回掩码） |
 | PUT | `/api/v1/patrols/config` | `system:*` | 保存配置（地址/token/三流/节奏/通知），写审计 |

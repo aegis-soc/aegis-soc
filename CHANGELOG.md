@@ -47,6 +47,25 @@
   前端配置表单同步更新；已保存的旧 `waf_observed.hits` 配置在读取时自动忽略并回落新默认。
 
 ### 改进
+- **P0 容量与页面卡顿优化（不改表结构、不动封禁链路）**：按真机瓶颈先修四处低风险项——
+  ① **大查询瘦身**：行为分析非时间线查询只取需要的窄列（不再把 `events` / `event_keys` /
+  `domains` 大 JSON 整列读进内存），窗口边界桶单独批量补取 `events` 精确裁剪；边界分析概览
+  主查询排除 `ip_detail` / `event_keys`，Top IP 明细按主键单独补取一次；候选用户改为一次
+  `GROUP BY` 取 `SUM(fails)` / `MAX(last_active)` 后在内存双轨截断，不再对窗口扫两遍。
+  ② **索引与分页/指标**：新增 `alert_event(created_at)`、`alert_event(status, created_at)` 与
+  `lba_user_hourly` 覆盖索引 `idx_lba_user_hour_scan(bucket, username, requests, fails, last_active)`
+  （`sql/init.sql` + 幂等迁移 `sql/migrate_20261219_p0_perf.sql`，部署自动执行）；分页计数
+  单实体单表改 `count(主键)` 不再把整行包进派生表；告警列表/巡检报告列表 SQL 层
+  `defer(raw_payload/checks)` 且响应剔除该键；任务指标改 SQL `GROUP BY task_status`；恶意域名
+  列表计数只数主键。③ **缓存与上限**：首页大盘整页结果 Redis 缓存 30s（熔断开关每次实时读取，
+  不随缓存延迟）；封禁分层账本缓存 30s（`/ioc/stats/ban-layers?refresh=true` 跳过缓存，写后可
+  `invalidate()`）；封禁缺口归因告警扫描上限 20000 条并返回 `truncated` / `alert_scan_limit`，
+  告警暴增不再拖垮同步巡检。④ **巡检首屏与互斥**：`GET /patrols/latest`、`GET /patrols/{id}`
+  新增 `candidates=false` 轻量头参数（不查候选表），巡检页首屏先出统计卡/执行流水，候选明细、
+  封禁分层、历史候选在首帧后异步加载；`POST /patrols/run` 与定时任务共用 Redis 互斥锁
+  （`aegis:patrol:run:lock`，TTL 900s），手动遇锁 409、定时遇锁返回 `skipped`，不再叠加两轮
+  巡检。回归测试 `tests/test_perf_p0.py`，口径同步 `docs/api.md` / `docs/graylog-patrol.md` /
+  `docs/lba-api.md` / `docs/architecture-baseline.md` / `docs/user-manual.md`。
 - **巡检页打开慢/历史候选与历史批次超时**：现场表现为 AI 分析 → 日志巡检打开后
   「历史候选 IP」「历史批次」一直转圈，很久才报超时；候选切 3d 偶发能出。排查出三处
   随巡检累积数据量放大的查询缺陷并修正——① 历史批次计数不再把 `patrol_run` 整行

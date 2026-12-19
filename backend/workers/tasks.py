@@ -227,7 +227,13 @@ def run_patrol_task() -> dict[str, Any]:
             # 留 5s 余量，避免恰好差一两秒被跳过而导致实际间隔翻倍
             if elapsed < max(cfg.interval - 5, 30):
                 return {"skipped": f"距上轮 {int(elapsed)}s，未到间隔 {cfg.interval}s"}
-        run = _run(db, trigger="cron", created_by="celery", cfg=cfg)
+        from app.common import BizError
+
+        try:
+            run = _run(db, trigger="cron", created_by="celery", cfg=cfg)
+        except BizError as exc:
+            # 已有巡检在跑（手动或上一轮定时尚未结束）：本轮跳过，不叠一轮
+            return {"skipped": exc.msg}
         return {
             "run_id": run.id, "status": run.status, "fetched": run.fetched,
             "candidates": run.candidate_count, "would_block": run.would_block,

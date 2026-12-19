@@ -8,7 +8,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, Query, Request
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.common import BizError, client_ip, ok, paginate, source_ip
 from app.runtime import runtime
@@ -99,7 +99,9 @@ def list_alerts(
     db: Session = Depends(get_db),
     _=Depends(require_perms("alert:read")),
 ):
-    stmt = select(AlertEvent)
+    # 列表本来就不返回 raw_payload（响应里已 exclude）：SQL 层直接不取，
+    # 否则一页 20 条也把 LONGTEXT 原始报文从库读到内存再丢掉。
+    stmt = select(AlertEvent).options(defer(AlertEvent.raw_payload))
     if status:
         stmt = stmt.where(AlertEvent.status == status)
     if source_system:
@@ -108,10 +110,16 @@ def list_alerts(
         stmt = stmt.where(AlertEvent.title.like(f"%{keyword}%"))
     stmt = stmt.order_by(AlertEvent.received_at.desc())
     rows, total = paginate(stmt, db, page, page_size)
+    # 组装时也不访问 raw_payload 属性，避免 deferred 触发逐行懒加载
+    fields = [name for name in AlertOut.model_fields if name != "raw_payload"]
     return ok({
-        "items": [AlertOut.model_validate(r).model_dump(mode="json",
-                                                         exclude={"raw_payload"})
-                  for r in rows],
+        "items": [
+            # raw_payload 未从 SQL 取、也未传入 validate，dump 时显式排除，
+            # 保持旧契约"列表响应里根本没有这个键"（而不是 null）。
+            AlertOut.model_validate({name: getattr(r, name) for name in fields})
+            .model_dump(mode="json", exclude={"raw_payload"})
+            for r in rows
+        ],
         "total": total, "page": page, "page_size": page_size,
     })
 

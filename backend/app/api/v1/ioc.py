@@ -472,6 +472,7 @@ def _import_ioc(
 @router.get("/ioc/stats/ban-layers")
 def ban_layer_stats(
     days: int = Query(7, ge=1, le=90, description="统计窗口（天）"),
+    refresh: bool = Query(False, description="跳过 30s 缓存重新统计"),
     db: Session = Depends(get_db),
     _=Depends(require_perms("ioc:read")),
 ):
@@ -480,7 +481,7 @@ def ban_layer_stats(
     返回两层各自的封禁 IP 数、重合数、巡检净增量，以及「已封仍命中」计数。
     只读聚合，不改任何封禁状态。
     """
-    return ok(ban_layers.collect(db, days))
+    return ok(ban_layers.collect(db, days, refresh=refresh))
 
 
 @router.get("/ioc/ips")

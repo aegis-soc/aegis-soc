@@ -250,7 +250,7 @@
             <span class="shape-chip">{{ note.text }}</span>
           </el-tooltip>
         </div>
-        <el-table :data="run.candidates" v-loading="loading" size="small" :empty-text="t('patrol.candidates.empty')">
+        <el-table :data="run.candidates" v-loading="loading || candLoading" size="small" :empty-text="t('patrol.candidates.empty')">
           <el-table-column type="expand" width="36">
             <template #default="{ row }">
               <RuleEvidence :rules="row.rules || []" :type-map="RULE_TYPE" />
@@ -1128,6 +1128,8 @@ const recentEmptyText = computed(() => (
 const total = ref(0)
 const page = ref(1)
 const loading = ref(false)
+// 候选明细单独异步加载（首屏 latest 只取轻量头，candidates 由 run_id 补拉）
+const candLoading = ref(false)
 const running = ref(false)
 const mcpLoading = ref(false)
 const mcpVisible = ref(false)
@@ -1450,8 +1452,29 @@ function statusText(status) { return pick('patrol.status', status) }
 async function loadLatest() {
   loading.value = true
   try {
-    run.value = await api.patrolLatest()
+    // 先取轻量头（不含候选明细 JSON）：统计卡/执行日志/状态先出来，
+    // 候选长列表随后由 loadCandidates 异步补齐，不再让首屏等整包。
+    run.value = await api.patrolLatest({ candidates: false })
   } finally { loading.value = false }
+  loadCandidates()
+}
+
+async function loadCandidates() {
+  const runId = run.value?.id
+  if (!runId) {
+    if (run.value) run.value.candidates = []
+    return
+  }
+  candLoading.value = true
+  try {
+    const full = await api.patrolRunDetail(runId)
+    // 加载期间可能又跑完新一轮：只认当前展示的那一轮，避免旧结果覆盖新头
+    if (run.value && run.value.id === full.id) {
+      run.value = { ...run.value, ...full }
+    }
+  } catch (e) {
+    // 候选明细失败不覆盖已显示的轻量头；拦截器已提示，表格保持为空
+  } finally { candLoading.value = false }
 }
 
 async function loadLayers() {
@@ -1491,17 +1514,20 @@ async function doRun() {
   if (!execOpen.value.includes('exec')) execOpen.value = [...execOpen.value, 'exec']
   // POST 是同步的（一轮通常几秒，取数慢时会几十秒），期间另开轮询读 latest，
   // 页面才能看到「正在取哪条流」。POST 返回就必须停——否则会一直打接口。
+  // 轮询只要轻量头：候选明细正在跑时没有意义，等 POST 返回完整结果
   const poller = setInterval(async () => {
     try {
-      const latest = await api.patrolLatest()
+      const latest = await api.patrolLatest({ candidates: false })
       if (latest && latest.status === 'running') run.value = latest
     } catch (e) { /* 轮询失败不影响主请求 */ }
   }, 900)
   try {
     run.value = await api.patrolRun()
+    candLoading.value = false
     ElMessage.success(t('patrol.toast.done', { fetched: run.value.fetched, n: run.value.candidate_count }))
     loadRuns()
     loadRecent()
+    loadLayers()
   } catch (e) {
     if (e?.response?.status !== 401) ElMessage.error(e?.message || t('patrol.toast.failed'))
   } finally {
@@ -1739,10 +1765,17 @@ function banStatusType(row) {
 }
 
 onMounted(async () => {
-  await Promise.all([loadLatest(), loadRuns(), loadLayers(), loadRules(), loadRecent()])
-  // 首页「封禁未生效」提示条带 ?ineffective=1 跳过来：直接展开时间线，
-  // 不再让用户自己找哪个卡片能点。
+  // 首页「封禁未生效」提示条带 ?ineffective=1 跳过来：直接展开时间线。
   if (route.query.ineffective) ineffectiveVisible.value = true
+  // 首屏只等三路轻量请求（最近一轮轻量头 + 历史批次 + 规则目录）：
+  // 不再把 5 个接口 Promise.all 一起等，分层账本/近 N 小时候选/候选明细都在
+  // 首帧后各自异步加载，谁慢谁晚到，互不阻塞也不互相抢 DB。
+  await Promise.allSettled([loadLatest(), loadRuns(), loadRules()])
+  // 首屏内容已出现后再拉两张重的历史统计（异步，不 await）
+  setTimeout(() => {
+    loadLayers()
+    loadRecent()
+  }, 0)
 })
 </script>
 

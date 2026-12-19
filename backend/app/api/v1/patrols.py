@@ -32,7 +32,17 @@ from app.services.patrol_ban import ban_candidate_ip
 router = APIRouter(tags=["日志巡检"])
 
 
-def _detail(db: Session, run: PatrolRun) -> dict:
+def _detail(db: Session, run: PatrolRun, include_candidates: bool = True) -> dict:
+    """巡检详情；``include_candidates=False`` 时只返回轻量头（不查候选表）。
+
+    首屏先拿头（统计卡、执行日志、状态），候选明细由前端再按 run_id 异步补齐：
+    候选行带 rules/samples/evidence/history 多个 JSON，单轮最多 200 条时整包
+    可达数 MB，和 5 个接口并发时既慢又堵连接。
+    """
+    payload = PatrolDetailOut.model_validate(run).model_dump(mode="json")
+    if not include_candidates:
+        payload["candidates"] = []
+        return payload
     rows = (
         db.query(PatrolCandidate)
         .filter(PatrolCandidate.run_id == run.id)
@@ -43,7 +53,6 @@ def _detail(db: Session, run: PatrolRun) -> dict:
         )
         .all()
     )
-    payload = PatrolDetailOut.model_validate(run).model_dump(mode="json")
     payload["candidates"] = [
         PatrolCandidateOut.model_validate(row).model_dump(mode="json") for row in rows
     ]
@@ -184,10 +193,11 @@ def list_rules(
 
 @router.get("/patrols/latest")
 def latest_run(
+    candidates: bool = Query(True, description="是否带候选明细；false 只返回轻量头"),
     db: Session = Depends(get_db),
     _=Depends(require_perms("inspection:read")),
 ):
-    """最近一轮巡检（含候选明细）；从未跑过时返回 null。"""
+    """最近一轮巡检；最近一轮包含的候选在 ``candidates=true``（默认）时返回。"""
     run = (
         db.query(PatrolRun)
         .order_by(PatrolRun.created_at.desc(), PatrolRun.id.desc())
@@ -195,7 +205,7 @@ def latest_run(
     )
     if run is None:
         return ok(None)
-    return ok(_detail(db, run))
+    return ok(_detail(db, run, include_candidates=candidates))
 
 
 @router.get("/patrols")
@@ -597,10 +607,11 @@ def ban_candidate(
 @router.get("/patrols/{run_id}")
 def get_run(
     run_id: int,
+    candidates: bool = Query(True, description="是否带候选明细；false 只返回轻量头"),
     db: Session = Depends(get_db),
     _=Depends(require_perms("inspection:read")),
 ):
     run = db.get(PatrolRun, run_id)
     if run is None:
         raise BizError("巡检记录不存在", 404, 404)
-    return ok(_detail(db, run))
+    return ok(_detail(db, run, include_candidates=candidates))

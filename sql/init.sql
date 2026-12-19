@@ -87,7 +87,9 @@ CREATE TABLE IF NOT EXISTS `alert_event` (
   UNIQUE KEY `uk_alert_id` (`alert_id`),
   KEY `idx_dedupe_key` (`dedupe_key`),
   KEY `idx_alert_status` (`status`),
-  KEY `idx_alert_received` (`received_at`)
+  KEY `idx_alert_received` (`received_at`),
+  KEY `idx_alert_created` (`created_at`),
+  KEY `idx_alert_status_created` (`status`, `created_at`)
 ) ENGINE=InnoDB COMMENT='告警事件（去重与处置追踪）';
 
 -- ---------------------------------------------------------------------------
@@ -548,7 +550,8 @@ CREATE TABLE IF NOT EXISTS `lba_user_hourly` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_lba_user_hour` (`username`, `bucket`),
   KEY `idx_lba_user_hour_bucket` (`bucket`),
-  KEY `idx_lba_user_hour_last_active` (`last_active`)
+  KEY `idx_lba_user_hour_last_active` (`last_active`),
+  KEY `idx_lba_user_hour_scan` (`bucket`, `username`, `requests`, `fails`, `last_active`)
 ) ENGINE=InnoDB COMMENT='LBA 用户小时聚合';
 
 -- LBA 设备台账：一台物理终端一行（user × terminal_class）

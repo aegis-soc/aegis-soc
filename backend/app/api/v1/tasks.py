@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.common import BizError, client_ip, ok, paginate
@@ -152,8 +152,14 @@ def task_metrics(
     db: Session = Depends(get_db),
     _=Depends(require_perms("task:read")),
 ):
-    rows = db.query(DeviceTask.task_status, DeviceTask.id).all()
-    summary: dict[str, int] = {}
-    for status, _ in rows:
-        summary[status] = summary.get(status, 0) + 1
+    # 只让数据库分组计数：之前把 (status, id) 全部行读进 Python 逐个累加，
+    # 任务表累积到几十万/百万行后单次请求就要拉全表（内存与耗时都随行数涨）。
+    rows = (
+        db.query(DeviceTask.task_status, func.count(DeviceTask.id))
+        .group_by(DeviceTask.task_status)
+        .all()
+    )
+    summary: dict[str, int] = {
+        str(status): int(count) for status, count in rows
+    }
     return ok({"summary": summary, "max_retry": runtime.task_max_retry})

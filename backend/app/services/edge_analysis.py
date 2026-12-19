@@ -134,11 +134,25 @@ def overview(db: Session | None = None, source_code: str = "", range_key: str = 
     def produce() -> dict[str, Any]:
         now = utcnow()
         start = now - window
-        rows = db.query(EdgeEventHourly).filter(
-            EdgeEventHourly.source_code == code,
-            EdgeEventHourly.bucket >= start - timedelta(hours=1),
-            EdgeEventHourly.bucket <= now,
-        ).all()
+        # 只读聚合需要的窄列：主查询不碰 ip_detail / event_keys（大 TEXT），
+        # 否则 7d/30d 会把每个小时桶的明细 JSON 全量读进内存再逐行丢弃。
+        rows = (
+            db.query(
+                EdgeEventHourly.id,
+                EdgeEventHourly.bucket,
+                EdgeEventHourly.requests,
+                EdgeEventHourly.src_ips,
+                EdgeEventHourly.proxy_ips,
+                EdgeEventHourly.actions,
+                EdgeEventHourly.last_active,
+            )
+            .filter(
+                EdgeEventHourly.source_code == code,
+                EdgeEventHourly.bucket >= start - timedelta(hours=1),
+                EdgeEventHourly.bucket <= now,
+            )
+            .all()
+        )
 
         src_ips: dict[str, int] = {}
         proxy_ips: dict[str, int] = {}
@@ -164,7 +178,15 @@ def overview(db: Session | None = None, source_code: str = "", range_key: str = 
 
         top_ips = [{"ip": ip, "count": cnt} for ip, cnt in
                    sorted(src_ips.items(), key=lambda kv: -kv[1])[:TOP_IP_LIMIT]]
-        _attach_detail(top_ips, rows)
+        # 明细只对 Top IP 需要：主查询已经不读 ip_detail，这里按主键只补取
+        # 这一列（仍只查一次、不再带 event_keys 等大列）。
+        if top_ips and rows:
+            detail_rows = (
+                db.query(EdgeEventHourly.id, EdgeEventHourly.ip_detail)
+                .filter(EdgeEventHourly.id.in_([r.id for r in rows]))
+                .all()
+            )
+            _attach_detail(top_ips, detail_rows)
         top_proxy_ips = [{"ip": ip, "count": cnt} for ip, cnt in
                          sorted(proxy_ips.items(), key=lambda kv: -kv[1])[:TOP_IP_LIMIT]]
         trend_items = [{"hour": h, "count": trend[h]} for h in sorted(trend)]

@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, func, inspect as sa_inspect, select
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -66,12 +66,35 @@ def _is_local_peer(peer: str) -> bool:
         return True
 
 
+def count_select(stmt: Select) -> Select:
+    """给分页查询生成计数语句：单表实体查询优先 ``count(model.id)``。
+
+    原来的 ``select(func.count()).select_from(select(Model).subquery())`` 会把
+    所选全列（alert_event.raw_payload、inspection_report.checks 这类大 TEXT/JSON）
+    包进派生表；MySQL 对派生表不保证裁列，表一大翻页前先卡在计数上（与巡检历史
+    批次同一类问题，2026-12-19）。单实体、单表、无 GROUP BY / DISTINCT / HAVING
+    时直接 ``count(主键)``，语义完全等价（不涉及 JOIN 重复行）。
+    """
+    if not stmt._group_by_clauses and not stmt._having_criteria and not stmt._distinct:
+        descs = stmt.column_descriptions
+        if len(descs) == 1 and descs[0].get("entity") is not None:
+            mapper = sa_inspect(descs[0]["entity"], raiseerr=False)
+            pk = getattr(mapper, "primary_key", None)
+            froms = stmt.get_final_froms()
+            if (pk is not None and len(pk) == 1 and len(froms) == 1
+                    and getattr(mapper, "local_table", None) is froms[0]):
+                return (
+                    stmt.order_by(None).limit(None).offset(None)
+                    .with_only_columns(func.count(pk[0]))
+                )
+    return select(func.count()).select_from(stmt.order_by(None).subquery())
+
+
 def paginate(stmt: Select, db: Session, page: int, page_size: int) -> tuple[list[Any], int]:
     """对 Select 语句做分页，返回 (rows, total)。"""
     page = max(1, page)
     page_size = min(max(1, page_size), 200)
-    count_stmt = select(func.count()).select_from(stmt.order_by(None).subquery())
-    total = db.scalar(count_stmt) or 0
+    total = db.scalar(count_select(stmt)) or 0
     rows = list(db.scalars(stmt.offset((page - 1) * page_size).limit(page_size)).all())
     return rows, total
 

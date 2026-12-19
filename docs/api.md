@@ -60,8 +60,8 @@ RBAC 角色：
 |---|---|---|
 | POST | `/alerts/graylog` | Graylog Webhook（Secret 校验、去重、快速 `accepted`） |
 | POST | `/alerts/generic` | 通用告警入口（需 JWT） |
-| GET | `/alerts` | 告警列表（`status` / `source_system` / `keyword`） |
-| GET | `/alerts/{id}` | 告警详情 |
+| GET | `/alerts` | 告警列表（`status` / `source_system` / `keyword`）；不返回 `raw_payload`（SQL 层 defer），分页计数走 `count(alert_event.id)` |
+| GET | `/alerts/{id}` | 告警详情（含 `raw_payload`） |
 
 `POST /alerts/graylog` 响应示例：
 
@@ -84,7 +84,7 @@ RBAC 角色：
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/ioc/ips` | IP 黑名单列表 |
-| GET | `/ioc/stats/ban-layers` | 封禁分层账本：第一层 Graylog 告警封禁 vs 第二层 AI 巡检补封（`days` 默认 7） |
+| GET | `/ioc/stats/ban-layers` | 封禁分层账本：第一层 Graylog 告警封禁 vs 第二层 AI 巡检补封（`days` 默认 7，范围 1–90；`refresh=true` 跳过 30s 缓存重新统计） |
 | POST | `/ioc/ips` | 新增 IP 黑名单（白名单命中返回 403；`dispatch` 控制是否立即下发） |
 | GET | `/ioc/ips/{id}` | 详情 |
 | PUT | `/ioc/ips/{id}` | 更新置信度/风险/过期/标签/备注/状态 |
@@ -174,7 +174,7 @@ RBAC 角色：
 | POST | `/tasks/{id}/retry` | 人工重试 |
 | POST | `/tasks/{id}/cancel` | 取消 |
 | POST | `/tasks/{id}/approve?approve=true|false&reason=` | 审批通过 / 拒绝 |
-| GET | `/tasks/metrics/summary` | 状态汇总 |
+| GET | `/tasks/metrics/summary` | 状态汇总（MySQL `GROUP BY task_status` 计数，不拉全表） |
 
 任务状态：`PENDING` / `RUNNING` / `SUCCESS` / `FAILED` / `RETRY` / `CANCELED` / `APPROVING` / `REJECTED`。
 
@@ -183,7 +183,7 @@ RBAC 角色：
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/audit` | 审计日志（`op_type` / `operator`） |
-| GET | `/dashboard` | 首页统计与最近告警（`ineffective_block`：近 24h 封禁未生效提示） |
+| GET | `/dashboard` | 首页统计与最近告警（`ineffective_block`：近 24h 封禁未生效提示）。整页结果 Redis 缓存 30s；`kill_switch` 每次实时读取不随缓存延迟；`recent_alerts` 不含 `raw_payload` |
 | GET | `/system/status` | 版本、环境、缓存、熔断、插件数 |
 | GET / POST | `/system/kill-switch` | 读取 / 设置全局自动封禁熔断 |
 | GET | `/system/users` | 用户列表（仅 admin） |

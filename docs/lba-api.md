@@ -120,6 +120,19 @@
 
 Beat 每 5 分钟跑 `aegis.run_lba_collect`，把零信任流增量预聚合到 `lba_user_hourly`（用户×小时：请求数/失败数/IP·设备·域名明细/时间线快照，事件键去重）。取数策略（2026-12-02 修订）：**所有窗口（1h/24h/7d/30d）100% 只读本地预聚合表，永不回落 Graylog**——任何窗口实时拉 Graylog 都可能超前端 axios 15s；表空（首次部署/回填中）返回空集 + `source=store_empty`（前端提示"数据生成中"），读异常为 `source=store_error`。前端「更新」按钮传 `refresh=true` 跳过 Redis 缓存重读本地（不打 Graylog）；首次进入/切标签走缓存秒开。`overview.window_desc.source` 标明来源：`store` / `store_empty` / `store_error`（`live` 已废弃保留兼容）。首轮无水位回填 **30 天**（`FIRST_BACKFILL`）。
 
+### 2.1.1 容量与查询约束（2026-12-19）
+
+行为分析的数据量随采集累积（用户×小时桶，含 `events` / `event_keys` / `ips` / `devices` / `domains` 多个 JSON）。读数路径必须保持以下约束，否则首屏会重新变回分钟级/超时：
+
+| 路径 | 约束 | 原因 |
+|---|---|---|
+| `_users_from_store(..., with_timeline=False)`（概览/列表） | SQL 只取 `id/username/display_name/bucket/requests/fails/ips/devices/last_active` 窄列，不读 `events` / `event_keys` / `domains`；窗口起点落在小时中间的边界桶，单独按主键批量补取 `events` 并裁剪 `ts >= start_ms`（每 400 个 id 一批） | 之前整行 ORM 查询把大 JSON 全读出来再丢弃；1 万用户 × 24 桶时是首屏超时主因 |
+| `_candidate_usernames` | 一次 `GROUP BY username` 取 `SUM(fails)` / `MAX(last_active)`，内存里双轨（风险 150 + 活跃 150）各截一半后并集 | 原实现为风险轨/活跃轨各跑一次全窗口 GROUP BY |
+| 覆盖索引 | `lba_user_hourly(bucket, username, requests, fails, last_active)`（`idx_lba_user_hour_scan`，`sql/init.sql` + `sql/migrate_20261219_p0_perf.sql`） | 让候选聚合与全局统计 index-only，不读大 JSON |
+| 缓存 | 概览/列表 120s、详情 60s；「更新」传 `refresh=true` 跳过缓存 | 与之前一致 |
+
+回归测试见 `backend/tests/test_perf_p0.py`。
+
 ### GET /lba/collect/status
 
 ```json

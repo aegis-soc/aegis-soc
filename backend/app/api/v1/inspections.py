@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.common import BizError, client_ip, ok, paginate
 from app.database import get_db
@@ -58,13 +58,24 @@ def list_reports(
     db: Session = Depends(get_db),
     _=Depends(require_perms("inspection:read")),
 ):
+    # 历史列表只用分数/指标/摘要（点行才按 id 取详情看 checks）：checks 是
+    # 全量检查项 JSON，列表在 SQL 层就 defer，不把整份报告体读出来。
     stmt = (
         select(InspectionReport)
+        .options(defer(InspectionReport.checks))
         .order_by(InspectionReport.created_at.desc(), InspectionReport.id.desc())
     )
     rows, total = paginate(stmt, db, page, page_size)
+    # 组装时不访问 checks 属性（否则 deferred 逐行懒加载）；列表口径 checks=None，
+    # 详情接口（GET /inspections/reports/{id}）仍返回完整 checks。
+    fields = [name for name in InspectionOut.model_fields if name != "checks"]
+    items = [
+        InspectionOut.model_validate({name: getattr(r, name) for name in fields})
+        .model_dump(mode="json")
+        for r in rows
+    ]
     return ok({
-        "items": [InspectionOut.model_validate(r).model_dump(mode="json") for r in rows],
+        "items": items,
         "total": total, "page": page, "page_size": page_size,
     })
 
