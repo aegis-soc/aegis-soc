@@ -14,6 +14,13 @@
   Top IP 表新增「目标域名」列；老数据 / 无域名的桶显示「—」（`dst_domains: []`）。
   口径同步 `docs/edge-analysis.md`，回归测试 `tests/test_edge.py`。
 
+- **全局搜索关联关系补齐域名**：此前本地「关联关系」只有源 IP / 目标 IP 节点，IP 聚合里
+  的目标域名不显示。现在 `GET /api/v1/trace/search` 的 `edge` 层每项新增 `dst_domains`
+  （来自 `ip_detail[ip].h`，仅攻击源/代理源角色；没给 `dst_domain` 即为空），关联图把
+  目标域名作为 `domain` 节点连到中心 IP（关系 `domain`），域名台账查子域命中的父域也作为
+  `domain` 节点（关系 `threat`）入图；边界层表格新增「目标域名」列、时间线明细带「域名」；
+  实时聚合原本就按 `dst_domain` 生成域名节点，不变。口径同步 `docs/trace-search.md`。
+
 - **巡检候选单 IP 一键封禁**：巡检 P0 dry-run 下判定为「可封禁」（`would_block`）的候选
   原先只能复制 IP 到黑名单页手动新增；现在本轮候选表、历史候选 IP 表、历史批次详情表
   都在可封禁行提供「封禁」按钮，按单个 IP 弹窗确认（2h / 24h 默认 / 7d / 永久 + 备注），

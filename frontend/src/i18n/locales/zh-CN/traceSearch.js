@@ -210,7 +210,7 @@ export default {
     edge: {
       title: 'IPS / WAF / NTA 历史',
       empty: '窗口内没有该 IP 的聚合命中',
-      note: '聚合表只有 IP 维度（无域名）；按目的 IP 反查仅覆盖每桶 Top 攻击源。',
+      note: '聚合表按 IP 聚合并带 Top 攻击源的目标 IP / 目标域名（设备给 dst_domain 时才有）；按目的 IP 反查仅覆盖每桶 Top 攻击源。',
       col: {
         bucket: '小时桶',
         source: '来源',
@@ -218,6 +218,7 @@ export default {
         hits: '命中次数',
         actions: '动作',
         dst: '目的地址',
+        dstDomain: '目标域名',
         srcs: '其他攻击源',
         rules: '规则',
       },
@@ -256,7 +257,7 @@ export default {
   },
   unsupported: {
     patrol: '巡检历史仅支持 IP 查询，域名查询不适用。',
-    edge: 'IPS / WAF / NTA 聚合表只有 IP 维度，域名查询不适用（域名可查黑名单、告警与恶意域名台账）。',
+    edge: 'IPS / WAF / NTA 聚合层按 IP 查询（目标域名随攻击源明细展示），不支持按域名反查（域名可查黑名单、告警与恶意域名台账）。',
     threat: '恶意域名台账仅支持域名查询，IP 查询不适用（可看黑名单、巡检、聚合与告警）。',
   },
   layerError: '该层查询失败：{message}',

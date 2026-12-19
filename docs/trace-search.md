@@ -25,7 +25,7 @@
 |---|---|---|---|
 | 黑名单 | `ioc_indicator` + `ioc_ip_detail` / `ioc_domain_detail` + `ip_whitelist` + `device_task` | IP：`normalized_value` 精确 + `ip_bin/prefix_len/address_family` CIDR 包含（与 `validate_ioc` 写入格式一致）；域名：`root_domain` 取行后双向后缀匹配（父域/子域都算，`*.` 通配同口径）+ `normalized_value` 精确；白名单复用 `check_whitelist`；任务按 `ioc_value` / 命中 `ioc_id` | 支持 |
 | 巡检历史 | `patrol_candidate` + `patrol_run` + `patrol_ip_round` | IP：候选逐轮判定（decision / hits / rules / streams / 原因）+ 48h 逐轮留痕 + 窗口内巡检轮次数 | 不支持（仅 IP） |
-| IPS/WAF/NTA 聚合 | `edge_event_hourly`（`ips/waf/nta`） | IP：来源命中（`src_ips` / `proxy_ips`）、按攻击源明细（`ip_detail[ip]`，含目标/动作/类别/规则）、按目的 IP 反查（遍历 `ip_detail` 其他源节点的 `d`）；小时桶内动作与目标汇总 | 不支持（表无域名维度） |
+| IPS/WAF/NTA 聚合 | `edge_event_hourly`（`ips/waf/nta`） | IP：来源命中（`src_ips` / `proxy_ips`）、按攻击源明细（`ip_detail[ip]`，含目标 IP / 目标域名 `h` / 动作 / 类别 / 规则）、按目的 IP 反查（遍历 `ip_detail` 其他源节点的 `d`）；小时桶内动作与目标汇总（`dst_ips` / `dst_domains`） | 不支持（按域名反查不适用；目标域名随 IP 查询展示） |
 | 告警记录 | `alert_event` | 对象值对 `title` / `raw_payload` / `alert_id` / `src_ips` / `ioc_candidates` 做 LIKE 召回，再用 `_contains_value` 逐字段复核并给出 `matched_fields` | 支持 |
 | 恶意域名台账 | `threat_domain` | 域名：`domain` 精确 + 子域 `LIKE %.查询值` + 查询值的各级后缀 `IN`（查子域能命中父域台账）；IP 不适用 | 支持（仅域名） |
 
@@ -60,8 +60,8 @@
   其余层对 `all` 截到近 30 天）或自定义 `start/end`（ISO 时间，最多 30 天）。
 - **本地缺口如实标注**（返回 `supported: false` + `reason`，页面展示原因而非空表）：
   - 巡检历史只有 IP 维度（`patrol_ip_only`）；`patrol_ip_round` 仅保留 48 小时；
-  - IPS/WAF/NTA 聚合表无域名维度（`edge_no_domain_dimension`），且 `ip_detail` 只覆盖每桶
-    Top 攻击源，按目的 IP 反查只在这些 Top 源里找；
+  - IPS/WAF/NTA 聚合层按 IP 查询（目标域名 `dst_domain` 随攻击源明细以 `dst_domains` 展示），
+    不支持按域名反查；且 `ip_detail` 只覆盖每桶 Top 攻击源，按目的 IP 反查只在这些 Top 源里找；
   - 恶意域名台账按 IP 查询不适用（`domain_only`）；
   - 原始日志明细不在本地库，需要时切到全量模式查 Graylog。
 
@@ -74,7 +74,9 @@
   `{center, nodes, edges, truncated}`：
   - `ip` 节点：聚合里同源目标 IP（`connect`）、目的反查到的其他攻击源（`connect`）、
     告警 `src_ips` / 候选 IOC（`alert`）、域名台账 `last_src_ip`（`threat`）；
-  - `domain` 节点：告警候选/URL 域名（`domain` / `alert`）；
+  - `domain` 节点：聚合 `ip_detail[ip].h` 的目标域名（`domain`，仅攻击源角色；设备没给
+    `dst_domain` 就不入图）、告警候选/URL 域名（`domain` / `alert`）、域名台账命中的
+    父域/子域（`threat`）；
   - `user` 节点：实时日志里的 `username`（`user`）。
   节点自身不重复入图；本地与实时结果按节点/边合并累计次数。页面点击 IP/域名节点可继续
   以它为中心搜索。

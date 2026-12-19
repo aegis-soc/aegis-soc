@@ -533,6 +533,9 @@
               <el-table-column :label="t('traceSearch.layer.edge.col.dst')" min-width="170">
                 <template #default="{ row }">{{ pairsText(row.dst_ips) }}</template>
               </el-table-column>
+              <el-table-column :label="t('traceSearch.layer.edge.col.dstDomain')" min-width="170">
+                <template #default="{ row }">{{ pairsText(row.dst_domains) }}</template>
+              </el-table-column>
               <el-table-column :label="t('traceSearch.layer.edge.col.srcs')" min-width="160">
                 <template #default="{ row }">{{ srcsText(row.srcs) }}</template>
               </el-table-column>

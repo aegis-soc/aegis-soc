@@ -210,7 +210,7 @@ export default {
     edge: {
       title: 'IPS / WAF / NTA history',
       empty: 'No aggregate hits for this IP in the window',
-      note: 'Aggregates are IP-only (no domain dimension); reverse lookup by destination IP only covers the top attackers of each bucket.',
+      note: 'Aggregates are keyed by IP and include target IPs / target domains for top attackers (domain appears only when the device sends dst_domain); reverse lookup by destination IP only covers the top attackers of each bucket.',
       col: {
         bucket: 'Hour bucket',
         source: 'Source',
@@ -218,6 +218,7 @@ export default {
         hits: 'Hits',
         actions: 'Actions',
         dst: 'Destinations',
+        dstDomain: 'Target domains',
         srcs: 'Other attackers',
         rules: 'Rules',
       },
@@ -256,7 +257,7 @@ export default {
   },
   unsupported: {
     patrol: 'Patrol history only supports IP queries — not applicable to domains.',
-    edge: 'IPS / WAF / NTA aggregates are IP-only — not applicable to domains (domains can use blocklist, alerts and the domain ledger).',
+    edge: 'IPS / WAF / NTA aggregates are queried by IP (target domains are shown with attacker details) — domain reverse lookup is not supported (use blocklist, alerts and the domain ledger for domains).',
     threat: 'The malicious domain ledger only supports domain queries — not applicable to IPs (see blocklist, patrol, aggregates and alerts).',
   },
   layerError: 'Layer query failed: {message}',

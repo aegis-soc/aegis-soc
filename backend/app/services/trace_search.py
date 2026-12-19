@@ -9,8 +9,9 @@
 - **两种搜索模式**（配置项 ``trace_search_mode``，落 ``system_setting``）：
   ``local`` 只查本地；``full`` 在本地结果之外，再异步向每条已配日志流查询 Graylog
   实时日志（指标过滤，不是拉全量日志）。
-- **本地缺口如实标注**：IPS/WAF 聚合表只有 IP 维度（没有域名），目的 IP 明细只
-  覆盖每桶 Top 攻击源；巡检历史只有 IP；``patrol_ip_round`` 只留 48 小时。
+- **本地缺口如实标注**：IPS/WAF 聚合层按 IP 查询（目标域名随攻击源明细展示），
+  不支持按域名反查；目的 IP 明细只覆盖每桶 Top 攻击源；巡检历史只有 IP；
+  ``patrol_ip_round`` 只留 48 小时。
 - **Graylog 实时查询**：按指标拼 Lucene 查询、单次 5000 条/片、按时间从新到旧
   切片取，单片打满再二分，单流上限 20000 条；结果放缓存（Redis，TTL 1 小时），
   不落长期表；某条流失败只标记该流。
@@ -746,6 +747,7 @@ def _layer_edge(db: Session, info: dict[str, Any], win: dict[str, Any]) -> dict[
         if not isinstance(node, dict):
             node = {}
         dst_map = node.get("d") if isinstance(node.get("d"), dict) else {}
+        domain_map = node.get("h") if isinstance(node.get("h"), dict) else {}
         # 以该 IP 为目的地址时，明细在「其他攻击源」的节点里：要跨 ip_detail 反查，
         # 不能只看 detail[ip]（那只是它作为攻击源时的目标）
         srcs: list[dict[str, Any]] = []
@@ -776,6 +778,7 @@ def _layer_edge(db: Session, info: dict[str, Any], win: dict[str, Any]) -> dict[
         cats = {str(k): _safe_int(v) for k, v in (node.get("c") or {}).items()} if isinstance(node.get("c"), dict) else {}
         rules = {str(k): _safe_int(v) for k, v in (node.get("r") or {}).items()} if isinstance(node.get("r"), dict) else {}
         dsts = {str(k): _safe_int(v) for k, v in dst_map.items()}
+        domains = {str(k): _safe_int(v) for k, v in domain_map.items()}
         for a, c in acts.items():
             action_totals[a] += c
         hits_total += hits
@@ -797,6 +800,7 @@ def _layer_edge(db: Session, info: dict[str, Any], win: dict[str, Any]) -> dict[
             "cats": cats,
             "rules": rules,
             "dst_ips": dsts if (src_hits or proxy_hits) else {},
+            "dst_domains": domains if (src_hits or proxy_hits) else {},
             "srcs": srcs[:5],
         })
 
@@ -1054,6 +1058,11 @@ def _local_relations(info: dict[str, Any], layers: dict[str, dict[str, Any]]) ->
                 host = _host_part(str(dst_key))
                 if _valid_ip(host):
                     store.add(host, "ip", "connect", ts=item.get("bucket"), count=_safe_int(cnt, 1))
+            # 目标域名（edge_collector 写入 ip_detail 的 h 维）：设备没给就是空，不入图
+            for domain, cnt in (item.get("dst_domains") or {}).items():
+                if _clean_domain(str(domain)):
+                    store.add(str(domain), "domain", "domain", ts=item.get("bucket"),
+                              count=_safe_int(cnt, 1))
         if "dst" in roles and not ("src" in roles or "proxy" in roles):
             for src in item.get("srcs") or []:
                 if isinstance(src, dict) and _valid_ip(src.get("ip")):
@@ -1071,6 +1080,9 @@ def _local_relations(info: dict[str, Any], layers: dict[str, dict[str, Any]]) ->
         src = row.get("last_src_ip")
         if src:
             store.add(str(src), "ip", "threat", ts=row.get("last_seen"),
+                      count=_safe_int(row.get("hit_count"), 1))
+        if row.get("domain"):
+            store.add(str(row.get("domain")), "domain", "threat", ts=row.get("last_seen"),
                       count=_safe_int(row.get("hit_count"), 1))
 
     return store.payload()
@@ -1142,9 +1154,11 @@ def _local_timeline(layers: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         roles = "/".join(EDGE_ROLE_LABELS.get(r, r) for r in (item.get("roles") or [])) or "-"
         acts = "，".join(f"{k}×{v}" for k, v in list((item.get("actions") or {}).items())[:3]) or "-"
         targets = "，".join(f"{k}×{v}" for k, v in list((item.get("dst_ips") or {}).items())[:3])
+        domains = "，".join(f"{k}×{v}" for k, v in list((item.get("dst_domains") or {}).items())[:3])
         add(item.get("bucket"), "edge",
             f"{item.get('source_label') or item.get('source_code')} · {roles}",
-            f"命中 {item.get('hits', 0)} 次 · 动作 {acts}" + (f" · 目标 {targets}" if targets else ""),
+            f"命中 {item.get('hits', 0)} 次 · 动作 {acts}" + (f" · 目标 {targets}" if targets else "")
+            + (f" · 域名 {domains}" if domains else ""),
             {"source_code": item.get("source_code"), "roles": item.get("roles"),
              "hits": item.get("hits")})
 

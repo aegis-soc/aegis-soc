@@ -263,7 +263,8 @@ def _seed_local_layers() -> None:
             proxy_ips=json.dumps({TARGET_IP: 1}),
             actions=json.dumps({"block": 5, "alert": 2}),
             ip_detail=json.dumps({
-                TARGET_IP: {"d": {"10.0.0.5:443": 4}, "a": {"block": 5},
+                TARGET_IP: {"d": {"10.0.0.5:443": 4}, "h": {"web.example.com": 4},
+                            "a": {"block": 5},
                             "c": {"扫描探测": 5}, "r": {"规则A": 5}},
             }),
             last_active=now - timedelta(hours=1),
@@ -375,11 +376,13 @@ def test_local_ip_search_all_layers_relations_and_timeline(client, auth_headers)
     assert ips_row["roles"] == ["src", "proxy"]
     assert ips_row["hits"] == 7 and ips_row["src_hits"] == 6 and ips_row["proxy_hits"] == 1
     assert ips_row["dst_ips"] == {"10.0.0.5:443": 4}
+    assert ips_row["dst_domains"] == {"web.example.com": 4}
     assert ips_row["actions"] == {"block": 5}
     assert ips_row["cats"] == {"扫描探测": 5}
     assert ips_row["source_label"] == "IPS 入侵防御"
     waf_row = by_code["waf"]
     assert waf_row["roles"] == ["dst"] and waf_row["hits"] == 3
+    assert waf_row["dst_domains"] == {}      # 目的角色不归属源侧域名
     assert waf_row["srcs"] == [{"ip": OTHER_SRC, "count": 3}]
     assert edge["summary"]["hits_total"] == 10
     assert edge["summary"]["sources"] == {"ips": 7, "waf": 3}
@@ -420,8 +423,12 @@ def test_local_ip_search_all_layers_relations_and_timeline(client, auth_headers)
     assert ("ip:10.0.0.5" in {n["id"] for n in rel["nodes"]})
     assert ("ip:45.83.220.30" in {n["id"] for n in rel["nodes"]})
     assert ("domain:codex.com.ai" in {n["id"] for n in rel["nodes"]})
+    assert ("domain:web.example.com" in {n["id"] for n in rel["nodes"]})
     conn = edge_map.get((f"ip:{TARGET_IP}", "ip:10.0.0.5"))
     assert conn and conn["type"] == "connect" and conn["count"] == 4
+    dst_domain_edge = edge_map.get((f"ip:{TARGET_IP}", "domain:web.example.com"))
+    assert dst_domain_edge and dst_domain_edge["type"] == "domain"
+    assert dst_domain_edge["count"] == 4
     src_edge = edge_map.get((f"ip:{TARGET_IP}", f"ip:{OTHER_SRC}"))
     assert src_edge and src_edge["type"] == "connect" and src_edge["count"] == 3
     dom_edge = edge_map.get((f"ip:{TARGET_IP}", "domain:codex.com.ai"))
@@ -478,6 +485,9 @@ def test_local_domain_search_blacklist_threat_domain_and_alerts(client, auth_hea
         assert rel["center"] == f"domain:{query}"
         ids = {n["id"]: n for n in rel["nodes"]}
         assert f"ip:{TARGET_IP}" in ids
+        # 查子域时台账命中的父域也作为域名节点入图（中心自身不重复入图）
+        if query == "sub.codex.com.ai":
+            assert f"domain:{DOMAIN}" in ids and ids[f"domain:{DOMAIN}"]["kind"] == "domain"
         threat_edge = next(e for e in rel["edges"] if e["target"] == f"ip:{TARGET_IP}")
         assert threat_edge["type"] in {"threat", "alert"}
 
