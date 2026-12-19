@@ -37,6 +37,19 @@
   前端配置表单同步更新；已保存的旧 `waf_observed.hits` 配置在读取时自动忽略并回落新默认。
 
 ### 改进
+- **巡检页打开慢/历史候选与历史批次超时**：现场表现为 AI 分析 → 日志巡检打开后
+  「历史候选 IP」「历史批次」一直转圈，很久才报超时；候选切 3d 偶发能出。排查出三处
+  随巡检累积数据量放大的查询缺陷并修正——① 历史批次计数不再把 `patrol_run` 整行
+  （含 `steps`/`summary` 大 JSON）塞进派生表做 `count(*)`，改为只数主键、列表仍不读
+  `steps`；② 历史候选改为「先取窗口内轮次（走 `idx_patrol_time`）→ 按 200 轮/批查候选
+  `run_id IN (...)`（走 `idx_patrol_run`）拿满 2,000 条即停 → 排序截断后只按主键捞最终
+  ≤ limit 条的完整明细」，不再依赖 MySQL 为 JOIN+ORDER BY 选驱动表（候选表大了会退化成
+  全表扫 `patrol_candidate` + filesort），也避免为未返回的 IP 读出最多 2,000 行 JSON 明细；
+  ③ 新增 `patrol_candidate(decision, created_at)` 与 `ioc_indicator(ioc_type, created_at)`
+  复合索引（`sql/init.sql` + 幂等迁移 `sql/migrate_20261219_patrol_perf.sql`），封禁分层
+  统计（巡检页与首页都会调）不再全表扫两张流水表；前端封禁分层读接口超时 15s→30s。
+  回归测试 `tests/test_patrol_perf.py`（跨批聚合、明细只给 limit、计数/列表 SQL 不读
+  `steps`、索引与迁移存在性）。
 - **「AI 接入」页可直接编辑接入点**：此前该页为只读，提示仍写着「配置只在环境变量里」，
   未接入时只能去「系统 → 运行配置」改；现在管理员可在页面「接入配置」里直接改接口地址、
   API Key、模型、外发档位与脱敏盐，并支持「测试连接」（可测未保存的值）、清除密钥、

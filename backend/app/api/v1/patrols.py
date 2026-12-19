@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, defer
 
 from datetime import timedelta
 
-from app.common import BizError, client_ip, ok, paginate
+from app.common import BizError, client_ip, ok
 from app.database import get_db, utcnow
 from app.deps import require_perms
 from app.engines.validation import check_whitelist
@@ -207,15 +207,30 @@ def list_runs(
     # 执行流水（steps）是整轮每步流水的大 JSON，列表根本用不到：在 SQL 层就
     # 不取，别为了随后 pop 掉而先把 10 条大 JSON 读出来反序列化一遍
     # （2026-12-15 反馈打开巡检页变慢）。
-    stmt = select(PatrolRun).options(defer(PatrolRun.steps))
+    #
+    # 2026-12-19：计数不能再用 paginate(select(PatrolRun)) —— 它拼的
+    # `SELECT count(*) FROM (SELECT 全列含 steps, summary FROM patrol_run)` 在
+    # MySQL 上会把整表的大 JSON 物化出来（优化器不保证合并/裁列），历史批次
+    # 一打开就 30s 超时。计数单独只数主键，列表仍按已加载列组装。
+    conditions = []
     if status:
         # running = 正在跑（页面轮询会看到这一状态），必须能按它筛；
         # 半路失败会被兜底改写成 failed，不会永远停在 running
         if status not in {"ok", "degraded", "failed", "skipped", "running"}:
             raise BizError("status 取值非法", 400, 400)
-        stmt = stmt.where(PatrolRun.status == status)
-    stmt = stmt.order_by(PatrolRun.created_at.desc(), PatrolRun.id.desc())
-    rows, total = paginate(stmt, db, page, page_size)
+        conditions.append(PatrolRun.status == status)
+    total = int(db.scalar(
+        select(func.count(PatrolRun.id)).where(*conditions)
+    ) or 0)
+    stmt = select(PatrolRun).options(defer(PatrolRun.steps))
+    if conditions:
+        stmt = stmt.where(*conditions)
+    stmt = (
+        stmt.order_by(PatrolRun.created_at.desc(), PatrolRun.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    rows = list(db.scalars(stmt).all())
     cfg = load_config(db)
     items = []
     for r in rows:
@@ -240,6 +255,9 @@ def list_runs(
 # 24h/288 轮里绝大多数轮次是 0 条，真实规模是几十到几百行；2,000 足够覆盖
 # 一周的偶发攻击，同时给跨 720h 的极端回看留一个上限。
 CANDIDATE_SCAN_LIMIT = 2000
+# 分段查候选时每批带多少个 run_id：IN 列表 ≤200，MySQL 稳定走 idx_patrol_run，
+# 不会因为窗口内轮次多（7d=2,016 轮 / 30d=8,640 轮）退化成全表扫描。
+RECENT_RUN_CHUNK = 200
 
 
 @router.get("/patrols/candidates/recent")
@@ -265,32 +283,54 @@ def recent_candidates(
     """
     now = utcnow()
     since = now - timedelta(hours=hours)
-    # 两段取数：第一段只扫**窄列**（不带 rules / samples / evidence / history 这些
-    # 大 JSON），按时间倒序取最近 CANDIDATE_SCAN_LIMIT 条做跨轮合并；第二段只把
-    # 「每个 IP 最近一轮」那几行的完整明细按主键捞回来（≤ limit 条）。
-    # 之前一次性把 2,000 条候选整行 ORM 读出来（含全部大 JSON），打开巡检页
-    # 直接撞前端 15s 超时（2026-12-15 反馈）——合并不需要历史轮的规则/证据。
-    rows = (
-        db.query(
-            PatrolCandidate.id,
-            PatrolCandidate.ip_value,
-            PatrolCandidate.streams,
-            PatrolCandidate.hits,
-            PatrolCandidate.severity,
-            PatrolCandidate.first_seen,
-            PatrolCandidate.last_seen,
-            PatrolRun.id.label("run_id"),
-            PatrolRun.created_at.label("run_created_at"),
-            PatrolRun.window_start,
-            PatrolRun.window_end,
-            PatrolRun.mode,
-        )
-        .join(PatrolRun, PatrolRun.id == PatrolCandidate.run_id)
+    # 三段取数，全部走索引且执行计划确定：
+    #   1) 先取窗口内的轮次（只有 id/created_at，走 idx_patrol_time，数据量极小）；
+    #   2) 再按轮次**分批**取候选窄列（走 idx_patrol_run），拿满
+    #      CANDIDATE_SCAN_LIMIT 条即停，按轮次时间倒序合并；
+    #   3) 只对最终要返回的 ≤ limit 个 IP，按主键捞最近一轮的完整明细。
+    #
+    # 为什么不直接 JOIN + ORDER BY patrol_run.created_at LIMIT 2000：候选表逐轮
+    # 累积到几十万/百万行后（5 分钟一轮、单轮最多 200 条候选），MySQL 优化器可能
+    # 选 patrol_candidate 当驱动表做全表扫描 + filesort——页面打开 30s 超时，
+    # 2026-12-19 反馈：24h 卡死、点 3d 偶尔能出。拆成「先定轮次、再按 run_id 范围
+    # 取候选」后计划恒定走索引，数据量只决定要读几条候选，不再影响 JOIN 计划。
+    # 第二段同理：之前按窗口内出现过的全部 IP 捞明细（最多 2,000 行大 JSON），
+    # 响应实际只回 limit 条；现在先排序截断，再只捞这 ≤ limit 行的明细。
+    run_rows = (
+        db.query(PatrolRun.id, PatrolRun.created_at)
         .filter(PatrolRun.created_at >= since)
         .order_by(PatrolRun.created_at.desc(), PatrolRun.id.desc())
-        .limit(CANDIDATE_SCAN_LIMIT)
         .all()
     )
+    runs_in_window = len(run_rows)
+    run_order = [(int(r.id), r.created_at) for r in run_rows]
+    created_by_run = {run_id: created for run_id, created in run_order}
+
+    rows = []
+    scanned = 0
+    for start in range(0, len(run_order), RECENT_RUN_CHUNK):
+        if scanned >= CANDIDATE_SCAN_LIMIT:
+            break
+        chunk_ids = [run_id for run_id, _ in run_order[start:start + RECENT_RUN_CHUNK]]
+        part = (
+            db.query(
+                PatrolCandidate.id,
+                PatrolCandidate.run_id,
+                PatrolCandidate.ip_value,
+                PatrolCandidate.streams,
+                PatrolCandidate.hits,
+                PatrolCandidate.severity,
+                PatrolCandidate.first_seen,
+                PatrolCandidate.last_seen,
+            )
+            .filter(PatrolCandidate.run_id.in_(chunk_ids))
+            .order_by(PatrolCandidate.run_id.desc(), PatrolCandidate.id.desc())
+            .limit(CANDIDATE_SCAN_LIMIT - scanned)
+            .all()
+        )
+        # run_id 自增与创建时间同序；批内按 run_id 倒序即最近一轮在前
+        rows.extend(part)
+        scanned += len(part)
 
     merged: dict[str, dict] = {}
     latest_ids: dict[str, int] = {}
@@ -300,7 +340,7 @@ def recent_candidates(
             continue
         item = merged.get(ip_value)
         if item is None:
-            # 行是按时间倒序取的，第一次遇到就是该 IP 的**最近一轮**
+            # 行是按轮次时间倒序取的，第一次遇到就是该 IP 的**最近一轮**
             latest_ids[ip_value] = row.id
             merged[ip_value] = {
                 "ip_value": ip_value,
@@ -317,11 +357,11 @@ def recent_candidates(
                 "history": None,
                 "first_seen": row.first_seen,
                 "last_seen": row.last_seen,
-                "last_run_at": row.run_created_at,
+                "last_run_at": created_by_run.get(row.run_id) or now,
                 "last_run_id": row.run_id,
-                "last_window_start": row.window_start,
-                "last_window_end": row.window_end,
-                "mode": row.mode,
+                "last_window_start": None,
+                "last_window_end": None,
+                "mode": "",
             }
             continue
         item["hits_total"] += int(row.hits or 0)
@@ -339,10 +379,29 @@ def recent_candidates(
                               or row.last_seen > item["last_seen"]):
             item["last_seen"] = row.last_seen
 
-    # 完整明细只给「每个 IP 最近一轮」：规则、证据样本、跨窗快照、处置判定
-    ids = list(latest_ids.values())
-    if ids:
-        id_to_ip = {cid: ip for ip, cid in latest_ids.items()}
+    items = sorted(merged.values(), key=lambda i: i["last_run_at"], reverse=True)
+    selected = items[:limit]
+
+    if selected:
+        # 最近一轮的批次元数据（时间/窗口/模式）只按需要的批次补
+        selected_run_ids = list({item["last_run_id"] for item in selected})
+        for run_id, created, window_start, window_end, mode in db.query(
+            PatrolRun.id,
+            PatrolRun.created_at,
+            PatrolRun.window_start,
+            PatrolRun.window_end,
+            PatrolRun.mode,
+        ).filter(PatrolRun.id.in_(selected_run_ids)):
+            for item in selected:
+                if item["last_run_id"] == run_id:
+                    item["last_run_at"] = created
+                    item["last_window_start"] = window_start
+                    item["last_window_end"] = window_end
+                    item["mode"] = mode
+
+        # 完整明细只给要返回的 ≤ limit 条：规则、证据样本、跨窗快照、处置判定
+        ids = [latest_ids[item["ip_value"]] for item in selected]
+        id_to_ip = {latest_ids[item["ip_value"]]: item["ip_value"] for item in selected}
         for row in db.query(
             PatrolCandidate.id,
             PatrolCandidate.rules,
@@ -360,22 +419,17 @@ def recent_candidates(
             item["decision_reason"] = row.decision_reason
             item["history"] = row.history
 
-    items = sorted(merged.values(), key=lambda i: i["last_run_at"], reverse=True)
     return ok({
         "hours": hours,
         "since": since,
         "now": now,
         "total": len(items),
         "returned": min(len(items), limit),
-        "scanned": len(rows),
-        "truncated": len(rows) >= CANDIDATE_SCAN_LIMIT,
+        "scanned": scanned,
+        "truncated": scanned >= CANDIDATE_SCAN_LIMIT,
         # 窗口内一共跑了多少轮：候选 0 时要能分清「没命中」和「压根没跑」
-        "runs_in_window": int(
-            db.query(func.count(PatrolRun.id))
-            .filter(PatrolRun.created_at >= since)
-            .scalar() or 0
-        ),
-        "items": items[:limit],
+        "runs_in_window": runs_in_window,
+        "items": selected,
     })
 
 

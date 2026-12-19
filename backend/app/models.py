@@ -115,6 +115,7 @@ class IocIndicator(Base):
         Index("idx_ioc_status", "status"),
         Index("idx_ioc_expire", "expire_at"),
         Index("idx_ioc_type", "ioc_type"),
+        Index("idx_ioc_type_created", "ioc_type", "created_at"),
         Index("idx_ioc_source", "source_type"),
         Index("idx_ioc_geo", "geo_country"),
     )
@@ -525,6 +526,12 @@ class PatrolCandidate(Base):
     __table_args__ = (
         Index("idx_patrol_ip", "ip_value"),
         Index("idx_patrol_run", "run_id"),
+        # 封禁分层统计按「判定 + 时间窗」过滤/分组：没有这个索引时
+        # patrol_candidate 累积到几十万行后每次打开巡检页/首页都要全表扫。
+        # (decision, created_at) 同时满足 ban_ineffective 的
+        # WHERE decision=? AND created_at>=? ORDER BY created_at DESC LIMIT 2000，
+        # 以及 GROUP BY decision 的窗口计数（覆盖索引，不回表）。
+        Index("idx_patrol_decision_created", "decision", "created_at"),
     )
 
     id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)

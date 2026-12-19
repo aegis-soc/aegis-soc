@@ -72,7 +72,7 @@ export const api = {
     http.get(`/patrols/ip/${encodeURIComponent(ip)}/history`, { params }),
   patrolNotifyTest: () => http.post('/patrols/notify/test', null, { timeout: 20000 }),
   patrolMcpTest: (data) => http.post('/patrols/mcp/test', data, { timeout: 60000 }),
-  banLayerStats: (params) => http.get('/ioc/stats/ban-layers', { params }),
+  banLayerStats: (params) => http.get('/ioc/stats/ban-layers', { params, timeout: 30000 }),
 
   logSources: () => http.get('/log-sources'),
   // 契约字段目录：必填/复核下拉的唯一来源（前端不再硬编码字段名，否则和后端漂移）

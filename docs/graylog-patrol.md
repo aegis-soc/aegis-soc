@@ -539,6 +539,24 @@ len(after) >= ineffective_hits   # 封后命中数达标才判 ban_ineffective
   挂着 `active`；照 status 判会把「早就不封了」说成「还在封」，于是「为什么没再封」
   永远解释不通。抽屉里的状态列在 `expire_at` 已过时显示「已过期」并降级为灰色。
 
+## 5.1.1 巡检页历史查询的性能约束（2026-12-19）
+
+巡检每 5 分钟一轮（288 轮/天），单轮最多 200 条候选，`patrol_candidate` 与
+`patrol_run` 会持续累积。页面打开会并发拉「最近一轮、历史候选 IP、历史批次、封禁分层、
+规则说明」，以下约束必须保持，否则数据量上来后又会 30s 超时：
+
+| 接口/查询 | 约束 | 原因 |
+|---|---|---|
+| `GET /patrols` 计数 | 单独 `count(patrol_run.id)`，不要把 `select(PatrolRun)` 整行塞进派生表 | 整行含 `steps`/`summary` 大 JSON，MySQL 优化器不保证合并/裁列，翻页会先物化整表 JSON |
+| `GET /patrols` 列表 | SQL 层 `defer(steps)`，按已加载列组装 | 列表不展示执行流水；`.steps` 属性访问会触发懒加载再查一遍 |
+| `GET /patrols/candidates/recent` | 先查窗口内 `patrol_run`（`idx_patrol_time`）→ 按 200 轮/批查候选 `run_id IN (...)`（`idx_patrol_run`），拿满 `CANDIDATE_SCAN_LIMIT=2000` 条即停；排序截断后**只**为最终返回的 ≤ limit 条捞明细 | 直接 JOIN + `ORDER BY patrol_run.created_at LIMIT 2000` 依赖优化器选驱动表，候选表大了可能全表扫 `patrol_candidate` + filesort；旧实现还会为窗口内全部 IP（最多 2,000 条）读大 JSON 明细，而响应只回 limit 条 |
+| `GET /ioc/stats/ban-layers` | 依赖复合索引 `patrol_candidate(decision, created_at)`、`ioc_indicator(ioc_type, created_at)` | 原先按判定+时间窗过滤/分组无对应索引，巡检页和首页每次打开都全表扫 |
+
+索引由 `sql/init.sql`（新库）与 `sql/migrate_20261219_patrol_perf.sql`（老库，幂等，
+`deploy.sh` 自动执行）维护；回归测试见 `tests/test_patrol_perf.py`。若页面仍慢，先在库上
+`SHOW INDEX FROM patrol_candidate;` 确认索引存在，再用 `EXPLAIN` 看上述查询是否走
+`idx_patrol_run` / `idx_patrol_time` / `idx_patrol_decision_created`。
+
 ## 5.2 分层账本：两层封禁各封了多少
 
 产品的封禁链路是两层，账必须分开算：

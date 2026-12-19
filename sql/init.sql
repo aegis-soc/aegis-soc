@@ -121,6 +121,7 @@ CREATE TABLE IF NOT EXISTS `ioc_indicator` (
   KEY `idx_ioc_status` (`status`),
   KEY `idx_ioc_expire` (`expire_at`),
   KEY `idx_ioc_type` (`ioc_type`),
+  KEY `idx_ioc_type_created` (`ioc_type`, `created_at`),
   KEY `idx_ioc_source` (`source_type`),
   KEY `idx_ioc_geo` (`geo_country`)
 ) ENGINE=InnoDB COMMENT='IOC 主表（黑名单流水，同值不合并）';
@@ -439,7 +440,8 @@ CREATE TABLE IF NOT EXISTS `patrol_candidate` (
   `created_at`      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`),
   KEY `idx_patrol_run` (`run_id`),
-  KEY `idx_patrol_ip` (`ip_value`)
+  KEY `idx_patrol_ip` (`ip_value`),
+  KEY `idx_patrol_decision_created` (`decision`, `created_at`)
 ) ENGINE=InnoDB COMMENT='日志巡检候选 IP';
 
 -- 巡检留痕：每轮每个 IP 一行计数快照。规则阈值之前就写，慢速攻击才有原料可累计；
