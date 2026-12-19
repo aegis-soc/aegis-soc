@@ -4,7 +4,7 @@
 - 四个窗口 1h/24h/7d/30d 全部只读本地预聚合，不打 Graylog（秒开、不 timeout）；
 - 表空/采集器未跑 → source=store_empty，前端提示「数据生成中」；
 - 统计维度：攻击源 IP 数、action 原值分类汇总、请求总量、按小时趋势、
-  Top 攻击 IP（带目标 IP / 动作三分 / 攻击分类，可一键加黑）。
+  Top 攻击 IP（带目标 IP / 目标域名 / 动作三分 / 攻击分类，可一键加黑）。
 - 不出「严重级别分布」：severity 在 IPS/WAF 真机实测 0/20（占位符 ``-``），
   字段本身不是契约必填，画出来的图永远是空的或全是 unknown，只会误导。
   级别该由设备自己表达，平台不猜（2026-12-12 用户决定）。
@@ -54,7 +54,7 @@ ACTION_ORDER: tuple[str, ...] = ("banned", "blocked", "monitored", "passed", "un
 
 
 def _attach_detail(items: list[dict[str, Any]], rows: list[Any]) -> None:
-    """给 Top IP 补上「打哪 / 拦没拦住 / 什么攻击」三个维度。
+    """给 Top IP 补上「打哪（目标 IP / 目标域名）/ 拦没拦住 / 什么攻击」三个维度。
 
     只为榜单里的 IP 合并明细，其余整片丢掉——30 天窗口下每个小时桶最多几百个
     IP，全量合并会把一次读数拖成秒级。明细是采集时按桶裁过的（见
@@ -68,7 +68,7 @@ def _attach_detail(items: list[dict[str, Any]], rows: list[Any]) -> None:
         return
     wanted = [item["ip"] for item in items]
     acc: dict[str, dict[str, dict[str, int]]] = {
-        ip: {"d": {}, "a": {}, "c": {}, "r": {}} for ip in wanted}
+        ip: {"d": {}, "h": {}, "a": {}, "c": {}, "r": {}} for ip in wanted}
     for row in rows:
         detail = _load_json(getattr(row, "ip_detail", None), {})
         if not detail:
@@ -77,7 +77,7 @@ def _attach_detail(items: list[dict[str, Any]], rows: list[Any]) -> None:
             node = detail.get(ip)
             if not node:
                 continue
-            for key in ("d", "a", "c", "r"):
+            for key in ("d", "h", "a", "c", "r"):
                 for name, cnt in (node.get(key) or {}).items():
                     bucket = acc[ip][key]
                     bucket[str(name)] = bucket.get(str(name), 0) + int(cnt)
@@ -87,6 +87,10 @@ def _attach_detail(items: list[dict[str, Any]], rows: list[Any]) -> None:
         item["dst_ips"] = [
             {"ip": k, "count": v}
             for k, v in sorted(node["d"].items(), key=lambda kv: -kv[1])[:3]]
+        # 目标域名与目标 IP 同口径：设备没给就空列表（老数据同理），不拿 URL 或次数冒充
+        item["dst_domains"] = [
+            {"domain": k, "count": v}
+            for k, v in sorted(node["h"].items(), key=lambda kv: -kv[1])[:3]]
         item["actions"] = {k: node["a"][k] for k in ACTION_ORDER if node["a"].get(k)}
         item["categories"] = [
             {"key": k, "count": v}

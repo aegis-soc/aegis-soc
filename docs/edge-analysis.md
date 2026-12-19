@@ -35,13 +35,13 @@
 | `src_ips` | JSON `{攻击IP: count}`——攻击 IP 数与 Top IP |
 | `actions` | JSON `{action 原值: count}`——动作分类汇总（取契约字段原值，不强制归一） |
 | `severities` | **已停写，列保留仅为老库兼容**：severity 在真机实测 0/20（占位符 `-`），字段本身不是契约必填，页面已取消「严重级别分布」 |
-| `ip_detail` | JSON `{IP: {d:目标IP, a:动作桶, c:攻击分类, r:规则名}}`——Top IP 的「打哪 / 拦没拦住 / 什么攻击」 |
+| `ip_detail` | JSON `{IP: {d:目标IP, h:目标域名, a:动作桶, c:攻击分类, r:规则名}}`——Top IP 的「打哪（IP/域名）/ 拦没拦住 / 什么攻击」 |
 | `event_keys` | 事件去重键（封顶 1000） |
 | `last_active` | 桶内最新事件时间 |
 
 明细列有封顶（IP 500、键 1000、JSON 60KB），超限按计数/时间保留 Top N，避免 64KB TEXT 列截断成非法 JSON。
 
-`ip_detail` 的键名压到一个字母，是因为一行要塞下几百个 IP：长键名会让 JSON 翻倍。各维度再各自截断（目标 IP 5、类别 4、规则名 3），且只给计数值最高的前 200 个 IP 记明细——页面只看 Top 10，留下的必然覆盖。
+`ip_detail` 的键名压到一个字母，是因为一行要塞下几百个 IP：长键名会让 JSON 翻倍。各维度再各自截断（目标 IP 5、目标域名 3、类别 4、规则名 3），且只给计数值最高的前 200 个 IP 记明细——页面只看 Top 10，留下的必然覆盖。`h`（目标域名）只在设备给了 `dst_domain` 时写入，没给就不写这一维。
 
 ### 3.2 `edge_collect_state`
 
@@ -65,7 +65,7 @@
 | `requests_total` | 窗口内桶 `requests` 之和 |
 | `src_ip_count` | 跨桶 `src_ips` 键去重数 |
 | `action_breakdown` | 跨桶 `actions` 按值累加，降序 |
-| `top_ips` | `src_ips` 计数降序 Top 10（只含真实攻击源），每项带 `dst_ips` / `actions` / `categories` / `rules` |
+| `top_ips` | `src_ips` 计数降序 Top 10（只含真实攻击源），每项带 `dst_ips` / `dst_domains` / `actions` / `categories` / `rules` |
 | `proxy_ips` | `proxy_ips` 计数降序 Top 10——未配可信代理网段时无法还原的私网代理源，单列展示、不进攻击榜 |
 | `proxy_ip_count` | 待还原代理源去重数；与 `src_ip_count` 口径不同，页面 KPI 会单独提示 |
 | `trend` | 按小时桶计数，超 60 点下采样 |
@@ -79,6 +79,7 @@
 | 维度 | 字段 | 来源与口径 |
 |---|---|---|
 | 目标 IP | `dst_ips` | 取契约 `dst_ip`，按次数降序留 3 个。**没有就留空**，不猜 |
+| 目标域名 | `dst_domains` | 取契约 `dst_domain`（别名 `domain` / `hostname` / `host`），按次数降序留 3 个。**没有就空着**，不从 URL 派生、不猜 |
 | 动作 | `actions` | 走 `patrol.normalize_action`（数据源 `value_mapping` + 关键词兜底）折成标准词，再分三桶：`blocked`（拦截，block/reject）、`banned`（封禁）、`passed`（通过）、`monitored`（仅记录 observe/audit）、`unknown` |
 | 攻击分类 | `categories` | `attack_cat.categorize(rule, threat_type, url)` 归到受控词表 `sqli/xss/webshell/c2/bruteforce/scan/exploit/other`，悬停可看原始规则名 |
 

@@ -74,6 +74,17 @@
             <span v-else class="dim">{{ t('edge.noDetail') }}</span>
           </template>
         </el-table-column>
+        <el-table-column :label="t('edge.col.dstDomain')" min-width="180">
+          <template #default="{ row }">
+            <template v-if="row.dst_domains && row.dst_domains.length">
+              <el-tag v-for="d in row.dst_domains" :key="d.domain" size="small" type="info"
+                effect="plain" class="cell-tag">
+                {{ d.domain }}<span v-if="row.dst_domains.length > 1" class="dim"> ×{{ d.count }}</span>
+              </el-tag>
+            </template>
+            <span v-else class="dim">{{ t('edge.noDetail') }}</span>
+          </template>
+        </el-table-column>
         <el-table-column :label="t('edge.col.action')" min-width="190">
           <template #default="{ row }">
             <template v-if="row.actions && Object.keys(row.actions).length">

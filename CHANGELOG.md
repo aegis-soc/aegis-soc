@@ -5,6 +5,15 @@
 ## [Unreleased]
 
 ### 新功能
+- **边界安全产品（IPS / WAF / 态势感知）Top IP 增加目标域名**：Top 攻击源 IP 原先只带
+  「目标 IP」，现新增「目标域名」维度（`dst_domains`，与目标 IP 并列为独立表格列）。
+  采集侧从契约字段 `dst_domain`（经数据源字段映射 / 别名 `domain`、`hostname`、`host`）
+  归一，按源 IP 计数写入 `ip_detail` 的 `h` 维（每 IP 留计数最高的 3 个域名，落库前按
+  JSON 容量裁剪）；**设备没给就空着**，不从 URL 派生、不猜。读数侧 `/edge/overview` 的
+  `top_ips` 每项返回 `dst_domains: [{domain, count}]`，前端「边界分析」三张源报表的
+  Top IP 表新增「目标域名」列；老数据 / 无域名的桶显示「—」（`dst_domains: []`）。
+  口径同步 `docs/edge-analysis.md`，回归测试 `tests/test_edge.py`。
+
 - **巡检候选单 IP 一键封禁**：巡检 P0 dry-run 下判定为「可封禁」（`would_block`）的候选
   原先只能复制 IP 到黑名单页手动新增；现在本轮候选表、历史候选 IP 表、历史批次详情表
   都在可封禁行提供「封禁」按钮，按单个 IP 弹窗确认（2h / 24h 默认 / 7d / 永久 + 备注），

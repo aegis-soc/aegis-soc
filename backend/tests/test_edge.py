@@ -190,12 +190,14 @@ def test_overview_splits_proxy_ips_from_top(db, monkeypatch):
 # 三个维度都在采集侧按桶累加，读数侧只合并榜单里的 IP。
 
 def _raw(ip, seen_at, action="1", dst="10.0.0.5", rule="SQL注入攻击",
-         url="/a?id=1", threat=None):
+         url="/a?id=1", threat=None, domain=None):
     rec = {"src_ip": ip, "ts": seen_at.strftime("%Y-%m-%d %H:%M:%S"),
            "action": action, "severity": "high", "rule": rule,
            "dst_ip": dst, "url": url}
     if threat:
         rec["threat_type"] = threat
+    if domain is not None:
+        rec["dst_domain"] = domain
     return rec
 
 
@@ -354,5 +356,69 @@ def test_overview_detail_empty_when_no_detail_column(db, monkeypatch):
     ov = edge_analysis.overview(db, "nta", "24h", refresh=True)
     assert ov["top_ips"][0]["ip"] == "7.7.7.7"
     assert ov["top_ips"][0]["dst_ips"] == []
+    assert ov["top_ips"][0]["dst_domains"] == []
     assert ov["top_ips"][0]["actions"] == {}
     assert ov["top_ips"][0]["categories"] == []
+# ---------------------------------------------------------------- 目标域名（2026-12-19）
+# 边界安全产品（IPS / WAF / NTA）Top IP 需要目标域名：只取设备给的契约字段
+# dst_domain（或别名 host/domain/hostname）；没给就空着，不从 URL 派生。
+
+def test_norm_records_extracts_dst_domain_and_blanks_when_absent():
+    out = edge_collector._norm_records([
+        _raw("8.8.8.8", NOW, domain="Web.Example.COM"),
+        _raw("8.8.8.9", NOW),                      # 没给目标域名
+        _raw("8.8.8.10", NOW, url="https://x.com/a"),  # 有 URL 但没有 dst_domain
+    ], NOW)
+    assert out[0]["dst_domain"] == "web.example.com"
+    assert out[1]["dst_domain"] == ""
+    assert out[2]["dst_domain"] == ""             # 不从 URL 猜
+
+
+def test_merge_accumulates_domain_detail_per_bucket(db):
+    base = NOW - timedelta(minutes=10)
+    recs = [
+        _raw("8.8.8.8", base + timedelta(seconds=0), domain="a.example.com"),
+        _raw("8.8.8.8", base + timedelta(seconds=1), domain="a.example.com"),
+        _raw("8.8.8.8", base + timedelta(seconds=2), domain="b.example.com"),
+        _raw("8.8.8.8", base + timedelta(seconds=3)),   # 无域名：不写 h 维
+    ]
+    edge_collector.merge_records(db, "ips", _norm(recs))
+    row = db.query(EdgeEventHourly).filter_by(source_code="ips").one()
+    detail = json.loads(row.ip_detail)["8.8.8.8"]
+    assert detail["h"] == {"a.example.com": 2, "b.example.com": 1}
+    assert detail["d"] == {"10.0.0.5": 4}         # 目标 IP 计数不受影响
+
+
+def test_merge_omits_domain_dimension_when_none_provided(db):
+    edge_collector.merge_records(db, "waf", _norm([_raw("8.8.8.8", NOW - timedelta(minutes=5))]))
+    row = db.query(EdgeEventHourly).filter_by(source_code="waf").one()
+    detail = json.loads(row.ip_detail)["8.8.8.8"]
+    assert "h" not in detail
+
+
+def test_trim_detail_caps_domains(monkeypatch):
+    monkeypatch.setattr(edge_collector, "DOMAIN_CAP", 2)
+    src_ips = {"1.1.1.1": 10}
+    detail = {"1.1.1.1": {"h": {"a.com": 5, "b.com": 3, "c.com": 1}}}
+    trimmed = edge_collector._trim_detail(detail, src_ips)
+    assert trimmed["1.1.1.1"]["h"] == {"a.com": 5, "b.com": 3}
+
+
+def test_overview_attaches_dst_domains_to_top_ips(db, monkeypatch):
+    monkeypatch.setattr(edge_analysis, "utcnow", lambda: NOW)
+    base = NOW - timedelta(minutes=15)
+    recs = [
+        _raw("8.8.8.8", base + timedelta(seconds=0), domain="a.example.com"),
+        _raw("8.8.8.8", base + timedelta(seconds=1), domain="a.example.com"),
+        _raw("8.8.8.8", base + timedelta(seconds=2), domain="b.example.com"),
+        _raw("1.1.1.1", base + timedelta(seconds=3)),   # 无域名
+    ]
+    edge_collector.merge_records(db, "nta", _norm(recs))
+    db.commit()
+    ov = edge_analysis.overview(db, "nta", "24h", refresh=True)
+    by_ip = {item["ip"]: item for item in ov["top_ips"]}
+    assert by_ip["8.8.8.8"]["dst_domains"] == [
+        {"domain": "a.example.com", "count": 2},
+        {"domain": "b.example.com", "count": 1},
+    ]
+    assert by_ip["1.1.1.1"]["dst_domains"] == []

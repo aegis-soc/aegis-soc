@@ -39,7 +39,7 @@ JSON_SAFE_BYTES = 60000
 # Top IP 明细（目标 IP / 动作 / 分类）的容量：只给计数最高的前 N 个 IP 记明细，
 # 页面只看 Top 10，留 200 是余量；每个 IP 各维度再各自截断，避免长规则名撑爆 TEXT。
 IP_DETAIL_CAP = 200
-DST_CAP, CAT_CAP, RULE_CAP = 5, 4, 3
+DST_CAP, CAT_CAP, RULE_CAP, DOMAIN_CAP = 5, 4, 3, 3
 
 # 参与边界分析采集的源（purpose 含 edge）；不在此集合的源即使勾了 edge 也跳过，
 # 避免零信任等已由 LBA 采集器负责的流被重复拉取。
@@ -116,8 +116,8 @@ def _norm_records(records: list[dict[str, Any]], fallback: datetime,
     """原始记录 → 边界分析视图：只保留聚合需要的契约字段，坏行跳过。
 
     ``_fetch_stream`` 已按 field_mapping 把厂商字段反写回契约字段，这里只读
-    ``src_ip`` / ``dst_ip`` / ``action`` / ``ts`` / ``url`` / ``rule`` /
-    ``threat_type``，不关心原始列名。
+    ``src_ip`` / ``dst_ip`` / ``dst_domain`` / ``action`` / ``ts`` / ``url`` /
+    ``rule`` / ``threat_type``，不关心原始列名。
 
     IP 口径走 ``ip_verdict.display_ip``（C 方案）：配可信代理网段时用判定
     推导的真实客户端计数；没配时私网代理源标 ``proxy_ip`` 单列，不进攻击榜。
@@ -142,6 +142,10 @@ def _norm_records(records: list[dict[str, Any]], fallback: datetime,
         action = str(patrol._first(record, patrol.FIELD_ALIASES["action"]) or "").strip()[:64]
         rule = str(patrol._first(record, patrol.FIELD_ALIASES["rule"]) or "").strip()[:128]
         dst_ip = str(patrol._first(record, patrol.FIELD_ALIASES["dst_ip"]) or "").strip()[:45]
+        # 目标域名：只取设备给的契约字段（含别名池），**不从 URL 派生、不猜**；
+        # 没给就留空，ip_detail 里也不写这一维（页面显示空）。
+        dst_domain = str(patrol._first(record, patrol.FIELD_ALIASES["domain"])
+                         or "").strip().lower()[:128]
         url = str(patrol._first(record, patrol.FIELD_ALIASES["url"]) or "").strip()[:512]
         # 走别名池：设备可能叫 attack_type / attack_category / rule_category，
         # 只读 record["threat_type"] 会让这三种叫法的设备全部落「其他」。
@@ -153,6 +157,7 @@ def _norm_records(records: list[dict[str, Any]], fallback: datetime,
             "action": action or "unknown",
             "rule": rule,
             "dst_ip": dst_ip,
+            "dst_domain": dst_domain,
             "act": _action_bucket(patrol.normalize_action(action, action_map)),
             "cat": attack_cat.categorize(rule, threat_type, url),
         })
@@ -231,7 +236,8 @@ def _merge_group(db: Session, source_code: str, bucket: datetime,
 
 
 def _bump_detail(detail: dict[str, Any], ip: str, rec: dict[str, Any]) -> None:
-    """累加单个 IP 的三个维度计数：打哪（d）、拦没拦住（a）、什么攻击（c/r）。
+    """累加单个 IP 的维度计数：打哪（d 目标 IP / h 目标域名）、拦没拦住（a）、
+    什么攻击（c/r）。
 
     只对真实攻击源调用（代理源不进攻击榜，也就不值得占空间）。
     """
@@ -239,6 +245,9 @@ def _bump_detail(detail: dict[str, Any], ip: str, rec: dict[str, Any]) -> None:
     if rec.get("dst_ip"):
         bucket = node.setdefault("d", {})
         bucket[rec["dst_ip"]] = bucket.get(rec["dst_ip"], 0) + 1
+    if rec.get("dst_domain"):
+        hosts = node.setdefault("h", {})
+        hosts[rec["dst_domain"]] = hosts.get(rec["dst_domain"], 0) + 1
     bucket = node.setdefault("a", {})
     act = rec.get("act") or "unknown"
     bucket[act] = bucket.get(act, 0) + 1
@@ -254,8 +263,8 @@ def _trim_detail(detail: dict[str, Any], src_ips: dict[str, int]) -> dict[str, A
     """把明细裁到能塞进一行 TEXT 的大小。
 
     顺序很重要：先按 ``src_ips``（即已裁过的真实计数）保留前 N 个 IP——保证
-    留下的明细一定覆盖页面能看到的 Top 10；再裁每个 IP 的目标 IP / 类别 /
-    规则名，各取计数最高的几条。裁掉的只是长尾，不会让 Top 榜出现"有次数
+    留下的明细一定覆盖页面能看到的 Top 10；再裁每个 IP 的目标 IP / 目标域名 /
+    类别 / 规则名，各取计数最高的几条。裁掉的只是长尾，不会让 Top 榜出现"有次数
     没明细"的空洞。
     """
     if not detail:
@@ -271,6 +280,9 @@ def _trim_detail(detail: dict[str, Any], src_ips: dict[str, int]) -> dict[str, A
         dst = node.get("d") or {}
         if dst:
             out["d"] = dict(sorted(dst.items(), key=lambda kv: -kv[1])[:DST_CAP])
+        hosts = node.get("h") or {}
+        if hosts:
+            out["h"] = dict(sorted(hosts.items(), key=lambda kv: -kv[1])[:DOMAIN_CAP])
         if node.get("a"):
             out["a"] = node["a"]
         cats = node.get("c") or {}
