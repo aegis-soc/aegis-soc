@@ -1,6 +1,7 @@
 export default {
   dashboard: '首页大盘',
   guide: '产品引导',
+  globalSearch: '全局搜索',
   // 数据接入
   ingest: '数据接入',
   logSources: '数据源',

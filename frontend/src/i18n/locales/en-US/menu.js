@@ -1,6 +1,7 @@
 export default {
   dashboard: 'Dashboard',
   guide: 'Product guide',
+  globalSearch: 'Global search',
   // Data ingestion
   ingest: 'Data ingestion',
   logSources: 'Data sources',

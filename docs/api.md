@@ -219,6 +219,20 @@ RBAC 角色：
 
 口径、表结构与排错见 `threat-domain-ledger.md`。**不建 IOC、不生成任务、不写黑名单。**
 
+### 全局搜索（只读溯源）
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/trace/config` | `inspection:read` | 当前搜索模式（`local`/`full`）、可选模式、可用日志流、实时上限与范围键 |
+| PUT | `/trace/config` | `system:*` | 保存搜索模式 `{mode}`（落 `system_setting.trace_search_mode`），写审计 `TRACE_SEARCH_CONFIG_UPDATE` |
+| GET | `/trace/search?q=&range=&start=&end=&mode=` | `inspection:read` | 输入 IP/域名/URL（自动取 host）；本地 5 层同步返回；`mode=full`（或配置为 full）额外返回实时任务 `job` |
+| GET | `/trace/jobs/{job_id}` | `inspection:read` | 轮询 Graylog 实时任务进度与结果（缓存 TTL 1 小时）；不存在返回 404 |
+| POST | `/trace/jobs/{job_id}/cancel` | `inspection:read` | 请求取消实时任务（分片边界生效，保留已取部分）；不存在返回 404 |
+
+`range` 取 `1h/24h/7d/30d/all`（默认 `7d`）或配合 `start/end`（ISO，最多 30 天）。
+本地 5 层、缺口标注、实时切片/上限/聚合与时间线/关系口径见 `trace-search.md`。
+**只读本地库，不写业务表；实时结果只放缓存不落长期表；不触发封禁。**
+
 ## 4. 关键业务规则（调用方需知）
 
 1. **白名单优先**：命中白名单的地址一律豁免，手动加入黑名单返回 `403`；

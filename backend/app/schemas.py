@@ -753,3 +753,10 @@ class ThreatDomainConfigIn(BaseModel):
     interval_seconds: int | None = Field(default=None, ge=60, le=86400)
     backfill_days: int | None = Field(default=None, ge=0, le=90)
     record_src_ip: bool | None = None
+
+
+# ---------------- 全局搜索 ----------------
+class TraceConfigIn(BaseModel):
+    """搜索模式配置：local=只查本地；full=本地 + Graylog 实时。"""
+
+    mode: str = Field(min_length=2, max_length=8)

@@ -92,6 +92,7 @@ const router = useRouter()
 const baseMenus = [
   { path: '/guide', titleKey: 'menu.guide', icon: 'Compass' },
   { path: '/dashboard', titleKey: 'menu.dashboard', icon: 'Odometer' },
+  { path: '/trace', titleKey: 'menu.globalSearch', icon: 'Search' },
   {
     index: 'g-ingest', titleKey: 'menu.ingest', icon: 'Download',
     children: [

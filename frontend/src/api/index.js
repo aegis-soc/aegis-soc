@@ -80,6 +80,13 @@ export const api = {
   logSourceUpdate: (code, data) => http.put(`/log-sources/${code}`, data),
   logSourceProbe: (code, params) => http.post(`/log-sources/${code}/probe`, null, { params, timeout: 60000 }),
 
+  // 全局搜索：本地 5 层优先 + 可选 Graylog 实时任务（只读，不写表）
+  traceConfig: () => http.get('/trace/config'),
+  saveTraceConfig: (data) => http.put('/trace/config', data),
+  traceSearch: (params) => http.get('/trace/search', { params, timeout: 60000 }),
+  traceJob: (id) => http.get(`/trace/jobs/${id}`),
+  cancelTraceJob: (id) => http.post(`/trace/jobs/${id}/cancel`),
+
   // 边界安全产品分析（IPS/WAF/NTA）：只读本地预聚合
   edgeSources: () => http.get('/edge/sources', { timeout: 60000 }),
   edgeOverview: (source, range, refresh = false) =>

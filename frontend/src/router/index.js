@@ -11,6 +11,7 @@ const routes = [
     children: [
       { path: 'guide', name: 'guide', component: () => import('../views/Guide.vue'), meta: { titleKey: 'menu.guide', icon: 'Compass' } },
       { path: 'dashboard', name: 'dashboard', component: () => import('../views/Dashboard.vue'), meta: { titleKey: 'menu.dashboard', icon: 'Odometer' } },
+      { path: 'trace', name: 'trace', component: () => import('../views/Trace.vue'), meta: { titleKey: 'menu.globalSearch', icon: 'Search' } },
       { path: 'analysis/:module', name: 'edge-analysis', component: () => import('../views/EdgeAnalysis.vue'), props: true, meta: { titleKey: 'menu.edgeAnalysis' } },
       { path: 'inspections', name: 'inspections', component: () => import('../views/Inspection.vue'), meta: { titleKey: 'menu.inspections', icon: 'Search' } },
       { path: 'patrol', name: 'patrol', component: () => import('../views/Patrol.vue'), meta: { titleKey: 'menu.patrol', icon: 'Aim' } },

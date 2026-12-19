@@ -5,6 +5,20 @@
 ## [Unreleased]
 
 ### 新功能
+- **全局搜索（本地优先的 IP/域名溯源）**：新增独立菜单「全局搜索」（`/trace`），输入任意 IP、
+  域名或 URL（自动取 host），先查本地 5 层——黑名单（IOC 精确 / CIDR / 通配域名、白名单、
+  封禁任务）、巡检历史（候选判定 + 48h 逐轮留痕，仅 IP）、IPS/WAF/NTA 小时聚合（来源命中、
+  目标明细与按目的 IP 反查，仅 IP）、告警记录（标题/载荷/来源 IP/候选 IOC，带命中字段）、
+  恶意域名台账（精确/父域/子域，仅域名）——同步返回统计、时间线、关联关系和各层明细，
+  缺口按层如实标注；新增配置项 `trace_search_mode`（`local` 默认 / `full` 全量，落
+  `system_setting`，改配置走 `system:*` 并写审计 `TRACE_SEARCH_CONFIG_UPDATE`）。全量模式
+  再异步向每条已启用日志流查 Graylog 实时日志：按流字段映射拼 Lucene、按时间从新到旧切片
+  取数、单片 5000 条打满二分、单流上限 20000 条/调用上限 80 次/最小分片 60 秒、单流失败
+  隔离、可取消、状态与结果放缓存 1 小时不落长期表；新增接口 `/api/v1/trace/{config,search,
+  jobs/{id},jobs/{id}/cancel}`（只读，不改任何表结构、不触发封禁）；页面含时间线、ECharts
+  力导向关系图（节点可点击重搜）与实时任务进度；诊断脚本 `scripts/diag_trace_search.py`，
+  口径见 `docs/trace-search.md`。
+
 - **恶意域名清单（只备查、不封禁）**：新增「AI 分析 → 恶意域名清单」（`/threat-domains`），
   把微步 IPS 出向 DNS 威胁日志里的恶意域名定时归档：复用日志巡检的 Graylog MCP 连接与 IPS
   源的 `stream_id`（不新建数据源、不改巡检取数、不做 Graylog Pipeline 字段归一），按本模块
