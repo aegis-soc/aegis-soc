@@ -219,6 +219,28 @@ RBAC 角色：
 
 口径、表结构与排错见 `threat-domain-ledger.md`。**不建 IOC、不生成任务、不写黑名单。**
 
+### 日志巡检（候选单 IP 封禁）
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| POST | `/patrols/candidates/ban` | `ioc:*` | 按单个 IP 封禁巡检候选：仅 `would_block` 可封；服务端复核白名单（403）/内网/网段/已封；复用黑名单手动新增链路写 `PATROL` 来源 IOC、生成并下发 `BLOCK` 任务；写审计 `PATROL_MANUAL_BAN`；不改写巡检历史行 |
+
+`POST /patrols/candidates/ban` 请求示例：
+
+```json
+{
+  "ip": "45.83.220.10",
+  "run_id": 123,
+  "duration_seconds": 86400,
+  "remark": "日志巡检候选封禁（批次 #123）"
+}
+```
+
+`duration_seconds` 默认 `86400`（24 小时），`0` 或 `null` 表示永久；`run_id` 可选，
+指定时要求该批次存在该 IP 且判定为 `would_block`。响应 `data` 含 `id` / `ip` /
+`candidate_id` / `run_id` / `duration_seconds` / `expire_at` / `task_count` / `remark`。
+口径见 `graylog-patrol.md`。
+
 ### 全局搜索（只读溯源）
 
 | 方法 | 路径 | 权限 | 说明 |

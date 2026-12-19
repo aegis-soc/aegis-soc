@@ -5,6 +5,16 @@
 ## [Unreleased]
 
 ### 新功能
+- **巡检候选单 IP 一键封禁**：巡检 P0 dry-run 下判定为「可封禁」（`would_block`）的候选
+  原先只能复制 IP 到黑名单页手动新增；现在本轮候选表、历史候选 IP 表、历史批次详情表
+  都在可封禁行提供「封禁」按钮，按单个 IP 弹窗确认（2h / 24h 默认 / 7d / 永久 + 备注），
+  调用新增接口 `POST /api/v1/patrols/candidates/ban`（权限 `ioc:*`）。服务端逐项复核：
+  仅单 IP（拒绝网段/内网/保留地址）、指定批次或最近候选判定必须为 `would_block`、
+  白名单命中 403、已在生效黑名单拒绝；通过后复用黑名单手动新增链路写入
+  `source_type=PATROL` 的 IOC（备注带批次、`source_detail=patrol:{run_id}:{operator}`）、
+  生成并下发 BLOCK 任务、写审计 `PATROL_MANUAL_BAN`，不改写巡检历史行（下一轮巡检
+  会自然判为 `skipped_existing`，封后仍命中则判 `ban_ineffective`）。不改自动巡检逻辑。
+
 - **全局搜索（本地优先的 IP/域名溯源）**：新增独立菜单「全局搜索」（`/trace`），输入任意 IP、
   域名或 URL（自动取 host），先查本地 5 层——黑名单（IOC 精确 / CIDR / 通配域名、白名单、
   封禁任务）、巡检历史（候选判定 + 48h 逐轮留痕，仅 IP）、IPS/WAF/NTA 小时聚合（来源命中、

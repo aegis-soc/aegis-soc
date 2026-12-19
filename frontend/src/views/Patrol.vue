@@ -303,6 +303,17 @@
               </el-tooltip>
             </template>
           </el-table-column>
+          <el-table-column :label="t('patrol.col.oper')" width="86">
+            <template #default="{ row }">
+              <el-button v-if="row.decision === 'would_block' && !isBanned(row.ip_value)"
+                         link type="danger" size="small"
+                         @click="openBan(row.ip_value, run.id)">{{ t('patrol.ban.button') }}</el-button>
+              <el-tag v-else-if="isBanned(row.ip_value)" size="small" type="danger" effect="plain">
+                {{ t('patrol.ban.banned') }}
+              </el-tag>
+              <span v-else class="text-muted">—</span>
+            </template>
+          </el-table-column>
           <el-table-column :label="t('patrol.col.lastSeen')" width="160">
             <template #default="{ row }"><span class="mono text-muted">{{ fmtTime(row.last_seen) }}</span></template>
           </el-table-column>
@@ -512,6 +523,17 @@
             <el-tooltip :content="row.decision_reason || ''" placement="top">
               <el-tag size="small" :type="decisionType(row.decision)">{{ decisionText(row.decision) }}</el-tag>
             </el-tooltip>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('patrol.col.oper')" width="86">
+          <template #default="{ row }">
+            <el-button v-if="row.decision === 'would_block' && !isBanned(row.ip_value)"
+                       link type="danger" size="small"
+                       @click="openBan(row.ip_value, row.last_run_id)">{{ t('patrol.ban.button') }}</el-button>
+            <el-tag v-else-if="isBanned(row.ip_value)" size="small" type="danger" effect="plain">
+              {{ t('patrol.ban.banned') }}
+            </el-tag>
+            <span v-else class="text-muted">—</span>
           </template>
         </el-table-column>
         <el-table-column :label="t('patrol.col.lastSeen')" width="160">
@@ -894,6 +916,17 @@
                 <el-tag size="small" :type="decisionType(row.decision)">{{ decisionText(row.decision) }}</el-tag>
               </template>
             </el-table-column>
+            <el-table-column :label="t('patrol.col.oper')" width="80">
+              <template #default="{ row }">
+                <el-button v-if="row.decision === 'would_block' && !isBanned(row.ip_value)"
+                           link type="danger" size="small"
+                           @click="openBan(row.ip_value, detail.id)">{{ t('patrol.ban.button') }}</el-button>
+                <el-tag v-else-if="isBanned(row.ip_value)" size="small" type="danger" effect="plain">
+                  {{ t('patrol.ban.banned') }}
+                </el-tag>
+                <span v-else class="text-muted">—</span>
+              </template>
+            </el-table-column>
           </el-table>
         </div>
         <div class="detail-block">
@@ -1032,6 +1065,33 @@
         <div v-else-if="!ipLoading" class="text-muted" style="font-size: 13px">{{ t('patrol.ipHistory.loadFailed') }}</div>
       </div>
     </el-drawer>
+
+    <!-- 单 IP 封禁确认：只对判定为「可封禁」的候选行出现。
+         确认后走与黑名单手动新增相同的链路（写黑名单 + 生成 BLOCK 任务 + 下发 + 审计），
+         巡检历史判定不改写；时长为 0 表示永久。 -->
+    <el-dialog v-model="banVisible" :title="t('patrol.ban.title')" width="480px">
+      <el-alert type="warning" :closable="false" show-icon
+                :title="t('patrol.ban.tip')" style="margin-bottom: 12px" />
+      <div class="mono" style="font-size: 16px; font-weight: 600; margin-bottom: 14px">{{ banForm.ip }}</div>
+      <el-form label-width="88px">
+        <el-form-item :label="t('patrol.ban.duration')">
+          <el-radio-group v-model="banForm.duration_seconds">
+            <el-radio-button :value="7200">{{ t('patrol.ban.d2h') }}</el-radio-button>
+            <el-radio-button :value="86400">{{ t('patrol.ban.d24h') }}</el-radio-button>
+            <el-radio-button :value="604800">{{ t('patrol.ban.d7d') }}</el-radio-button>
+            <el-radio-button :value="0">{{ t('patrol.ban.forever') }}</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item :label="t('patrol.ban.remark')">
+          <el-input v-model="banForm.remark" maxlength="200" clearable
+                    :placeholder="t('patrol.ban.remarkPlaceholder')" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="banVisible = false">{{ t('common.action.cancel') }}</el-button>
+        <el-button type="danger" :loading="banSaving" @click="submitBan">{{ t('patrol.ban.confirm') }}</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -1138,6 +1198,13 @@ const ipVisible = ref(false)
 const ipLoading = ref(false)
 const ipData = ref(null)
 const ipFilter = ref('')
+// 单 IP 一键封禁：仅对 would_block 行开放，弹窗确认后调用后端走手动黑名单链路。
+// 封过的 IP 记在本地集合里显示「已封禁」，不改写巡检历史行（下一轮巡检会自然
+// 判为 skipped_existing / ban_ineffective）。
+const banVisible = ref(false)
+const banSaving = ref(false)
+const bannedIps = ref(new Set())
+const banForm = reactive({ ip: '', run_id: null, duration_seconds: 86400, remark: '' })
 
 const summary = computed(() => run.value?.summary || {})
 const configuredStreams = computed(
@@ -1274,6 +1341,41 @@ function pick(namespace, value) {
 function ruleType(key) { return RULE_TYPE[key] || 'info' }
 function decisionText(key) { return pick('patrol.decision', key) }
 function decisionType(key) { return DECISION_TYPE[key] || 'info' }
+
+function isBanned(ip) { return bannedIps.value.has(ip) }
+function openBan(ip, runId) {
+  if (!ip || isBanned(ip)) return
+  banForm.ip = ip
+  banForm.run_id = runId ?? null
+  banForm.duration_seconds = 86400
+  banForm.remark = ''
+  banVisible.value = true
+}
+async function submitBan() {
+  if (!banForm.ip || banSaving.value) return
+  banSaving.value = true
+  try {
+    const data = await api.patrolBanCandidate({
+      ip: banForm.ip,
+      run_id: banForm.run_id,
+      duration_seconds: banForm.duration_seconds,
+      remark: banForm.remark.trim() || undefined,
+    })
+    const next = new Set(bannedIps.value)
+    next.add(data.ip)
+    bannedIps.value = next
+    banVisible.value = false
+    if (data.task_count > 0) {
+      ElMessage.success(t('patrol.ban.done', { ip: data.ip, n: data.task_count }))
+    } else {
+      ElMessage.warning(t('patrol.ban.doneNoTask', { ip: data.ip }))
+    }
+  } catch (e) {
+    /* 拦截器已提示（白名单 / 已在黑名单 / 无权限 / 判定不可封等） */
+  } finally {
+    banSaving.value = false
+  }
+}
 
 function ruleMeta(key) {
   const all = [...(ruleCatalog.value.ip || []), ...(ruleCatalog.value.account || [])]

@@ -17,6 +17,7 @@ from app.deps import require_perms
 from app.engines.validation import check_whitelist
 from app.models import IocIndicator, PatrolCandidate, PatrolRun, SystemUser
 from app.schemas import (
+    PatrolBanIn,
     PatrolCandidateOut,
     PatrolConfigIn,
     PatrolDetailOut,
@@ -26,6 +27,7 @@ from app.schemas import (
 from app.services import patrol_settings
 from app.services.audit import write_audit
 from app.services.patrol import load_config, mcp_probe, mcp_status, rule_catalog, run_patrol
+from app.services.patrol_ban import ban_candidate_ip
 
 router = APIRouter(tags=["日志巡检"])
 
@@ -573,6 +575,23 @@ def ip_history(
         ),
         "timeline": timeline,
     })
+
+
+@router.post("/patrols/candidates/ban")
+def ban_candidate(
+    body: PatrolBanIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: SystemUser = Depends(require_perms("ioc:*")),
+):
+    """按单个 IP 封禁巡检候选（仅 ``would_block``）：人工显式确认后的手动补封。
+
+    复用黑名单手动新增链路（白名单优先、内网拒绝、生成 BLOCK 任务并下发、审计），
+    属于写黑名单与下发设备的动作，所以要求 ``ioc:*`` 而不是只读的 ``inspection:*``。
+    """
+    return ok(
+        ban_candidate_ip(db, body, user=user, ip_address=client_ip(request))
+    )
 
 
 @router.get("/patrols/{run_id}")

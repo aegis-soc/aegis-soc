@@ -654,6 +654,16 @@ class PatrolProbeIn(BaseModel):
     streams: list[PatrolStreamConfig] | None = None
 
 
+class PatrolBanIn(BaseModel):
+    """巡检候选单 IP 手动封禁。``duration_seconds`` 为 0/空表示永久。"""
+
+    ip: str = Field(min_length=1, max_length=64)
+    # 可选：候选来自哪一轮巡检（用于校验该轮确实是 would_block 并写进来源）
+    run_id: int | None = None
+    duration_seconds: int | None = Field(default=86400, ge=0)
+    remark: str | None = Field(default=None, max_length=500)
+
+
 # ---------------- LBA 加白规则 ----------------
 class LbaWhitelistIn(BaseModel):
     name: str = Field(min_length=1, max_length=64)
