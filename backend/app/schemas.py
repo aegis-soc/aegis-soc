@@ -674,6 +674,14 @@ class PatrolBanIn(BaseModel):
     remark: str | None = Field(default=None, max_length=500)
 
 
+class PatrolRuleWhitelistIn(BaseModel):
+    """巡检规则级加白：把 IP 加入指定规则白名单（后续该规则不再对它产出候选）。"""
+
+    ip: str = Field(min_length=1, max_length=64)
+    rule_keys: list[str] = Field(min_length=1, max_length=50)
+    remark: str | None = Field(default=None, max_length=255)
+
+
 # ---------------- LBA 加白规则 ----------------
 class LbaWhitelistIn(BaseModel):
     name: str = Field(min_length=1, max_length=64)

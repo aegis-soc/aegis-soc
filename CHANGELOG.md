@@ -5,6 +5,14 @@
 ## [Unreleased]
 
 ### 新功能
+- **历史候选 IP 行「加白」（规则级 IP 白名单）**：历史候选 IP 表操作列新增「加白」按钮，
+  弹窗按该 IP 命中的规则逐条加白/取消——只豁免所选规则（如 `auth_redirect_scan`），后续巡检
+  该规则不再把它列为候选，同一 IP 命中的其它规则照常判定；已加白规则标签标注「已加白」。
+  新增表 `patrol_rule_whitelist`（唯一键 `rule_key + ip_value`，`sql/migrate_20261220_patrol_rule_whitelist.sql`
+  / bootstrap 自动建）与 `GET/POST/DELETE /api/v1/patrols/rule-whitelist`（权限 `inspection:run`，
+  审计 `PATROL_RULE_WHITELIST_ADD/REMOVE`）；`run_patrol` 在跨窗补建后、闸门判定前按白名单剔除对应
+  规则命中（只接受公网单 IP、幂等、执行日志留痕）；不写系统白名单、不下发设备。文档同步
+  `docs/api.md`、`docs/graylog-patrol.md`、`docs/user-manual.md`，回归 `tests/test_patrol_rule_whitelist.py`。
 - **认证重定向扫描规则（`auth_redirect_scan`，权重 4）**：针对零信任认证前流
   （`ZTNA-AUTH`，`l7_app_request_type=redirect_auth`）——同一公网源 IP 在窗口内请求的
   **不同 URL 路径 ≥ 6** 即命中进候选 / 「可封禁」，不再要求路径落入已知分类库

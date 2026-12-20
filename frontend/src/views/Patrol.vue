@@ -509,11 +509,14 @@
             <el-rate :model-value="row.severity" disabled :max="5" size="small" />
           </template>
         </el-table-column>
-        <el-table-column :label="t('patrol.col.reason')" min-width="220">
+        <el-table-column :label="t('patrol.col.reason')" min-width="240">
           <template #default="{ row }">
             <el-tooltip v-for="r in row.rules || []" :key="r.key" :content="ruleTip(r)" placement="top">
-              <el-tag size="small" :type="ruleType(r.key)" style="margin: 2px 4px 2px 0">
+              <el-tag size="small" :type="ruleType(r.key)"
+                      :effect="isRuleWhitelisted(r.key, row.ip_value) ? 'plain' : 'light'"
+                      style="margin: 2px 4px 2px 0">
                 {{ r.name }}<span v-if="r.count > 1"> ×{{ r.count }}</span>
+                <span v-if="isRuleWhitelisted(r.key, row.ip_value)"> · {{ t('patrol.whitelist.tag') }}</span>
               </el-tag>
             </el-tooltip>
           </template>
@@ -525,15 +528,23 @@
             </el-tooltip>
           </template>
         </el-table-column>
-        <el-table-column :label="t('patrol.col.oper')" width="86">
+        <el-table-column :label="t('patrol.col.oper')" width="150">
           <template #default="{ row }">
-            <el-button v-if="row.decision === 'would_block' && !isBanned(row.ip_value)"
-                       link type="danger" size="small"
-                       @click="openBan(row.ip_value, row.last_run_id)">{{ t('patrol.ban.button') }}</el-button>
-            <el-tag v-else-if="isBanned(row.ip_value)" size="small" type="danger" effect="plain">
-              {{ t('patrol.ban.banned') }}
-            </el-tag>
-            <span v-else class="text-muted">—</span>
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px">
+              <el-button v-if="row.decision === 'would_block' && !isBanned(row.ip_value)"
+                         link type="danger" size="small"
+                         @click="openBan(row.ip_value, row.last_run_id)">{{ t('patrol.ban.button') }}</el-button>
+              <el-tag v-else-if="isBanned(row.ip_value)" size="small" type="danger" effect="plain">
+                {{ t('patrol.ban.banned') }}
+              </el-tag>
+              <el-button v-if="(row.rules || []).length" link type="warning" size="small"
+                         @click="openWhitelist(row)">
+                {{ (row.rules || []).some((r) => isRuleWhitelisted(r.key, row.ip_value))
+                  ? t('patrol.whitelist.manage') : t('patrol.whitelist.button') }}
+              </el-button>
+              <span v-if="!(row.rules || []).length && row.decision !== 'would_block'
+                          && !isBanned(row.ip_value)" class="text-muted">—</span>
+            </div>
           </template>
         </el-table-column>
         <el-table-column :label="t('patrol.col.lastSeen')" width="160">
@@ -1092,6 +1103,45 @@
         <el-button type="danger" :loading="banSaving" @click="submitBan">{{ t('patrol.ban.confirm') }}</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="whitelistVisible" :title="t('patrol.whitelist.title')" width="580px">
+      <el-alert type="info" :closable="false" show-icon :title="t('patrol.whitelist.tip')"
+                style="margin-bottom: 12px" />
+      <div class="mono" style="font-size: 16px; font-weight: 600; margin-bottom: 12px">
+        {{ whitelistRow?.ip_value }}
+      </div>
+      <el-table :data="whitelistRow?.rules || []" size="small" max-height="360">
+        <el-table-column :label="t('patrol.whitelist.colRule')" min-width="220">
+          <template #default="{ row }">
+            <el-tag size="small" :type="ruleType(row.key)" effect="plain">{{ row.name }}</el-tag>
+            <span v-if="row.count > 1" class="text-muted" style="margin-left: 6px">×{{ row.count }}</span>
+            <div v-if="row.desc" class="text-muted"
+                 style="font-size: 12px; margin-top: 3px; line-height: 1.5">{{ row.desc }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('patrol.whitelist.colStatus')" width="110">
+          <template #default="{ row }">
+            <el-tag size="small" effect="plain"
+                    :type="isRuleWhitelisted(row.key, whitelistRow?.ip_value) ? 'warning' : 'info'">
+              {{ isRuleWhitelisted(row.key, whitelistRow?.ip_value)
+                ? t('patrol.whitelist.statusOn') : t('patrol.whitelist.statusOff') }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('patrol.col.oper')" width="110" align="right">
+          <template #default="{ row }">
+            <el-button v-if="isRuleWhitelisted(row.key, whitelistRow?.ip_value)"
+                       link type="danger" size="small" :loading="whitelistSaving"
+                       @click="removeRuleWhitelist(row.key)">{{ t('patrol.whitelist.remove') }}</el-button>
+            <el-button v-else link type="primary" size="small" :loading="whitelistSaving"
+                       @click="addRuleWhitelist(row.key)">{{ t('patrol.whitelist.add') }}</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="whitelistVisible = false">{{ t('common.action.close') }}</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -1346,6 +1396,62 @@ function decisionText(key) { return pick('patrol.decision', key) }
 function decisionType(key) { return DECISION_TYPE[key] || 'info' }
 
 function isBanned(ip) { return bannedIps.value.has(ip) }
+
+// 规则级 IP 白名单：历史候选行「加白」只豁免所选规则，后续巡检该规则不再
+// 把该 IP 列为候选；其它规则照常判定。结构 {ruleKey: [ip...]}，加白/取消后
+// 用服务端返回的最新映射回写，避免本地状态与服务端漂移。
+const ruleWhitelist = ref({})
+const whitelistVisible = ref(false)
+const whitelistSaving = ref(false)
+const whitelistRow = ref(null)
+
+function isRuleWhitelisted(ruleKey, ip) {
+  return (ruleWhitelist.value?.[ruleKey] || []).includes(ip)
+}
+function openWhitelist(row) {
+  if (!row || !(row.rules || []).length) return
+  whitelistRow.value = row
+  whitelistVisible.value = true
+}
+async function loadRuleWhitelist() {
+  try {
+    const data = await api.patrolRuleWhitelist()
+    ruleWhitelist.value = data?.items || {}
+  } catch (e) {
+    /* 白名单加载失败不挡候选表；下一次刷新/加白返回会补上 */
+  }
+}
+async function addRuleWhitelist(ruleKey) {
+  const row = whitelistRow.value
+  if (!row || !ruleKey || whitelistSaving.value) return
+  whitelistSaving.value = true
+  try {
+    const data = await api.patrolRuleWhitelistAdd({ ip: row.ip_value, rule_keys: [ruleKey] })
+    ruleWhitelist.value = data?.items || {}
+    const meta = (row.rules || []).find((r) => r.key === ruleKey) || {}
+    ElMessage.success(t('patrol.whitelist.added', { ip: row.ip_value, rule: meta.name || ruleKey }))
+  } catch (e) {
+    /* 拦截器已提示（非公网 IP / 规则不存在 / 无权限等） */
+  } finally {
+    whitelistSaving.value = false
+  }
+}
+async function removeRuleWhitelist(ruleKey) {
+  const row = whitelistRow.value
+  if (!row || !ruleKey || whitelistSaving.value) return
+  whitelistSaving.value = true
+  try {
+    const data = await api.patrolRuleWhitelistRemove({ ip: row.ip_value, rule_key: ruleKey })
+    ruleWhitelist.value = data?.items || {}
+    const meta = (row.rules || []).find((r) => r.key === ruleKey) || {}
+    ElMessage.success(t('patrol.whitelist.removed', { ip: row.ip_value, rule: meta.name || ruleKey }))
+  } catch (e) {
+    /* 拦截器已提示 */
+  } finally {
+    whitelistSaving.value = false
+  }
+}
+
 function openBan(ip, runId) {
   if (!ip || isBanned(ip)) return
   banForm.ip = ip
@@ -1500,6 +1606,7 @@ async function loadRuns() {
 
 async function loadRecent() {
   recentLoading.value = true
+  loadRuleWhitelist()
   try {
     recent.value = (await api.patrolRecentCandidates({
       hours: recentHours.value, limit: 100,

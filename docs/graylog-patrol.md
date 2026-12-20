@@ -695,6 +695,24 @@ len(after) >= ineffective_hits   # 封后命中数达标才判 ban_ineffective
 P1 打开 `assist` / `auto` 后，`would_block` 会走已有 policy 链路（白名单优先、内网拒绝、
 单次 ≤5 / 日 ≤20 配额、熔断开关、审计留痕），本模块不另写封禁路径。
 
+### 规则级 IP 加白（历史候选 IP 行「加白」按钮）
+
+历史候选 IP 表的「操作」列对命中过规则的 IP 提供「加白」按钮：弹窗列出该 IP 最近一轮命中的规则，
+逐条选择「加白 / 取消加白」——**只豁免所选规则**（例如 `auth_redirect_scan` 抓到的正常业务出口），
+后续巡检该规则不再把该 IP 列为候选；同一 IP 命中的其它规则（如 `high_freq`）仍照常判定，不做整 IP 屏蔽。
+
+- 接口：`GET/POST/DELETE /api/v1/patrols/rule-whitelist`（见 `docs/api.md`），权限 `inspection:run`；写审计
+  `PATROL_RULE_WHITELIST_ADD` / `PATROL_RULE_WHITELIST_REMOVE`；
+- 存储：独立表 `patrol_rule_whitelist`（唯一键 `rule_key + ip_value`，`remark`/`created_by` 留痕），
+  老库由 `sql/migrate_20261220_patrol_rule_whitelist.sql` 或 bootstrap `create_all` 自动建表；
+- 生效点：`run_patrol` 在 `apply_history`（跨窗补建）之后、`apply_gates`（闸门）之前调
+  `load_rule_whitelist` + `apply_rule_whitelist`：被加白的规则从 `rule_counts/evidence` 剔除；一条规则都不剩
+  的候选整行移除（不落库、不进可封禁计数）。执行日志记一行「规则白名单：剔除 N 条已加白规则命中；候选 A → B」；
+- 只接受公网单 IP（与候选口径一致，拒绝 CIDR / 私网），重复加白幂等；历史候选行对已加白规则标「已加白」；
+- 与其它白名单的区别：**不写**系统 `ip_whitelist`（那会让候选仍出现、只判 `skipped_whitelist`）、
+  不改数据源级 `ip_whitelist`（那是在取数后入规则前整 IP 跳过，连其它规则/留痕一起跳过）；本白名单只影响
+  巡检候选的对应规则，告警留痕（`ledger`）与其它规则不变。
+
 ### 候选单 IP 手动封禁（行内「封禁」按钮）
 
 P0 dry-run 下 `would_block` 只标不下发。需要人工封禁时，巡检页**按单个 IP**提供

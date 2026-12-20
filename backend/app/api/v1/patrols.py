@@ -14,19 +14,22 @@ from datetime import timedelta
 from app.common import BizError, client_ip, ok
 from app.database import get_db, utcnow
 from app.deps import require_perms
-from app.engines.validation import check_whitelist
-from app.models import IocIndicator, PatrolCandidate, PatrolRun, SystemUser
+from app.engines.validation import check_whitelist, validate_ioc
+from app.models import (IocIndicator, PatrolCandidate, PatrolRuleWhitelist,
+                        PatrolRun, SystemUser)
 from app.schemas import (
     PatrolBanIn,
     PatrolCandidateOut,
     PatrolConfigIn,
     PatrolDetailOut,
     PatrolProbeIn,
+    PatrolRuleWhitelistIn,
     PatrolRunOut,
 )
 from app.services import patrol_settings
 from app.services.audit import write_audit
-from app.services.patrol import load_config, mcp_probe, mcp_status, rule_catalog, run_patrol
+from app.services.patrol import (RULES, load_config, mcp_probe, mcp_status,
+                                 rule_catalog, run_patrol)
 from app.services.patrol_ban import ban_candidate_ip
 
 router = APIRouter(tags=["日志巡检"])
@@ -189,6 +192,119 @@ def list_rules(
     422，而不是 404——这种顺序错误在联调时很难看出来。
     """
     return ok(rule_catalog(load_config(db).thresholds))
+
+
+def _rule_whitelist_items(db: Session) -> dict[str, list[str]]:
+    """规则级白名单的对外形状：``{规则key: [ip...]}``（按规则、录入顺序）。"""
+    rows = (
+        db.query(PatrolRuleWhitelist.rule_key, PatrolRuleWhitelist.ip_value)
+        .order_by(PatrolRuleWhitelist.rule_key.asc(), PatrolRuleWhitelist.id.asc())
+        .all()
+    )
+    items: dict[str, list[str]] = {}
+    for rule_key, ip_value in rows:
+        items.setdefault(str(rule_key), []).append(str(ip_value))
+    return items
+
+
+@router.get("/patrols/rule-whitelist")
+def list_rule_whitelist(
+    db: Session = Depends(get_db),
+    _=Depends(require_perms("inspection:read")),
+):
+    """巡检规则级 IP 白名单：历史候选行「加白」后，对应规则不再对该 IP 出候选。"""
+    return ok({"items": _rule_whitelist_items(db)})
+
+
+@router.post("/patrols/rule-whitelist")
+def add_rule_whitelist(
+    body: PatrolRuleWhitelistIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: SystemUser = Depends(require_perms("inspection:run")),
+):
+    """把单个 IP 加入指定巡检规则的白名单：后续该规则不再对它产出候选。
+
+    只豁免所选规则（如 ``auth_redirect_scan``），同一 IP 命中的其它规则照常
+    判定；不写系统白名单、不下发设备。与候选口径一致只接受公网单 IP（不支持
+    网段），重复加白幂等。
+    """
+    raw_ip = str(body.ip or "").strip()
+    if "/" in raw_ip:
+        raise BizError("仅支持单个 IP，不支持网段/CIDR", 400, 400)
+    check = validate_ioc("IP", raw_ip)
+    if not check.ok:
+        raise BizError(f"IP 不合法：{check.message or raw_ip}", 400, 400)
+    ip = check.normalized or raw_ip
+
+    keys: list[str] = []
+    for raw in body.rule_keys or []:
+        key = str(raw or "").strip()
+        if key not in RULES:
+            raise BizError(f"巡检规则不存在：{key or '空'}", 400, 400)
+        if key not in keys:
+            keys.append(key)
+    if not keys:
+        raise BizError("请至少选择一条规则", 400, 400)
+
+    remark = str(body.remark or "").strip()[:255] or None
+    added: list[str] = []
+    for key in keys:
+        exists = (
+            db.query(PatrolRuleWhitelist.id)
+            .filter(PatrolRuleWhitelist.rule_key == key,
+                    PatrolRuleWhitelist.ip_value == ip)
+            .first()
+        )
+        if exists:
+            continue
+        db.add(PatrolRuleWhitelist(rule_key=key, ip_value=ip, remark=remark,
+                                   created_by=user.username))
+        added.append(key)
+    if added:
+        write_audit(
+            db, "PATROL_RULE_WHITELIST_ADD", operator=user.username,
+            role_code=user.role_code, target_type="patrol_rule_whitelist",
+            target_id=ip, content={"ip": ip, "rules": added, "remark": remark},
+            client_ip=client_ip(request),
+        )
+    db.commit()
+    return ok({"ip": ip, "added": added, "items": _rule_whitelist_items(db)})
+
+
+@router.delete("/patrols/rule-whitelist")
+def remove_rule_whitelist(
+    request: Request,
+    ip: str = Query(..., min_length=1, max_length=64),
+    rule_key: str = Query(..., min_length=1, max_length=64),
+    db: Session = Depends(get_db),
+    user: SystemUser = Depends(require_perms("inspection:run")),
+):
+    """取消规则级加白：移除后该 IP 在该规则下恢复参与候选。"""
+    if rule_key not in RULES:
+        raise BizError(f"巡检规则不存在：{rule_key}", 400, 400)
+    raw_ip = str(ip or "").strip()
+    check = validate_ioc("IP", raw_ip)
+    normalized = (check.normalized or raw_ip) if check.ok else raw_ip
+    row = (
+        db.query(PatrolRuleWhitelist)
+        .filter(PatrolRuleWhitelist.rule_key == rule_key,
+                PatrolRuleWhitelist.ip_value == normalized)
+        .first()
+    )
+    removed = False
+    if row is not None:
+        db.delete(row)
+        removed = True
+        write_audit(
+            db, "PATROL_RULE_WHITELIST_REMOVE", operator=user.username,
+            role_code=user.role_code, target_type="patrol_rule_whitelist",
+            target_id=normalized, content={"ip": normalized, "rule": rule_key},
+            client_ip=client_ip(request),
+        )
+        db.commit()
+    return ok({"ip": normalized, "rule_key": rule_key, "removed": removed,
+               "items": _rule_whitelist_items(db)})
 
 
 @router.get("/patrols/latest")

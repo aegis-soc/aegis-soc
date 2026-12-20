@@ -253,6 +253,20 @@ RBAC 角色：
 `candidate_id` / `run_id` / `duration_seconds` / `expire_at` / `task_count` / `remark`。
 口径见 `graylog-patrol.md`。
 
+### 日志巡检（规则级 IP 白名单）
+
+历史候选 IP 表「加白」：针对命中的规则（如 `auth_redirect_scan`）把 IP 加白，后续巡检该规则不再把它列为候选；
+同一 IP 命中的其它规则仍照常判定。只影响巡检候选，不写系统白名单、不下发设备；可随时取消加白。
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/patrols/rule-whitelist` | `inspection:read` | 当前规则白名单映射 `{items: {规则key: [ip...]}}` |
+| POST | `/patrols/rule-whitelist` | `inspection:run` | 加白：`{ip, rule_keys: [...], remark?}`；仅公网单 IP（不支持 CIDR）、规则 key 必须是 IP 规则；幂等，返回 `{ip, added, items}`；写审计 `PATROL_RULE_WHITELIST_ADD` |
+| DELETE | `/patrols/rule-whitelist?ip=&rule_key=` | `inspection:run` | 取消该 IP 在该规则下的加白，返回 `{ip, rule_key, removed, items}`；写审计 `PATROL_RULE_WHITELIST_REMOVE` |
+
+落库表 `patrol_rule_whitelist`（唯一键 `rule_key + ip_value`）；每轮巡检在跨窗补建之后、闸门判定之前
+按白名单剔除对应规则命中，剔除后无规则剩余的候选不再落库。口径见 `graylog-patrol.md`。
+
 ### 全局搜索（只读溯源）
 
 | 方法 | 路径 | 权限 | 说明 |

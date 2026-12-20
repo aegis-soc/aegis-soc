@@ -490,6 +490,32 @@ class PatrolSetting(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 
+class PatrolRuleWhitelist(Base):
+    """巡检「规则 → IP」白名单：命中某条规则但判定为正常的 IP 不再因此规则候选。
+
+    2026-12-20 需求：历史候选 IP 行上直接「加白」，针对命中的规则把 IP 加白
+    （如 ``auth_redirect_scan`` 抓到的正常业务/监控出口），后续巡检该规则跳过
+    该 IP，其它规则仍正常判定。只豁免指定规则而不是整个 IP：安全运营不需要为
+    了放行一条误报把该 IP 在 IPS/WAF 等规则下的信号一起屏蔽。
+
+    独立表而不是塞进 ``patrol_setting`` 的 JSON：白名单随运营操作增删，需要
+    唯一键防重、按 IP 反查与独立的创建人/备注留痕。
+    """
+
+    __tablename__ = "patrol_rule_whitelist"
+    __table_args__ = (
+        UniqueConstraint("rule_key", "ip_value", name="uk_patrol_rule_wl"),
+        Index("idx_patrol_rule_wl_ip", "ip_value"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    rule_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    ip_value: Mapped[str] = mapped_column(String(64), nullable=False)
+    remark: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
 class PatrolRun(Base):
     """日志巡检批次：每 5 分钟一轮，记录窗口、抓取量、候选与结论。
 

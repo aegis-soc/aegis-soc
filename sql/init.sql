@@ -493,6 +493,19 @@ CREATE TABLE IF NOT EXISTS `patrol_setting` (
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB COMMENT='日志巡检配置（单行）';
 
+-- 巡检「规则 → IP」白名单：针对某条规则加白的 IP 不再因此规则候选（其它规则照常）
+CREATE TABLE IF NOT EXISTS `patrol_rule_whitelist` (
+  `id`         BIGINT      NOT NULL AUTO_INCREMENT,
+  `rule_key`   VARCHAR(64) NOT NULL COMMENT 'IP 规则 key，如 auth_redirect_scan',
+  `ip_value`   VARCHAR(64) NOT NULL,
+  `remark`     VARCHAR(255) NULL,
+  `created_by` VARCHAR(64) NULL,
+  `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_patrol_rule_wl` (`rule_key`, `ip_value`),
+  KEY `idx_patrol_rule_wl_ip` (`ip_value`)
+) ENGINE=InnoDB COMMENT='巡检规则级 IP 白名单';
+
 -- 人机对话（自然语言查询）：会话 + 消息。payload 存渲染块，dsl 存解析结果
 CREATE TABLE IF NOT EXISTS `chat_session` (
   `id`            BIGINT      NOT NULL AUTO_INCREMENT,

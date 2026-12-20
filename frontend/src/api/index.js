@@ -70,6 +70,11 @@ export const api = {
   patrolRecentCandidates: (params) => http.get('/patrols/candidates/recent', { params, timeout: 30000 }),
   // 单 IP 封禁巡检候选（仅 would_block）：后端复核白名单/已封/判定后走手动黑名单链路
   patrolBanCandidate: (data) => http.post('/patrols/candidates/ban', data, { timeout: 30000 }),
+  // 规则级 IP 白名单：针对某条规则加白后，该规则后续不再把该 IP 列为候选
+  patrolRuleWhitelist: () => http.get('/patrols/rule-whitelist', { timeout: 30000 }),
+  patrolRuleWhitelistAdd: (data) => http.post('/patrols/rule-whitelist', data, { timeout: 30000 }),
+  patrolRuleWhitelistRemove: (params) =>
+    http.delete('/patrols/rule-whitelist', { params, timeout: 30000 }),
   // 单个 IP 的逐轮判定：排查「为什么上轮没封」时按 IP 反查，不必逐轮翻历史
   patrolIpHistory: (ip, params) =>
     http.get(`/patrols/ip/${encodeURIComponent(ip)}/history`, { params, timeout: 30000 }),

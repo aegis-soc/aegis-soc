@@ -36,7 +36,8 @@ from app.common import BizError
 from app.config import settings
 from app.database import utcnow
 from app.engines.validation import check_whitelist, validate_ioc
-from app.models import AlertEvent, IocIndicator, PatrolCandidate, PatrolIpRound, PatrolRun
+from app.models import (AlertEvent, IocIndicator, PatrolCandidate, PatrolIpRound,
+                        PatrolRuleWhitelist, PatrolRun)
 from app.services import (ip_verdict, patrol_notify, patrol_settings, ua_probe,
                           url_exploit, url_payload, url_probe)
 from app.services.mcp_client import McpError, McpHttpClient, mask_url, parse_tool_result
@@ -2032,6 +2033,41 @@ def apply_history(db: Session, candidates: list[Candidate], now: datetime,
     return merged[:MAX_CANDIDATES], len(extra)
 
 
+def load_rule_whitelist(db: Session) -> dict[str, set[str]]:
+    """读取「规则 → IP」白名单；无数据返回空（不影响巡检主流程）。"""
+    rows = db.query(PatrolRuleWhitelist.rule_key, PatrolRuleWhitelist.ip_value).all()
+    out: dict[str, set[str]] = {}
+    for rule_key, ip_value in rows:
+        key = str(rule_key or "").strip()
+        ip = str(ip_value or "").strip()
+        if key and ip:
+            out.setdefault(key, set()).add(ip)
+    return out
+
+
+def apply_rule_whitelist(candidates: list[Candidate],
+                         rule_whitelist: dict[str, set[str]] | None
+                         ) -> list[Candidate]:
+    """按规则级白名单剔除命中：某 IP 在某规则下加白后，该规则不再计入候选。
+
+    只删被加白的那条规则，不动同一 IP 命中的其它规则；删完一条规则都不剩的
+    候选整行移除（不再出现在候选表，也不进可封禁计数）。调用方放在跨窗补建
+    之后，慢速规则同样受白名单约束；告警留痕（ledger）不在这里处理。
+    """
+    if not rule_whitelist:
+        return candidates
+    kept: list[Candidate] = []
+    for candidate in candidates:
+        for key in list(candidate.rule_counts):
+            ips = rule_whitelist.get(key)
+            if ips and candidate.ip in ips:
+                candidate.rule_counts.pop(key, None)
+                candidate.evidence.pop(key, None)
+        if candidate.rule_counts:
+            kept.append(candidate)
+    return kept
+
+
 def _clip_to_new(items: list[dict[str, Any]], agg_start: datetime, fallback: datetime
                  ) -> tuple[list[dict[str, Any]], int]:
     """只保留 ``seen_at >= agg_start`` 的记录，去掉取数重叠段。
@@ -3364,6 +3400,22 @@ def _run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system
         # 跨窗判定：给本轮候选补 1h/24h 统计，并把「单窗看不见、但跨窗达标」的
         # 慢速 IP 补建成候选。补建发生在闸门之前，所以它们同样要过白名单/已封。
         candidates, added_by_history = apply_history(db, candidates, now)
+        # 规则级白名单：某 IP 在某条规则下加白（历史候选行「加白」），该规则不再
+        # 对它产出候选；同一 IP 命中的其它规则照常判定。放在跨窗补建之后，慢速
+        # 规则同样受约束。
+        rule_whitelist = load_rule_whitelist(db)
+        if rule_whitelist:
+            before_candidates = len(candidates)
+            before_rules = sum(len(c.rule_counts) for c in candidates)
+            candidates = apply_rule_whitelist(candidates, rule_whitelist)
+            removed_rules = before_rules - sum(len(c.rule_counts) for c in candidates)
+            if removed_rules:
+                trace.add(
+                    f"规则白名单：剔除 {removed_rules} 条已加白规则命中；"
+                    f"候选 {before_candidates} → {len(candidates)}"
+                    f"（仅豁免对应规则，其它规则仍判定）",
+                    phase="judge",
+                )
         # 阈值挂在候选上：规则说明（页面/告警/飞书/落库）四处都要用**生效值**，
         # 逐处传参总会漏一个，漏了就会在告警里写出与页面不一致的门槛数字。
         for candidate in candidates:
