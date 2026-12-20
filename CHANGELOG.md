@@ -5,6 +5,18 @@
 ## [Unreleased]
 
 ### 新功能
+- **同源多流与零信任认证前流（ZTNA-AUTH）**：数据源配置改为按**流名**去重，同一
+  `source_code` 允许再建过滤流（如零信任主流排除 `l7_app_request_type` 后，另建
+  `ZTNA-AUTH` 只取 `redirect_auth` 的认证前 302 流量）。新增 `POST /api/v1/log-sources`
+  与数据源页「新增数据源」入口（创建模式可选来源类型、填流名、自动套用字段契约与默认
+  日志性质）；`PUT/POST .../probe` 支持按流名或 `source_code` 定位；单流校验按流名范围
+  执行（`save(validate_name=...)`），认证前零信任流（`ztna` + `alert`）默认契约不含身份列、
+  校验不提示 `username`，`lba._ztna_stream` 只读 `purpose` 含 `lba` 的零信任流。`ZTNA-AUTH`
+  设为**告警类**后复用现有 URL 扫描规则（敏感文件单条、目录爆破同类 ≥6 路径、多向量、
+  载荷、高频 ≥50）产出 IP 候选与「可封禁」建议，复用现有单 IP 一键封禁与闸门；公网源才
+  进候选、私网源按代理统计跳过。文档同步 `docs/api.md`、`docs/log-source-spec.md`、
+  `docs/graylog-patrol.md`、`docs/user-manual.md`，回归测试 `tests/test_same_source_streams.py`。
+
 - **边界安全产品（IPS / WAF / 态势感知）Top IP 增加目标域名**：Top 攻击源 IP 原先只带
   「目标 IP」，现新增「目标域名」维度（`dst_domains`，与目标 IP 并列为独立表格列）。
   采集侧从契约字段 `dst_domain`（经数据源字段映射 / 别名 `domain`、`hostname`、`host`）

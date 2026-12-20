@@ -78,10 +78,13 @@ export const api = {
   banLayerStats: (params) => http.get('/ioc/stats/ban-layers', { params, timeout: 30000 }),
 
   logSources: () => http.get('/log-sources'),
+  // 新增数据源流：允许同源多流（如 ZTNA 主流 + ZTNA-AUTH 认证前流），流名为唯一键
+  logSourceCreate: (data) => http.post('/log-sources', data),
   // 契约字段目录：必填/复核下拉的唯一来源（前端不再硬编码字段名，否则和后端漂移）
   logSourceFields: () => http.get('/log-sources/field-catalog'),
-  logSourceUpdate: (code, data) => http.put(`/log-sources/${code}`, data),
-  logSourceProbe: (code, params) => http.post(`/log-sources/${code}/probe`, null, { params, timeout: 60000 }),
+  // key 可以是流名（同源多流精确命中，如 ZTNA-AUTH）或 source_code（兼容旧调用）
+  logSourceUpdate: (key, data) => http.put(`/log-sources/${encodeURIComponent(key)}`, data),
+  logSourceProbe: (key, params) => http.post(`/log-sources/${encodeURIComponent(key)}/probe`, null, { params, timeout: 60000 }),
 
   // 全局搜索：本地 5 层优先 + 可选 Graylog 实时任务（只读，不写表）
   traceConfig: () => http.get('/trace/config'),

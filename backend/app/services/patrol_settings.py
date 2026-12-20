@@ -447,6 +447,16 @@ def validate_required_fields(source_code: str, required_fields: list[str],
     return errors, warnings
 
 
+def _is_preauth_ztna(stream: dict[str, Any]) -> bool:
+    """是否「零信任认证前流」：来源是 ztna 且日志性质设成告警类。
+
+    这类流走告警类规则按 IP 封禁（认证前 302 爆破/路径扫描），记录本就没有账号，
+    身份列校验与访问类建议对它不适用。
+    """
+    return (str(stream.get("source_code") or "").strip().lower() == "ztna"
+            and str(stream.get("log_nature") or "").strip().lower() == "alert")
+
+
 def validate_stream(stream: dict[str, Any]) -> tuple[list[str], list[str]]:
     """整条流的校验：阻断错误 + 提示（必填建议 / 身份列 / query 语法）。
 
@@ -457,11 +467,20 @@ def validate_stream(stream: dict[str, Any]) -> tuple[list[str], list[str]]:
     code = str(stream.get("source_code") or "")
     errors, warnings = validate_required_fields(
         code, stream.get("required_fields") or [], stream.get("field_mapping"))
+    preauth = _is_preauth_ztna(stream)
+    if preauth:
+        # 认证前流（零信任 + 告警类）按 IP 判定、天然没有工号：不能按访问类的
+        # 「缺 username」去建议补身份列，只建议认证前扫描真正依赖的字段。
+        warnings = [w for w in warnings if not w.startswith("建议补充 ")]
+        declared = set(stream.get("required_fields") or [])
+        for role in ("l7_app_request_type", "dst_domain", "url"):
+            if role not in declared:
+                warnings.append(f"建议补充 {role}：{ROLE_LABELS.get(role, role)}")
     # 非契约字段：写设备列名/自造名字的一律阻断（设备列名只有一个合法位置——
     # 映射右侧），否则请求会成功、反写无门、整条流静默失效。
     contract = _contract_errors(stream)
     errors.extend(contract)
-    identity = _identity_warnings(stream)
+    identity = [] if preauth else _identity_warnings(stream)
     if identity:
         # 身份列单独报一条就够了：suggested 里那条「建议补充 username」是同一件事，
         # 两条并排只会稀释重点。
@@ -626,15 +645,23 @@ def normalize_streams(raw: Any) -> list[dict[str, Any]]:
         if not isinstance(item, dict) or not item.get("name"):
             continue
         code = _source_code(item)
-        if code in seen:            # 同一源重复配置只保留第一条，避免页面出现两行
+        name = str(item.get("name")).strip().upper()[:16]
+        if not name or name in seen:
+            # 按**流名**去重而不是按源：同一 source_code 允许再开一条过滤流
+            # （如 ZTNA 主流 + ZTNA-AUTH 认证前流），来源类型仍决定字段契约。
             continue
-        seen.add(code)
+        seen.add(name)
+        nature = _nature_of(item, code)
         purpose = _string_list(item.get("purpose"))
         if not purpose:
             purpose = list(DEFAULT_PURPOSE.get(code, ["patrol"]))
         required = _string_list(item.get("required_fields"))
         if not required:
-            required = list(DEFAULT_REQUIRED.get(code, ["ts", "src_ip"]))
+            if code == "ztna" and nature == "alert":
+                # 认证前流（零信任按告警类判定）天然没有工号，默认契约不要求身份列
+                required = ["ts", "src_ip", "url", "l7_app_request_type", "dst_domain"]
+            else:
+                required = list(DEFAULT_REQUIRED.get(code, ["ts", "src_ip"]))
         # 复核字段：老配置里没有这个键 → 按源补默认（不迁移，读时补齐）；
         # 显式给 [] 视为「用户清空过」，不回填——否则关掉某一列，下次保存又
         # 被默认值加回来，永远关不掉。
@@ -657,7 +684,7 @@ def normalize_streams(raw: Any) -> list[dict[str, Any]]:
         if preset:
             parsed_mapping = {**preset, **parsed_mapping}
         streams.append({
-            "name": str(item.get("name")).upper()[:16],
+            "name": name,
             # 单流取数上限：0 = 跟随全局（巡检设置页 max_records）。
             # 存在的唯一理由：访问类流（零信任全量日志）每轮都能打满全局上限，
             # 而告警类流（IPS/WAF）几千条就到顶——共用一个值时，想给零信任多点
@@ -676,7 +703,7 @@ def normalize_streams(raw: Any) -> list[dict[str, Any]]:
             "ip_whitelist": _string_list(item.get("ip_whitelist"), limit=64),
             "enabled": bool(item.get("enabled", True)),
             # 日志性质：显式配置优先，否则按源类型推导（零信任=全量访问，其余=告警）
-            "log_nature": _nature_of(item, code),
+            "log_nature": nature,
         })
     # 空配置回退默认流：默认流走同一条归一化，保证形状一致（缺 max_records
     # 的键会让前端数字框和扫描量口径各读一套）
@@ -922,11 +949,13 @@ def _clamp(value: Any, low: int, high: int, name: str, default: int) -> int:
 
 
 def save(db: Session, data: dict[str, Any], operator: str = "system",
-         base: Any = None, validate_source: str | None = None) -> PatrolConfig:
+         base: Any = None, validate_source: str | None = None,
+         validate_name: str | None = None) -> PatrolConfig:
     """保存配置（单行 upsert）；字段缺失则保留原值，token 留空表示不修改。
 
     ``validate_source`` 为空时校验全部启用的源（配置页整表保存）；
-    传源代码时只校验该源（数据源页单源保存）——校验范围必须与提交范围一致，
+    传源代码时只校验该源（兼容旧调用）；``validate_name`` 按流名只校验该条流
+    （同源多流后数据源页单条保存用这个）——校验范围必须与提交范围一致，
     否则修 A 时被未修的 B 挡住，两条都存不进去。
     """
     current = load(db, base)
@@ -978,7 +1007,11 @@ def save(db: Session, data: dict[str, Any], operator: str = "system",
     for stream in row.streams:
         if not stream.get("enabled", True):
             continue
-        if validate_source and str(stream.get("source_code") or "") != validate_source:
+        if validate_name:
+            # 同源多流后必须按流名定位：按 source_code 会把同一源的另一条流也拉进来校验
+            if str(stream.get("name") or "").upper() != str(validate_name).strip().upper():
+                continue
+        elif validate_source and str(stream.get("source_code") or "") != validate_source:
             continue
         errors, _warnings = validate_stream(stream)
         if errors:

@@ -1,6 +1,6 @@
 export default {
   title: '数据源',
-  desc: '平台只与 Graylog 对接：四类源各自一条归一化流，字段契约固定。这里看健康度、改 stream_id，不改设备侧配置。',
+  desc: '平台只与 Graylog 对接：四类源各有固定字段契约，同一源可再建过滤流（如 ZTNA-AUTH 认证前流）。这里看健康度、新增或修改流，不改设备侧配置。',
   summary: {
     total: '数据源',
     configured: '已配置',
@@ -87,6 +87,7 @@ export default {
     edge: '边界分析',
   },
   action: {
+    add: '新增数据源',
     edit: '编辑',
     verify: '校验流',
     verifying: '校验中',
@@ -118,6 +119,16 @@ export default {
   },
   form: {
     title: '编辑数据源 · {name}',
+    createTitle: '新增数据源流',
+    sourceType: '数据源类型',
+    sourceTypeHint: '决定字段契约与默认值（ips / waf / ztna / nta）。同一类型可建多条流，用流名区分（如 ZTNA 与 ZTNA-AUTH）。',
+    streamName: '流名称',
+    streamNameReadonly: '流名创建后不可改',
+    streamNamePlaceholder: '大写，如 ZTNA-AUTH',
+    streamNameHint: '唯一标识（大写字母/数字/_/-，≤16 字符）。巡检按流名区分日志性质与规则，Graylog 流 ID 仍填在下面。',
+    streamNameRequired: '请填写流名称',
+    streamNameInvalid: '流名只能包含大写字母、数字、下划线、短横线，最长 16 个字符',
+    labelPlaceholder: '如：零信任接入-认证前',
     label: '显示名',
     streamId: 'Stream ID',
     streamPlaceholder: '从 Graylog 选取，或直接粘贴 ID',
@@ -172,7 +183,7 @@ export default {
     mapRemove: '删除',
     nature: '日志性质',
     natureHint: {
-      alert: '告警类（IPS/WAF/态感）：每条日志都是一次已判定事件，条数即风险强度，巡检按 IP 计频次并可直接封 IP。',
+      alert: '告警类（IPS/WAF/态感/零信任认证前流）：每条日志都是一次已判定事件，条数即风险强度，巡检按 IP 计频次并可直接封 IP。',
       access: '访问类（零信任等全量访问日志）：条数只反映业务活跃度，巡检改按账号研判（多地登录、多设备、认证爆发），只提示不封 IP。',
     },
     purpose: '用途',
@@ -184,6 +195,12 @@ export default {
   nature: {
     alert: '告警类',
     access: '访问类',
+  },
+  sourceType: {
+    ips: 'IPS 入侵防御（ips）',
+    waf: 'WAF 应用防火墙（waf）',
+    ztna: '零信任接入（ztna）',
+    nta: '态势感知 / 全流量（nta）',
   },
   stream: {
     fromGraylog: 'Graylog 流清单',

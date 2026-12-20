@@ -58,6 +58,47 @@ Graylog 的 Event Definition 是"已知模式"的匹配，写得再全也会漏�
 页面在流状态里直接显示「已达单轮上限，其余未读」——这时条数与账号聚合只覆盖窗口的
 一部分，需要调大上限或缩短窗口，而不是当成"本轮就这么多"。
 
+### 2.1.1 同源多流与零信任认证前流（ZTNA-AUTH）
+
+同一 `source_code` 允许配置多条流，**流名 `name` 是唯一键**（大写、≤16 字符）；数据源页
+「新增数据源」按钮可新建流，编辑/试取按流名定位（旧 `PUT /log-sources/{source_code}` 路径
+仍兼容，定位该源第一条流）。来源类型决定字段契约与默认值，`purpose` 决定消费方：
+
+- `purpose` 只勾 `patrol`：只进日志巡检（不抢 LBA / 边界分析数据）；
+- LBA 只读 `source_code=ztna` 且 `purpose` 含 `lba` 的流，`ZTNA-AUTH` 不会被 LBA 选中；
+- 巡检遍历所有启用的流，按流名取 `log_nature` 与规则，健康度也按流名分别统计。
+
+**典型场景：零信任认证前 302 扫描（`ZTNA-AUTH`）**。主流查询
+`NOT _exists_:l7_app_request_type AND zt_policy_name:"7层无端应用"` 把带该字段的日志都排除了，
+其中 `l7_app_request_type=redirect_auth`（302 认证重定向）正是爆破/路径扫描信号。新增一条同源流：
+
+| 配置项 | 建议值 |
+|---|---|
+| 名称 / 显示名 | `ZTNA-AUTH` / `零信任接入-认证前` |
+| 来源类型 | `ztna`（同一个 Graylog `stream_id`） |
+| 用途 | 只勾 `patrol` |
+| 日志性质 | **告警类（`alert`）** |
+| 附加查询 | `l7_app_request_type:redirect_auth`（如需限定策略：`l7_app_request_type:redirect_auth AND zt_policy_name:"7层无端应用"`） |
+| 必填字段 | `ts`、`src_ip`、`url`、`l7_app_request_type`、`dst_domain`（**不要**放 `username` / `display_name` / `ua_class`） |
+| 复核字段 | `status_code`、`ua_raw`、`ua_class`、`display_name`、`method`、`query`、`session_id`、`dst_ip`、`dst_port` |
+| 单轮上限 | 单独设 500~1000，避免挤占主流额度 |
+
+设为告警类后的判定路径（复用现有规则，不新增封禁链路）：
+
+1. 源 IP 先过 `ip_verdict` 与 `validate_ioc`：**公网源 IP 才进候选**，私网/代理源、白名单跳过；
+2. 每条日志按源 IP 计数并做 URL 扫描归类：
+   - `scan_sensitive_file`：单条命中（`.env` / `.git` / 备份包 / 后台面板 / webshell 等）；
+   - `scan_dir_bruteforce`：同一类别 ≥6 个不同路径；
+   - `scan_multi_vector`：≥3 类且含配置/备份类；
+   - `scan_db_panel`：≥2 个不同数据库面板；`web_attack_payload`：载荷单条即判；
+   - `high_freq`：窗口内 ≥50 条（兜底「URL 互不相同但类别未知」的持续 302 洪流）；
+3. 命中任一规则即成为 `Candidate`，走原有闸门（白名单 → 失效封禁 → 24h 重复 → **可封禁**），
+   候选表出现「可封禁」，可复用现有单 IP 一键封禁。
+
+注意：告警类流不进入账号研判（`build_account_findings` 只处理访问类），巡检摘要里它的命中归
+告警类；若同时收 `anonymous_access`，普通匿名访问也会计入告警扫描/高频，建议只取
+`redirect_auth`（或另建一条低额度流单独统计）。
+
 ## 3. 处理流程
 
 ```

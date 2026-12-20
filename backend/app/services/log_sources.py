@@ -159,29 +159,51 @@ def list_sources(db: Session) -> dict[str, Any]:
     }
 
 
-def probe_source(db: Session, source_code: str, minutes: int | None = None,
+def _match_stream(streams: list[dict[str, Any]], key: str) -> dict[str, Any] | None:
+    """定位一条流：先按**流名**（大小写不敏感），再按 source_code 兜底。
+
+    同源多流（如 ZTNA 主流 + ZTNA-AUTH 认证前流）后 source_code 不再唯一，
+    旧路径参数仍按 source_code 定位到该源的第一条流；新流用流名精确定位。
+    """
+    text = str(key or "").strip()
+    if not text:
+        return None
+    upper = text.upper()
+    for stream in streams:
+        if str(stream.get("name") or "").upper() == upper:
+            return stream
+    code = text.lower()
+    for stream in streams:
+        if str(stream.get("source_code") or "").lower() == code:
+            return stream
+    for spec in patrol_settings.DEFAULT_STREAMS:
+        if str(spec.get("source_code") or "").lower() == code:
+            return dict(spec)
+    return None
+
+
+def probe_source(db: Session, key: str, minutes: int | None = None,
                  limit: int = 20) -> dict[str, Any]:
     """对单个源立即取一次数，返回实际发送的参数与服务端原始返回。
 
+    ``key`` 可以是流名（ZTNA-AUTH）或 source_code（ztna，定位该源第一条流）。
     与巡检的区别：**不受巡检间隔约束、也不落库**，纯粹是排查「为什么显示无数据」。
     """
-    code = (source_code or "").strip().lower()
     cfg = patrol_settings.load(db)
-    target = next((s for s in cfg.streams if s.get("source_code") == code), None)
+    target = _match_stream([dict(s) for s in cfg.streams], key)
     if target is None:
-        target = next((s for s in patrol_settings.DEFAULT_STREAMS
-                       if s["source_code"] == code), None)
-    if target is None:
-        raise BizError(f"未找到日志源 {code}", 404, 404)
+        raise BizError(f"未找到日志源 {key}", 404, 404)
     if not cfg.configured:
         raise BizError("尚未配置 Graylog MCP 地址", 400, 400)
     result = patrol.probe_stream(
         target, cfg=cfg,
         minutes=minutes or patrol.PROBE_WINDOW_MINUTES, limit=limit,
     )
-    result["source_code"] = code
+    result["source_code"] = str(target.get("source_code") or "")
+    result["stream_name"] = str(target.get("name") or "")
     result["label"] = target.get("label") or target.get("name")
-    logger.info("试取日志源 %s：fetched=%s error=%s（对照组 %s）", code,
+    logger.info("试取日志源 %s（%s）：fetched=%s error=%s（对照组 %s）",
+                result["stream_name"], result["source_code"],
                 result.get("fetched"), result.get("error") or "-",
                 (result.get("control") or {}).get("fetched"))
     return result
@@ -190,56 +212,29 @@ def probe_source(db: Session, source_code: str, minutes: int | None = None,
 UPDATABLE = {"stream_id", "query", "enabled", "required_fields", "optional_fields",
              "schema_version", "label", "purpose", "field_mapping", "value_mapping",
              "ip_whitelist", "log_nature", "max_records"}
+SOURCE_CODES = {"ips", "waf", "ztna", "nta"}
 
 
-def update_source(db: Session, source_code: str, data: dict[str, Any],
-                  operator: str = "system") -> dict[str, Any]:
-    """局部更新一个源：只改传进来的字段，其余保留。
-
-    流配置是数组，改一项要整体回写；这里先基于当前配置改数组，再交给
-    ``patrol_settings.save`` 做校验与落库，保证与「巡检配置」页同一条写路径。
-    """
-    code = (source_code or "").strip().lower()
-    cfg = patrol_settings.load(db)
-    target = next((s for s in cfg.streams if s.get("source_code") == code), None)
-    if target is None:
-        # 配置里还没有这个源（如首次接入 NTA）：按规范默认值补一条再更新，
-        # 否则「先启用再配 stream_id」这个正常动作会被 404 挡住。
-        default = next((s for s in patrol_settings.DEFAULT_STREAMS
-                        if s["source_code"] == code), None)
-        if default is None:
-            raise BizError(f"未找到日志源 {code}", 404, 404)
-        cfg.streams.append(dict(default))
-
-    streams: list[dict[str, Any]] = []
-    for stream in cfg.streams:
-        item = dict(stream)
-        if item.get("source_code") == code:
-            for key, value in data.items():
-                if key in UPDATABLE:
-                    item[key] = value
-        streams.append(item)
-
-    # 只校验本次提交的这一条源：数据源页一次只改一条，别的源有问题不该挡住它
-    # （否则修 A 被 B 挡、修 B 被 A 挡，用户永远存不进去）。
-    saved = patrol_settings.save(db, {"streams": streams}, operator=operator,
-                                 validate_source=code)
-    updated = next((s for s in saved.streams if s.get("source_code") == code), None)
-    logger.info("日志源 %s 已更新（by %s）：stream_id=%s enabled=%s",
-                code, operator, (updated or {}).get("stream_id"), (updated or {}).get("enabled"))
+def _save_result(saved: Any, name: str) -> dict[str, Any]:
+    """把一次单流保存整理成接口返回：目标流 + 校验提示 + 其他流遗留问题。"""
+    target = str(name or "").strip().upper()
+    updated = next((s for s in saved.streams
+                    if str(s.get("name") or "").upper() == target), None)
     errors, warnings = (patrol_settings.validate_stream(updated)
                         if updated else ([], []))
-    # 其他源的同类问题不阻断这次保存，但要说出来——否则用户以为改完就干净了，
+    # 其他流的同类问题不阻断这次保存，但要说出来——否则用户以为改完就干净了，
     # 列表页的红标也没人解释。
     others: list[dict[str, Any]] = []
     for stream in saved.streams:
-        if stream.get("source_code") == code or not stream.get("enabled", True):
+        if (str(stream.get("name") or "").upper() == target
+                or not stream.get("enabled", True)):
             continue
         other_errors, other_warnings = patrol_settings.validate_stream(stream)
         if not other_errors and not other_warnings:
             continue
         others.append({
             "source_code": stream.get("source_code"),
+            "name": stream.get("name"),
             "label": stream.get("label") or stream.get("name"),
             "errors": other_errors,
             "warnings": other_warnings,
@@ -254,3 +249,72 @@ def update_source(db: Session, source_code: str, data: dict[str, Any],
         "other_sources": others,
         "updated_at": utcnow().isoformat(),
     }
+
+
+def update_source(db: Session, key: str, data: dict[str, Any],
+                  operator: str = "system") -> dict[str, Any]:
+    """局部更新一条流：只改传进来的字段，其余保留。
+
+    ``key`` 可以是流名（ZTNA-AUTH）或 source_code（兼容旧路径 /log-sources/ztna）。
+    流配置是数组，改一项要整体回写；这里先基于当前配置改数组，再交给
+    ``patrol_settings.save`` 做校验与落库，保证与「巡检配置」页同一条写路径。
+    """
+    cfg = patrol_settings.load(db)
+    current = [dict(s) for s in cfg.streams]
+    target = _match_stream(current, key)
+    if target is None:
+        raise BizError(f"未找到日志源 {key}", 404, 404)
+    target_name = str(target.get("name") or "").strip().upper()
+    if not any(str(s.get("name") or "").upper() == target_name for s in current):
+        # 配置里还没有这个源（如首次接入 NTA）：按规范默认值补一条再更新，
+        # 否则「先启用再配 stream_id」这个正常动作会被 404 挡住。
+        current.append(dict(target))
+    streams: list[dict[str, Any]] = []
+    for stream in current:
+        item = dict(stream)
+        if str(item.get("name") or "").upper() == target_name:
+            for k, v in data.items():
+                if k in UPDATABLE:
+                    item[k] = v
+        streams.append(item)
+
+    saved = patrol_settings.save(db, {"streams": streams}, operator=operator,
+                                 validate_name=target_name)
+    result = _save_result(saved, target_name)
+    updated = result.get("source") or {}
+    logger.info("日志源 %s 已更新（by %s）：source_code=%s stream_id=%s enabled=%s",
+                target_name, operator, updated.get("source_code"),
+                updated.get("stream_id"), updated.get("enabled"))
+    return result
+
+
+def create_source(db: Session, data: dict[str, Any],
+                  operator: str = "system") -> dict[str, Any]:
+    """新增一条数据源流（允许同 source_code 多流，如 ZTNA + ZTNA-AUTH）。
+
+    ``name`` 作为流身份唯一键（大写，≤16 字符）；来源类型 ``source_code`` 决定
+    字段契约与默认值。校验只针对新流本身，不会因为历史流的脏配置被挡住。
+    """
+    cfg = patrol_settings.load(db)
+    code = str(data.get("source_code") or "").strip().lower()
+    if code not in SOURCE_CODES:
+        raise BizError("数据源类型需为 ips / waf / ztna / nta", 400, 400)
+    name = str(data.get("name") or "").strip().upper()[:16]
+    if not name:
+        raise BizError("流名称不能为空", 400, 400)
+    if any(str(s.get("name") or "").upper() == name for s in cfg.streams):
+        raise BizError(f"已存在同名数据源流 {name}", 409, 409)
+    stream: dict[str, Any] = {"name": name, "source_code": code, "enabled": True}
+    for k, v in data.items():
+        if k in UPDATABLE and v is not None:
+            stream[k] = v
+    stream["name"] = name
+    stream["source_code"] = code
+    if not str(stream.get("label") or "").strip():
+        stream["label"] = name
+    streams = [dict(s) for s in cfg.streams] + [stream]
+    saved = patrol_settings.save(db, {"streams": streams}, operator=operator,
+                                 validate_name=name)
+    result = _save_result(saved, name)
+    logger.info("日志源流 %s 已新增（by %s）：source_code=%s", name, operator, code)
+    return result

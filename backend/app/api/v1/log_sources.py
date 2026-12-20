@@ -16,7 +16,7 @@ from app.common import client_ip, ok
 from app.database import get_db
 from app.deps import require_perms
 from app.models import SystemUser
-from app.schemas import LogSourceUpdate
+from app.schemas import LogSourceCreate, LogSourceUpdate
 from app.services import log_sources
 from app.services import patrol_settings
 from app.services.audit import write_audit
@@ -48,45 +48,83 @@ def log_source_field_catalog(
     return ok(patrol_settings.field_catalog())
 
 
-@router.post("/{source_code}/probe")
+@router.post("")
+def create_log_source(
+    payload: LogSourceCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: SystemUser = Depends(require_perms("system:*")),
+):
+    """新增一条数据源流：允许与已有流同 source_code（如 ZTNA + ZTNA-AUTH）。
+
+    同源多流靠流名（name）唯一标识；source_code 决定字段契约与默认日志性质。
+    """
+    data = payload.model_dump(exclude_unset=True, exclude_none=True)
+    result = log_sources.create_source(db, data, operator=user.username)
+    source = result.get("source") or {}
+    write_audit(
+        db, "LOG_SOURCE_CREATE", operator=user.username, role_code=user.role_code,
+        target_type="log_source", target_id=str(source.get("name") or payload.name),
+        content={
+            "name": source.get("name"),
+            "source_code": source.get("source_code"),
+            "log_nature": source.get("log_nature"),
+            "purpose": source.get("purpose"),
+            "stream_id": source.get("stream_id"),
+            "query": source.get("query"),
+        },
+        client_ip=client_ip(request),
+    )
+    db.commit()
+    return ok(result)
+
+
+@router.post("/{key}/probe")
 def probe_log_source(
-    source_code: str,
+    key: str,
     minutes: int | None = None,
     limit: int = 20,
     db: Session = Depends(get_db),
     _=Depends(require_perms("system:*")),
 ):
-    """对一个源立即取一次数，返回实际发送的 MCP 参数与服务端原始返回。
+    """对一条流立即取一次数，返回实际发送的 MCP 参数与服务端原始返回。
 
+    ``key`` 可以是流名（ZTNA-AUTH）或 source_code（定位该源第一条流）。
     用于排查数据源页「无数据」：参数拼错、stream id 不对、还是这条流真没消息，
     一次就能分清。不落库、不影响巡检检查点。
     """
-    return ok(log_sources.probe_source(db, source_code, minutes=minutes, limit=limit))
+    return ok(log_sources.probe_source(db, key, minutes=minutes, limit=limit))
 
 
-@router.put("/{source_code}")
+@router.put("/{key}")
 def update_log_source(
-    source_code: str,
+    key: str,
     payload: LogSourceUpdate,
     request: Request,
     db: Session = Depends(get_db),
     user: SystemUser = Depends(require_perms("system:*")),
 ):
-    """改一个源的 stream_id / 字段契约 / 启停。
+    """改一条流的 stream_id / 字段契约 / 启停。
 
-    只传要改的字段；``stream_id`` 传空串表示清空（页面上的"解绑"）。
+    ``key`` 可以是流名（ZTNA-AUTH，同源多流时精确命中）或 source_code
+    （兼容旧路径，定位该源第一条流）；只传要改的字段，``stream_id`` 传空串
+    表示清空（页面上的"解绑"）。改流名不支持：新建一条再停用旧流。
     """
     data = payload.model_dump(exclude_unset=True, exclude_none=True)
-    result = log_sources.update_source(db, source_code, data, operator=user.username)
+    result = log_sources.update_source(db, key, data, operator=user.username)
+    source = result.get("source") or {}
     write_audit(
         db, "LOG_SOURCE_UPDATE", operator=user.username, role_code=user.role_code,
-        target_type="log_source", target_id=source_code,
+        target_type="log_source", target_id=str(source.get("name") or key),
         content={
             "changed": sorted(data.keys()),
-            "stream_id": (result.get("source") or {}).get("stream_id"),
-            "enabled": (result.get("source") or {}).get("enabled"),
-            "schema_version": (result.get("source") or {}).get("schema_version"),
-            "required_fields": (result.get("source") or {}).get("required_fields"),
+            "name": source.get("name"),
+            "source_code": source.get("source_code"),
+            "stream_id": source.get("stream_id"),
+            "enabled": source.get("enabled"),
+            "schema_version": source.get("schema_version"),
+            "required_fields": source.get("required_fields"),
+            "log_nature": source.get("log_nature"),
         },
         client_ip=client_ip(request),
     )

@@ -289,8 +289,16 @@ def home_region_of(user: dict[str, Any]) -> tuple[str, bool]:
 
 # ---------------------------------------------------------------- 取数
 def _ztna_stream(cfg: PatrolConfig) -> dict[str, Any]:
+    """LBA 只读零信任主访问流：purpose 必须包含 lba（同源的 ZTNA-AUTH 只给巡检）。
+
+    老配置/测试里手工构造的流可能没有 purpose 键，视为兼容主访问流；明确声明
+    purpose 且不含 lba 的流（认证前 302 流等）跳过，避免采集全量访问日志时选错。
+    """
     for stream in cfg.streams:
-        if stream.get("source_code") == "ztna" and stream.get("enabled", True):
+        if stream.get("source_code") != "ztna" or not stream.get("enabled", True):
+            continue
+        purpose = stream.get("purpose")
+        if purpose is None or "lba" in {str(p).lower() for p in purpose}:
             return stream
     raise BizError("行为分析数据源未配置（零信任流缺失或已停用）", 503, 503)
 

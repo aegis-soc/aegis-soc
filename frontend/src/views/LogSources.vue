@@ -6,6 +6,9 @@
         <p class="page-desc">{{ t('logSources.desc') }}</p>
       </div>
       <div class="head-actions">
+        <el-button type="primary" :icon="Plus" :disabled="!isAdmin" @click="openCreate">
+          {{ t('logSources.action.add') }}
+        </el-button>
         <el-button :icon="Connection" @click="openMcp">{{ t('logSources.mcp.configure') }}</el-button>
         <el-button :icon="List" @click="openStreams" :loading="loadingStreams">
           {{ t('logSources.stream.fromGraylog') }}
@@ -62,7 +65,9 @@
         <el-table-column :label="t('logSources.col.source')" min-width="150">
           <template #default="{ row }">
             <div class="src-name">{{ row.label || row.name }}</div>
-            <span class="mono text-muted" style="font-size: 11px">{{ row.source_code }}</span>
+            <span class="mono text-muted" style="font-size: 11px">
+              {{ row.name }}<template v-if="row.source_code && row.source_code.toUpperCase() !== row.name"> · {{ row.source_code }}</template>
+            </span>
           </template>
         </el-table-column>
 
@@ -229,8 +234,28 @@
 
     <el-drawer v-model="drawer.open" :title="drawer.title" size="520px" destroy-on-close>
       <el-form v-if="drawer.row" label-position="top" size="small">
+        <template v-if="drawer.mode === 'create'">
+          <el-form-item :label="t('logSources.form.sourceType')">
+            <el-select v-model="form.source_code" style="width: 100%" @change="onSourceTypeChange">
+              <el-option v-for="c in SOURCE_TYPES" :key="c" :label="t(`logSources.sourceType.${c}`)" :value="c" />
+            </el-select>
+            <div class="form-hint">{{ t('logSources.form.sourceTypeHint') }}</div>
+          </el-form-item>
+          <el-form-item :label="t('logSources.form.streamName')">
+            <el-input
+              v-model="form.name" maxlength="16" class="mono"
+              :placeholder="t('logSources.form.streamNamePlaceholder')"
+              @input="form.name = (form.name || '').toUpperCase()"
+            />
+            <div class="form-hint">{{ t('logSources.form.streamNameHint') }}</div>
+          </el-form-item>
+        </template>
+        <el-form-item v-else :label="t('logSources.form.streamName')">
+          <span class="mono">{{ drawer.row.name }}</span>
+          <span class="dim" style="margin-left: 8px">{{ t('logSources.form.streamNameReadonly') }}</span>
+        </el-form-item>
         <el-form-item :label="t('logSources.form.label')">
-          <el-input v-model="form.label" maxlength="64" />
+          <el-input v-model="form.label" maxlength="64" :placeholder="t('logSources.form.labelPlaceholder')" />
         </el-form-item>
 
         <el-form-item :label="t('logSources.form.streamId')">
@@ -417,7 +442,7 @@
         </el-form-item>
 
         <el-form-item :label="t('logSources.form.nature')">
-          <el-radio-group v-model="form.log_nature">
+          <el-radio-group v-model="form.log_nature" @change="onNatureChange">
             <el-radio value="alert">{{ t('logSources.nature.alert') }}</el-radio>
             <el-radio value="access">{{ t('logSources.nature.access') }}</el-radio>
           </el-radio-group>
@@ -441,7 +466,7 @@
 
       <template #footer>
         <div class="drawer-foot">
-          <el-button size="small" :loading="verifying" @click="verifyStream(drawer.row)">
+          <el-button v-if="drawer.mode === 'edit'" size="small" :loading="verifying" @click="verifyStream(drawer.row)">
             {{ verifying ? t('logSources.action.verifying') : t('logSources.action.verify') }}
           </el-button>
           <div>
@@ -615,7 +640,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { fmtDateTime as fmtTime } from '../utils/time'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
-import { Refresh, List, Connection } from '@element-plus/icons-vue'
+import { Refresh, List, Connection, Plus } from '@element-plus/icons-vue'
 import api from '../api'
 import { store } from '../store'
 
@@ -624,8 +649,10 @@ const { t } = useI18n()
 const loading = ref(false)
 const saving = ref(false)
 const verifying = ref(false)
-const drawer = reactive({ open: false, row: null, title: '' })
+const drawer = reactive({ open: false, row: null, title: '', mode: 'edit' })
+const SOURCE_TYPES = ['ips', 'waf', 'ztna', 'nta']
 const form = reactive({
+  name: '', source_code: '',
   label: '', stream_id: '', query: '', schema_version: '1.0',
   required_fields: [], optional_fields: [], field_mapping: [], value_mapping: [],
   purpose: [], enabled: true,
@@ -641,6 +668,11 @@ const ACTION_VOCAB = ['observe', 'audit', 'block', 'ban', 'pass', 'reject']
 // （设备列名叫 waf_action 时，先在「字段映射」里把它指到 action）。
 const valueFieldOptions = ['action']
 const data = reactive({ mcp: {}, items: [], summary: {}, spec: {} })
+
+// 当前正在编辑/创建的数据源类型：创建模式跟随表单，编辑模式取行数据
+const activeCode = computed(() => (
+  drawer.mode === 'create' ? form.source_code : drawer.row?.source_code
+))
 
 // ---- 必填字段校验（与后端 patrol_settings.validate_required_fields 同口径）----
 // 阻断项：ts/src_ip 缺失保存会被后端 400 拒绝；其余按源给出建议提示
@@ -671,7 +703,7 @@ const FIELD_ALIASES = { ts: 'timestamp', src: 'source' }   // 与后端 REQUEST_
 const fieldStatus = computed(() => {
   const mapping = Object.fromEntries((form.field_mapping || [])
     .filter((m) => m.k && m.v).map((m) => [m.k.trim(), m.v.trim()]))
-  const suggested = SUGGESTED_BY_SOURCE[drawer.row?.source_code] || []
+  const suggested = SUGGESTED_BY_SOURCE[activeCode.value] || []
   return (form.required_fields || []).map((f) => {
     const graylog = mapping[f] || FIELD_ALIASES[f] || f
     const how = mapping[f] ? 'mapping' : (FIELD_ALIASES[f] ? 'alias' : 'same')
@@ -687,7 +719,7 @@ const missingBlocking = computed(() =>
 // 2026-12-13 真机就是这么坏了三天——所以边输入边提示，不等保存后才在采集日志里发现。
 const IDENTITY_SOURCE = 'ztna'
 const identityWarn = computed(() => {
-  if (drawer.row?.source_code !== IDENTITY_SOURCE) return ''
+  if (activeCode.value !== IDENTITY_SOURCE) return ''
   const declared = [...(form.required_fields || []), ...(form.optional_fields || [])]
   if (declared.includes('username')) return ''
   const target = (form.field_mapping || [])
@@ -742,7 +774,7 @@ const probeHint = computed(() => {
 })
 
 const ROLE_BY_CODE = { ips: 'IPS', waf: 'WAF', ztna: 'ZTNA' }
-const suggestedRole = computed(() => ROLE_BY_CODE[drawer.row?.source_code] || '')
+const suggestedRole = computed(() => ROLE_BY_CODE[activeCode.value] || '')
 
 const isAdmin = computed(() => store.role === 'admin')
 const summary = computed(() => data.summary || {})
@@ -781,7 +813,7 @@ const fallbackNames = computed(() => {
 })
 const fieldOptions = computed(() => {
   const items = catalog.value.items || []
-  const code = drawer.row?.source_code
+  const code = activeCode.value
   if (items.length) {
     // 本源推荐过的排前面：下拉几十项，先让人看到自己该用的那几个
     const rank = (f) => ((f.sources || []).includes(code) ? 0 : 1)
@@ -797,7 +829,7 @@ const contractNames = computed(() => {
   return new Set(items.length ? items.map((f) => f.name) : fallbackNames.value)
 })
 const hasPreset = computed(() =>
-  Boolean((catalog.value.presets || {})[drawer.row?.source_code]))
+  Boolean((catalog.value.presets || {})[activeCode.value]))
 
 // 清单里「不是平台字段」的值：设备列名（employee_id）、拼错的名字、旧版前端造出来的
 // 野字段（url_query / ua_browser 等）。后端保存时会 400，这里先说清楚是哪几个。
@@ -843,7 +875,7 @@ function fixUnknown() {
 
 // 填入推荐值：接入新产品时不用先猜字段，拿一份能跑通的清单，再把设备真名填到映射右侧
 function applyPreset() {
-  const preset = (catalog.value.presets || {})[drawer.row?.source_code]
+  const preset = (catalog.value.presets || {})[activeCode.value]
   if (!preset) return
   form.required_fields = [...(preset.required || [])]
   form.optional_fields = (preset.optional || [])
@@ -928,7 +960,10 @@ async function load() {
 
 function openEdit(row) {
   drawer.row = row
+  drawer.mode = 'edit'
   drawer.title = t('logSources.form.title', { name: row.label || row.name })
+  form.name = row.name || ''
+  form.source_code = row.source_code || ''
   form.label = row.label || ''
   form.stream_id = row.stream_id || ''
   form.query = row.query || ''
@@ -950,6 +985,69 @@ function openEdit(row) {
   form.enabled = row.enabled !== false
   drawer.open = true
   sortStreams()
+}
+
+// 新增数据源：可建同源第二条流（如 ZTNA-AUTH 认证前 302 流），也能建任意新流
+const ZTNA_PREAUTH_REQUIRED = ['ts', 'src_ip', 'url', 'l7_app_request_type', 'dst_domain']
+const ZTNA_PREAUTH_OPTIONAL = ['status_code', 'ua_raw', 'ua_class', 'display_name',
+  'method', 'query', 'session_id', 'dst_ip', 'dst_port']
+async function openCreate() {
+  await loadCatalog()
+  drawer.mode = 'create'
+  drawer.row = { name: '', source_code: 'ztna', health: {}, log_nature: 'access' }
+  drawer.title = t('logSources.form.createTitle')
+  form.name = ''
+  form.source_code = 'ztna'
+  form.label = ''
+  form.stream_id = ''
+  form.query = ''
+  form.schema_version = '1.0'
+  form.required_fields = []
+  form.optional_fields = []
+  form.field_mapping = []
+  form.value_mapping = []
+  form.ip_whitelist_text = ''
+  form.purpose = ['patrol']
+  form.enabled = true
+  form.log_nature = 'access'
+  form.max_records = 0
+  applyTypeDefaults('ztna')
+  drawer.open = true
+  sortStreams()
+}
+
+function applyTypeDefaults(code) {
+  // 新流只勾巡检；确需采集/边界再手动勾选，避免同源第二条流抢走 LBA/边界数据
+  form.purpose = ['patrol']
+  form.log_nature = code === 'ztna' ? 'access' : 'alert'
+  const preset = (catalog.value.presets || {})[code]
+  if (code === 'ztna' && form.log_nature === 'alert') {
+    form.required_fields = [...ZTNA_PREAUTH_REQUIRED]
+    form.optional_fields = [...ZTNA_PREAUTH_OPTIONAL]
+  } else if (preset) {
+    form.required_fields = [...(preset.required || [])]
+    form.optional_fields = [...(preset.optional || [])]
+  } else {
+    form.required_fields = ['ts', 'src_ip']
+    form.optional_fields = []
+  }
+}
+
+function onSourceTypeChange(code) {
+  applyTypeDefaults(code)
+}
+
+// 创建零信任流时切换告警类/访问类：认证前流按 IP 判定，契约里不该要 username
+function onNatureChange(val) {
+  if (drawer.mode !== 'create' || form.source_code !== 'ztna') return
+  const preset = (catalog.value.presets || {}).ztna
+  if (val === 'alert') {
+    form.required_fields = [...ZTNA_PREAUTH_REQUIRED]
+    form.optional_fields = [...ZTNA_PREAUTH_OPTIONAL]
+  } else if (preset) {
+    form.required_fields = [...(preset.required || [])]
+    form.optional_fields = [...(preset.optional || [])]
+  }
 }
 
 // 与当前源名匹配的流排最前：Graylog 里几十条流，翻起来太慢
@@ -1017,7 +1115,7 @@ function onStreamPick(id) {
   // 名字关键词与当前源不符时提醒一句：防止把 ips 的流填进 ztna
   if (hit.suggested && hit.suggested !== suggestedRole.value) {
     ElMessage.warning(t('logSources.stream.mismatch', {
-      title: hit.title, source: drawer.row?.name || '',
+      title: hit.title, source: activeCode.value || '',
     }))
   }
 }
@@ -1095,6 +1193,17 @@ async function saveMcp() {
 
 async function save() {
   if (!drawer.row) return
+  if (drawer.mode === 'create') {
+    const name = (form.name || '').trim().toUpperCase()
+    if (!name) {
+      ElMessage.warning(t('logSources.form.streamNameRequired'))
+      return
+    }
+    if (!/^[A-Z0-9_-]{1,16}$/.test(name)) {
+      ElMessage.warning(t('logSources.form.streamNameInvalid'))
+      return
+    }
+  }
   // 清单里混进非平台字段（设备列名/手写名字）会在后端 400，也可能取到值但反写无门。
   // 先拦：明确告诉用户点「一键修正」，别让他对着英文 400 猜。
   if (unknownFields.value.length) {
@@ -1138,7 +1247,7 @@ async function save() {
     })
     const ip_whitelist = form.ip_whitelist_text
       .split(/[\n,]/).map((x) => x.trim()).filter(Boolean)
-    const res = await api.logSourceUpdate(drawer.row.source_code, {
+    const payload = {
       label: form.label,
       stream_id: form.stream_id.trim(),
       query: form.query.trim(),
@@ -1157,7 +1266,14 @@ async function save() {
       log_nature: form.log_nature,
       // 0 传 0 而不是省略：省略在后端是「保留原值」，用户想把覆盖项清掉就清不掉
       max_records: Number(form.max_records || 0),
-    })
+    }
+    const res = drawer.mode === 'create'
+      ? await api.logSourceCreate({
+          ...payload,
+          name: (form.name || '').trim().toUpperCase(),
+          source_code: form.source_code,
+        })
+      : await api.logSourceUpdate(drawer.row.name || drawer.row.source_code, payload)
     // 能存下来 ≠ 能采到：身份列不在清单、query 语法失效都属于「保存成功但静默坏掉」，
     // 必须当场说出来，否则只能等采集日志里的 anon 数反过来提醒人。
     const warn = (res?.warnings || [])[0]
@@ -1245,7 +1361,7 @@ async function runProbe(row) {
   probe.row = row
   probe.loading = true
   try {
-    probe.data = await api.logSourceProbe(row.source_code)
+    probe.data = await api.logSourceProbe(row.name || row.source_code)
   } catch (e) {
     // 拦截器已提示
   } finally {

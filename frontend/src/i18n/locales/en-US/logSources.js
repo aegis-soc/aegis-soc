@@ -1,6 +1,6 @@
 export default {
   title: 'Data sources',
-  desc: 'The platform talks only to Graylog: four sources, one normalized stream each, with a fixed field contract. Check health and set stream IDs here — device-side config stays in Graylog.',
+  desc: 'The platform talks only to Graylog: four source types share fixed field contracts, and a source can have extra filtered streams (e.g. ZTNA-AUTH pre-auth). Check health, add or edit streams here — device-side config stays in Graylog.',
   summary: {
     total: 'Sources',
     configured: 'Configured',
@@ -87,6 +87,7 @@ export default {
     edge: 'Edge analysis',
   },
   action: {
+    add: 'Add source',
     edit: 'Edit',
     verify: 'Verify stream',
     verifying: 'Verifying',
@@ -118,6 +119,16 @@ export default {
   },
   form: {
     title: 'Edit source · {name}',
+    createTitle: 'Add source stream',
+    sourceType: 'Source type',
+    sourceTypeHint: 'Decides the field contract and defaults (ips / waf / ztna / nta). A type may have multiple streams distinguished by stream name (e.g. ZTNA and ZTNA-AUTH).',
+    streamName: 'Stream name',
+    streamNameReadonly: 'Stream name cannot be changed after creation',
+    streamNamePlaceholder: 'Uppercase, e.g. ZTNA-AUTH',
+    streamNameHint: 'Unique key (uppercase letters/digits/_/-, up to 16 chars). Patrol uses it to distinguish log nature and rules; the Graylog stream ID still goes below.',
+    streamNameRequired: 'Enter a stream name',
+    streamNameInvalid: 'Stream name may only contain uppercase letters, digits, underscore and hyphen, up to 16 chars',
+    labelPlaceholder: 'e.g. ZTNA pre-auth',
     label: 'Display name',
     streamId: 'Stream ID',
     streamPlaceholder: 'Pick from Graylog, or paste an ID',
@@ -172,7 +183,7 @@ export default {
     mapRemove: 'Remove',
     nature: 'Log nature',
     natureHint: {
-      alert: 'Alert class (IPS/WAF/NTA): each log is an already-decided event, so volume equals risk; patrol counts per IP and may block the IP.',
+      alert: 'Alert class (IPS/WAF/NTA/ZTNA pre-auth): each log is an already-decided event, so volume equals risk; patrol counts per IP and may block the IP.',
       access: 'Access class (zero trust, full access logs): volume only reflects activity; patrol judges per account (multi-IP, multi-device, auth burst) and never blocks an IP.',
     },
     purpose: 'Purpose',
@@ -184,6 +195,12 @@ export default {
   nature: {
     alert: 'Alert',
     access: 'Access',
+  },
+  sourceType: {
+    ips: 'IPS (ips)',
+    waf: 'WAF (waf)',
+    ztna: 'Zero trust (ztna)',
+    nta: 'NTA / full traffic (nta)',
   },
   stream: {
     fromGraylog: 'Graylog streams',

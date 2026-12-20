@@ -643,6 +643,16 @@ class LogSourceUpdate(BaseModel):
     purpose: list[str] | None = None
 
 
+class LogSourceCreate(LogSourceUpdate):
+    """新建一条数据源流（允许与已有流同 source_code，如 ZTNA + ZTNA-AUTH）。
+
+    name 作为流身份标识（大写，≤16 字符）；source_code 决定字段契约与默认值：ips / waf / ztna / nta。
+    """
+
+    name: str = Field(min_length=1, max_length=16)
+    source_code: str = Field(min_length=2, max_length=16)
+
+
 class PatrolProbeIn(BaseModel):
     """保存前试连：只带要覆盖的字段，不落库。"""
 

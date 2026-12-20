@@ -52,6 +52,7 @@ Graylog  ── 接入、解析、归一化、路由、留存      ← 厂商差
 - **`ztna` 是 LBA 的唯一数据源。** LBA 不得读取 `ips/waf/nta`；需要攻击上下文时通过风险事件的 `src_ip` 反查，不直接拉别家日志。
 - **`ztna` 同时被巡检使用，但口径与攻击源完全不同。** 它是**全量访问日志**（`log_nature=access`），绝大多数是正常访问，威胁模型是账号被盗用；因此巡检按 `username` 聚合研判（多地登录/多设备/认证爆发/跨域），只提示、不封 IP。`ips/waf/nta` 是**告警类**（`log_nature=alert`），每条即一次已判定事件，按 IP 计频次并可封禁。同一份数据、两份契约，不重复采集。
 - **日志性质决定判定主体，不能只按流名猜。** 确有厂商把告警写进零信任流，所以 `log_nature` 可在数据源页显式覆盖；不填时按 `source_code` 推导（`ztna`→`access`，其余→`alert`）。
+- **同一 `source_code` 允许多条流（按流名 `name` 唯一）。** 主流用附加查询排除了某一类日志、又需要单独监控时（如零信任主流排除了 `l7_app_request_type`，认证前的 `redirect_auth` 爆破需另接一条），新增同源流并给独立 `name`（如 `ZTNA-AUTH`），不重复建源、不另造配置表。
 - 新增源（如 EDR、邮件安全）**必须先在本文档登记**，再在 Graylog 建流、在平台加 `log_source` 记录；顺序不能颠倒。
 
 ## 3. 标准字段规范
@@ -486,6 +487,33 @@ end
 
 平台不新建第二套配置：**扩展现有 `patrol_setting.streams`**（现在结构是 `[{name,label,stream_id,query}]`，注释里已写明"避免两处维护"）。
 
+同源多流的典型配置：零信任认证前流（`ZTNA-AUTH`）——主流排除了带 `l7_app_request_type` 的日志，
+把 `redirect_auth`（302 认证重定向）单独接成**告警类**，走 IP 扫描规则产出可封禁候选：
+
+```json
+{
+  "source_code": "ztna",
+  "name": "ZTNA-AUTH",
+  "label": "零信任接入-认证前",
+  "stream_id": "<与主流相同>",
+  "query": "l7_app_request_type:redirect_auth",
+  "purpose": ["patrol"],
+  "log_nature": "alert",
+  "required_fields": ["ts", "src_ip", "url", "l7_app_request_type", "dst_domain"],
+  "optional_fields": ["status_code", "ua_raw", "ua_class", "display_name", "method", "query", "session_id", "dst_ip", "dst_port"],
+  "max_records": 1000,
+  "enabled": true
+}
+```
+
+要点：`purpose` 只勾 `patrol`（不勾 `lba`/`edge`，LBA 只选 purpose 含 `lba` 的零信任流）；
+`log_nature=alert` 让它走告警类规则（`scan_sensitive_file` 单条、`scan_dir_bruteforce` 同类≥6 不同路径、
+`scan_multi_vector`、`web_attack_payload`、`high_freq` ≥50 条）；**不要**把 `username` / `display_name` /
+`ua_class` 放进必填（认证前记录天然没有工号，健康度校验对这类流也不提示身份列）；附加查询只取
+`redirect_auth`，避免把普通 `anonymous_access` 计入高频触发误报。
+
+现有配置结构示例：
+
 ```json
 [
   {
@@ -519,8 +547,9 @@ end
 | 件 | 位置 |
 |---|---|
 | 读：配置 + 最近一轮健康度 | `GET /api/v1/log-sources`（权限 `inspection:read`，不触发 Graylog 查询，复用巡检落库的每流统计） |
-| 写：stream_id / 契约 / 启停 | `PUT /api/v1/log-sources/{source_code}`（权限 `system:*`，写审计 `LOG_SOURCE_UPDATE`） |
-| 页面 | 菜单「数据源」（`frontend/src/views/LogSources.vue`）：四源状态、缺失率、不合规率、最近拉取，抽屉里改 stream_id 与必填字段 |
+| 写：新增同源流 | `POST /api/v1/log-sources`（权限 `system:*`，写审计 `LOG_SOURCE_CREATE`）；`name` 大写唯一（≤16 字符），`source_code` 决定字段契约 |
+| 写：stream_id / 契约 / 启停 | `PUT /api/v1/log-sources/{key}`（`key` 为流名，如 `ZTNA-AUTH`；也兼容 `source_code` 定位该源第一条流；权限 `system:*`，写审计 `LOG_SOURCE_UPDATE`） |
+| 页面 | 菜单「数据源」（`frontend/src/views/LogSources.vue`）：四源状态、同源多流、缺失率、不合规率、最近拉取；「新增数据源」新建流，抽屉里改 stream_id、日志性质与必填字段 |
 | Graylog 侧规则 | `deploy/graylog/pipeline/ztna.rules` + `deploy/graylog/README.md`（建流、挂 stage、验证、排错） |
 
 健康度的六态：`ok`（正常）/ `degraded`（缺失率 > 0.5% 或不合规 > 1%）/ `failed` / `unconfigured` / `disabled` / `empty` / `skipped` / `unknown`。

@@ -206,6 +206,18 @@ RBAC 角色：
 「AI 接入」页的「接入配置」表单复用 `/system/config` 与 `/system/config/ai/test`，
 写入需要 `system:*`，读取状态仍只需 `inspection:read`。
 
+### 数据源（日志源）
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/log-sources` | `inspection:read` | 数据源清单 + 最近一轮健康度；同一 `source_code` 可有多条流（按流名 `name` 区分） |
+| GET | `/log-sources/field-catalog` | `inspection:read` | 契约字段目录与按源预设（必填/复核下拉的数据来源） |
+| POST | `/log-sources` | `system:*` | 新增数据源流：`{name, source_code, ...}`；`name` 大写唯一（≤16 字符），`source_code` ∈ ips/waf/ztna/nta；同名返回 409；写审计 `LOG_SOURCE_CREATE` |
+| PUT | `/log-sources/{key}` | `system:*` | 局部更新一条流；`key` 为流名（如 `ZTNA-AUTH`，同源多流精确命中）或 `source_code`（兼容旧路径，定位该源第一条流）；写审计 `LOG_SOURCE_UPDATE` |
+| POST | `/log-sources/{key}/probe` | `system:*` | 立即试取一条流，返回实际发送的 MCP 参数与原始返回；`key` 同上 |
+
+同源多流示例（`ZTNA-AUTH` 认证前流，告警类）见 `log-source-spec.md §6.1`。
+
 ### 恶意域名清单（只备查，不封禁）
 
 | 方法 | 路径 | 权限 | 说明 |
