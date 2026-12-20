@@ -84,7 +84,7 @@
       </div>
 
       <!-- 执行日志：默认收起，点标题才展开。巡检是个黑盒——页面上只有「候选 8」时，
-           没人回答得了「18 条规则跑没跑」「URL 规则扫了几条」；「候选 0」到底是日志
+           没人回答得了「19 条规则跑没跑」「URL 规则扫了几条」；「候选 0」到底是日志
            干净还是压根没扫到，也只能靠这张表解释。 -->
       <div class="table-card exec-card" style="margin-bottom: 16px">
         <el-collapse v-model="execOpen" class="exec-collapse">
@@ -1326,6 +1326,7 @@ const RULE_TYPE = {
   slow_scan: 'warning', slow_bruteforce: 'warning', persistent_source: 'warning',
   scan_sensitive_file: 'danger', scan_multi_vector: 'danger',
   scan_dir_bruteforce: 'warning', scan_db_panel: 'warning',
+  auth_redirect_scan: 'warning',
   web_attack_payload: 'danger', webshell_access: 'danger',
   nemesiis_exploit: 'danger',
 }

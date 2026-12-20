@@ -83,10 +83,13 @@ Graylog 的 Event Definition 是"已知模式"的匹配，写得再全也会漏�
 | 复核字段 | `status_code`、`ua_raw`、`ua_class`、`display_name`、`method`、`query`、`session_id`、`dst_ip`、`dst_port` |
 | 单轮上限 | 单独设 500~1000，避免挤占主流额度 |
 
-设为告警类后的判定路径（复用现有规则，不新增封禁链路）：
+设为告警类后的判定路径（复用现有封禁链路；新增 `auth_redirect_scan` 承接随机路径爆破）：
 
 1. 源 IP 先过 `ip_verdict` 与 `validate_ioc`：**公网源 IP 才进候选**，私网/代理源、白名单跳过；
 2. 每条日志按源 IP 计数并做 URL 扫描归类：
+   - `auth_redirect_scan`：**认证重定向扫描**——`redirect_auth` 且不同 URL 路径 ≥6
+     （不要求路径落入已知类别，随机路径也抓；忽略 `favicon.ico` / `robots.txt`，
+     不排除 `.js` / `.css` / `.png`（AI 扫描器会主动扫 js 文件））；
    - `scan_sensitive_file`：单条命中（`.env` / `.git` / 备份包 / 后台面板 / webshell 等）；
    - `scan_dir_bruteforce`：同一类别 ≥6 个不同路径；
    - `scan_multi_vector`：≥3 类且含配置/备份类；
@@ -122,7 +125,7 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 ## 3.1 执行日志：这轮到底扫了什么
 
 巡检原本是个黑盒——页面只有一个「候选 8」。运营回答不了三个最要紧的问题：
-**18 条规则跑没跑？每条扫了多少条日志？「候选 0」是日志干净还是压根没扫到？**
+**19 条规则跑没跑？每条扫了多少条日志？「候选 0」是日志干净还是压根没扫到？**
 2026-12-12 起每轮都留两份记录，页面折叠展示（**点标题才展开**，平时不占屏）。
 
 ### 两份记录，各答一个问题
@@ -231,6 +234,7 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 | `scan_sensitive_file` | 敏感文件探测 | 请求 `.env` / `.git/config` / 整站备份包等正常业务不会访问的路径 | 4 |
 | `scan_multi_vector` | 多向量扫描 | 同 IP 命中 ≥ 3 个探测器类别，且含配置或备份类 | 4 |
 | `scan_dir_bruteforce` | 目录爆破 | 同一源 IP 对同一类别探测大量不同路径 | 4 |
+| `auth_redirect_scan` | 认证重定向扫描 | 告警类 `redirect_auth` 日志同一公网源 IP 的不同 URL 路径 ≥ 6（不要求归类；忽略 `favicon.ico` / `robots.txt`，不排除 `.js` / `.css` / `.png`） | 4 |
 | `web_attack_payload` | URL 攻击载荷 | 参数里出现 SQL 注入 / XSS / 命令执行等载荷特征，**单条即判** | 5 |
 | `webshell_access` | WebShell 访问 | 请求已知后门文件名（`shell.php` / `cmd.jsp` / `c99.php` / 根目录 `1.php`…），**单条即判** | 5 |
 | `nemesiis_exploit` | NemesIIS 漏洞利用（CVE-2026-142748） | URL 路径带 WinSxS 载具页 / VB 注入标记 / 三点穿越 / 反斜杠穿越，**单条即判**，WAF / IPS / 零信任三流共用 | 5 |
@@ -305,6 +309,12 @@ JSON 存两条规则各四个维度），`DEFAULT_THRESHOLDS`（`patrol_settings
 4. `scan_db_panel` **≥ 2 个不同数据库面板产品**——正常只用自己部署的那一个，
    挨个试 phpMyAdmin / Adminer / phpPgAdmin 就是扫描（按产品族算，`/phpmyadmin`
    与 `/phpmyadmin/sql.php` 是一族，不会因深链多算一个）。
+
+另有一条独立于 `url_probe` 分类库的**认证重定向扫描** `auth_redirect_scan`：只针对告警类
+`redirect_auth` 日志（如 `ZTNA-AUTH` 流），同一公网源 IP 窗口内请求的不同 URL 路径
+≥ 6 即命中——未认证会话下反复被 302 到认证页且路径分散 = 路径爆破/扫描，随机路径
+（`/x8f2k1`…）也抓，不要求落进上面的类别。只忽略 `favicon.ico` / `robots.txt`，
+**不排除** `.js` / `.css` / `.png`（AI 扫描器会主动抓取并扫描 js 文件）。
 
 路径先归一化（去 query / fragment / 主机名、折叠重复斜杠、转小写、去尾斜杠），
 避免扫描器混用大小写或带 query 时把同一路径算成多个、虚构出路径多样性。

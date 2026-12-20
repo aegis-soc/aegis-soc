@@ -507,7 +507,8 @@ end
 ```
 
 要点：`purpose` 只勾 `patrol`（不勾 `lba`/`edge`，LBA 只选 purpose 含 `lba` 的零信任流）；
-`log_nature=alert` 让它走告警类规则（`scan_sensitive_file` 单条、`scan_dir_bruteforce` 同类≥6 不同路径、
+`log_nature=alert` 让它走告警类规则（`auth_redirect_scan` 不同路径≥6（不要求归类，忽略 favicon/robots，
+不排除 js/css/png）、`scan_sensitive_file` 单条、`scan_dir_bruteforce` 同类≥6 不同路径、
 `scan_multi_vector`、`web_attack_payload`、`high_freq` ≥50 条）；**不要**把 `username` / `display_name` /
 `ua_class` 放进必填（认证前记录天然没有工号，健康度校验对这类流也不提示身份列）；附加查询只取
 `redirect_auth`，避免把普通 `anonymous_access` 计入高频触发误报。

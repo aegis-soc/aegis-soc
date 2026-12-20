@@ -1,0 +1,150 @@
+"""认证重定向扫描规则（auth_redirect_scan）：零信任认证前流 ZTNA-AUTH 的路径爆破。
+
+业务背景：公网源 IP 未持有认证会话、不停访问零信任，网关对每个请求回 302
+（l7_app_request_type=redirect_auth），URL 各不相同 = 路径爆破/扫描。现有 URL
+规则都要求路径落入已知类别（.env / admin / 备份…），随机路径抓不到，所以补一条
+只看「不同路径数」的规则：
+
+- 同一公网源 IP 窗口内 redirect_auth 的不同 URL 路径 ≥ 6 即命中，不要求分类；
+- 忽略 favicon.ico / robots.txt；**不排除** .js / .css / .png（AI 扫描器会扫 js）；
+- 只统计告警类流（ZTNA-AUTH 配置为告警类），访问类（零信任主流）不参与。
+"""
+from __future__ import annotations
+
+from app.database import utcnow
+from app.services import patrol
+
+IP = "45.33.21.61"
+
+
+def _rec(url: str, ip: str = IP, *, stream: str = "ZTNA-AUTH",
+         rtype: str = "redirect_auth", severity: int = 3, **extra) -> dict:
+    rec = {"_stream": stream, "src_ip": ip, "url": url,
+           "l7_app_request_type": rtype, "severity": severity}
+    rec.update(extra)
+    return rec
+
+
+def _scan(items: list[dict], **kwargs):
+    candidates, _ = patrol.build_candidates(items, utcnow(), **kwargs)
+    return {c.ip: c for c in candidates}
+
+
+def test_six_distinct_redirect_auth_paths_fires(client):
+    """6 个不同随机路径（不落入已知分类）即命中，权重 4，证据列出去重路径。"""
+    paths = [f"/x8f2k{i}" for i in range(6)]
+    found = _scan([_rec(p) for p in paths])
+    candidate = found[IP]
+    assert candidate.rule_counts["auth_redirect_scan"] == 6
+    rule = next(r for r in candidate.rules_payload()
+                if r["key"] == "auth_redirect_scan")
+    assert rule["weight"] == 4
+    assert rule["count"] == 6
+    # 证据最多列 3 条去重路径（与其它规则一致），都来自本次命中集合
+    assert len(rule["evidence"]) == 3
+    assert set(rule["evidence"]) <= set(paths)
+    assert candidate.weight >= 4 * 6
+
+
+def test_five_paths_is_below_threshold(client):
+    assert _scan([_rec(f"/rand{i}") for i in range(5)]) == {}
+
+
+def test_same_path_repeated_or_case_query_variants_count_once(client):
+    """大小写 / query / 尾斜杠归一是同一路径；刷 50 次同一路径不算路径爆破。"""
+    items = [
+        _rec("/Admin/"), _rec("/admin?x=1"), _rec("/admin#top"),
+        _rec("http://host/ADMIN/"),
+    ]
+    found = _scan(items)
+    assert not any("auth_redirect_scan" in c.rule_counts for c in found.values())
+
+
+def test_favicon_and_robots_are_ignored(client):
+    """浏览器/爬虫自动请求的 favicon.ico、robots.txt 不能单独把路径数顶上去。"""
+    items = [_rec("/favicon.ico") for _ in range(5)]
+    items += [_rec("/robots.txt") for _ in range(5)]
+    items += [_rec(f"/real{i}") for i in range(5)]
+    found = _scan(items)
+    assert not found or "auth_redirect_scan" not in found[IP].rule_counts
+
+
+def test_js_css_png_are_counted(client):
+    """AI 扫描器会主动扫 js 文件：.js / .css / .png 不能排除，仍计入不同路径。"""
+    paths = ["/app.js", "/style.css", "/logo.png", "/main.js", "/x.css", "/y.png"]
+    candidate = _scan([_rec(p) for p in paths])[IP]
+    assert candidate.rule_counts["auth_redirect_scan"] == 6
+    rule = next(r for r in candidate.rules_payload()
+                if r["key"] == "auth_redirect_scan")
+    assert len(rule["evidence"]) == 3
+    assert set(rule["evidence"]) <= set(paths)
+    assert any(e.endswith((".js", ".css", ".png")) for e in rule["evidence"])
+
+
+def test_only_redirect_auth_request_type_triggers(client):
+    """anonymous_access 或缺失 request_type 的日志不进入本规则。"""
+    for rtype in ("anonymous_access", ""):
+        items = [_rec(f"/anon{i}", rtype=rtype) for i in range(8)]
+        found = _scan(items)
+        assert not any("auth_redirect_scan" in c.rule_counts
+                       for c in found.values())
+
+
+def test_access_nature_stream_is_not_scanned(client):
+    """零信任主流（访问类）里的 redirect_auth 不参与 IP 规则，不触发。"""
+    items = [_rec(f"/x{i}", stream="ZTNA") for i in range(8)]
+    assert _scan(items) == {}
+    # 同一流显式标成访问类时也不触发
+    items = [_rec(f"/x{i}", stream="ZTNA-AUTH") for i in range(8)]
+    assert _scan(items, stream_nature={"ZTNA-AUTH": "access"}) == {}
+
+
+def test_private_or_whitelisted_source_still_gated(client):
+    """私网源 IP（未还原真实客户端）与白名单仍按既有闸门跳过。"""
+    assert _scan([_rec(f"/y{i}", ip="10.32.1.9") for i in range(8)]) == {}
+    assert _scan([_rec(f"/y{i}") for i in range(8)], ip_whitelist={IP}) == {}
+
+
+def test_rule_catalog_exposes_meta_and_threshold(client):
+    rule = next(r for r in patrol.rule_catalog()["ip"]
+                if r["key"] == "auth_redirect_scan")
+    assert rule["weight"] == 4
+    assert rule["name"] == "认证重定向扫描"
+    assert "6" in rule["threshold"]
+    assert "redirect_auth" in rule["scope"]
+    assert "favicon" in rule["desc"] and ".js" in rule["desc"]
+
+
+def test_rule_scan_rows_use_auth_redirect_scope(client):
+    scan = patrol.empty_scan_stat()
+    scan["auth_redirect"] = 4
+    rows = patrol.rule_scan_rows(scan, 0, {}, {})
+    row = next(r for r in rows if r["key"] == "auth_redirect_scan")
+    assert row["scanned"] == 4
+    assert row["hits"] == 0
+    assert row["floor"] == patrol.AUTH_REDIRECT_PATHS_MIN
+    assert row["short"] is True            # 原料不足：扫到 4 < 门槛 6
+
+    scan["auth_redirect"] = 12
+    row = next(r for r in patrol.rule_scan_rows(
+        scan, 0, {"auth_redirect_scan": 1}, {}) if r["key"] == "auth_redirect_scan")
+    assert row["scanned"] == 12 and row["hits"] == 1 and row["short"] is False
+
+
+def test_scan_stat_counts_redirect_auth_records_only(client):
+    """扫描量自证：带 url 的非忽略 redirect_auth 告警条数；忽略项/匿名/访问类不混入。"""
+    scan = patrol.empty_scan_stat()
+    items = [_rec(f"/s{i}") for i in range(6)]
+    items += [_rec("/favicon.ico"), _rec("/robots.txt")]
+    items += [_rec("/a1", rtype="anonymous_access")]
+    items += [_rec("/z1", stream="ZTNA")]      # 访问类：既不计数也不进规则
+    _scan(items, scan=scan)
+    assert scan["auth_redirect"] == 6
+
+
+def test_existing_url_rules_still_fire_alongside(client):
+    """落进已知类别的 redirect_auth 路径同时命中既有目录爆破规则。"""
+    paths = [f"/admin/panel{i}" for i in range(6)]
+    candidate = _scan([_rec(p) for p in paths])[IP]
+    assert candidate.rule_counts["scan_dir_bruteforce"] == 6
+    assert candidate.rule_counts["auth_redirect_scan"] == 6

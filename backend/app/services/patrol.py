@@ -261,6 +261,12 @@ RULES: dict[str, tuple[str, int, str]] = {
     "scan_multi_vector": ("多向量扫描", 4, "同一源 IP 探测多个类别（后台/配置/备份/框架探针…），典型扫描器行为"),
     "scan_dir_bruteforce": ("目录爆破", 4, "同一源 IP 对同一类别探测大量不同路径"),
     "scan_db_panel": ("数据库面板扫描", 4, "同一源 IP 探测多个不同数据库管理面板（phpMyAdmin / Adminer / phpPgAdmin…）"),
+    # 认证重定向路径扫描：只吃带 url 的告警类 redirect_auth 日志（如 ZTNA-AUTH）。
+    # 零信任认证前会话对每个未认证请求都回 302（redirect_auth），同一公网 IP 在
+    # 窗口内请求多个不同路径 = 未认证下的路径爆破/扫描；不要求路径落入已知特征
+    # 库，随机路径（/x8f2…）也抓。忽略 favicon.ico / robots.txt，不排除
+    # .js / .css / .png（AI 扫描器会扫 js 文件）。
+    "auth_redirect_scan": ("认证重定向扫描", 4, "同一公网源 IP 在窗口内反复收到零信任认证重定向（redirect_auth），且请求的不同 URL 路径达到门槛——未认证状态下的路径爆破/扫描。不要求路径落入已知特征库；只统计告警类流（如 ZTNA-AUTH），忽略 favicon.ico / robots.txt，不排除 .js / .css / .png"),
     # 载荷与形状的分界：上面四条要「一批请求的整体形状」，这条**单条即判**——
     # union select / <script> / ${jndi: 出现在参数里，没有任何正常业务解释。
     # 代价是误报面更大，所以特征走组合匹配 + 两次解码，见 url_payload.py。
@@ -323,6 +329,7 @@ RULE_SCOPE: dict[str, tuple[str, str]] = {
     "scan_multi_vector": ("with_url_alert", "带 URL 的告警日志"),
     "scan_dir_bruteforce": ("with_url_alert", "带 URL 的告警日志"),
     "scan_db_panel": ("with_url_alert", "带 URL 的告警日志"),
+    "auth_redirect_scan": ("auth_redirect", "带 URL 的 redirect_auth 告警日志"),
     "webshell_access": ("with_url_alert", "带 URL 的告警日志"),
     "web_attack_payload": ("with_url_alert", "带 URL 的告警日志"),
     # 唯一一条吃访问类的 URL 规则：零信任全量日志里也有利用请求
@@ -350,6 +357,17 @@ MAX_CANDIDATES = 200       # 单轮最多落库的候选 IP，防止异常日志
 SCAN_CATEGORIES_MIN = 3    # 窗口内命中的探测器类别数（且必须含 config / backup）
 SCAN_PATHS_MIN = 6         # 同一类别内的不同路径数（目录爆破特征）
 SCAN_DB_PANELS_MIN = 2     # 不同数据库面板产品数（同一产品的子路径算一族）
+
+# ---- 认证重定向扫描（零信任认证前流 ZTNA-AUTH 等 redirect_auth 日志）----
+# 为什么独立一条：认证前流（l7_app_request_type=redirect_auth）里 URL 是攻击者
+# 请求的原始路径；同一公网源 IP 窗口内请求多个不同路径 = 未认证下的路径爆破/
+# 扫描。现有 URL 规则都要求路径落入已知类别或强特征库，随机路径永远分类不到，
+# 必须有一条只看「路径多样性」的规则承接（2026-12-20 用户确认）。
+# 误报控制：只计入 redirect_auth 告警类日志，忽略浏览器/爬虫自动请求的
+# favicon.ico / robots.txt；**不排除** .js / .css / .png——当前 AI 扫描器会主动
+# 抓取并扫描 js 文件，排除掉会漏掉这类扫描。
+AUTH_REDIRECT_PATHS_MIN = 6
+AUTH_REDIRECT_IGNORE_PATHS = frozenset({"/favicon.ico", "/robots.txt"})
 
 # ---- IPS 告警未阻断 / WAF 放行：判「铺开了多大」，不判「响了一声」----
 # 为什么要这样判（2026-12-12 实测反馈）：IPS / WAF 的「仅告警、未阻断」本身
@@ -403,6 +421,7 @@ RULE_THRESHOLDS: dict[str, str] = {
     "scan_multi_vector": f"≥{SCAN_CATEGORIES_MIN} 类且含配置/备份类",
     "scan_dir_bruteforce": f"同类 ≥{SCAN_PATHS_MIN} 条不同路径",
     "scan_db_panel": f"≥{SCAN_DB_PANELS_MIN} 个不同数据库面板",
+    "auth_redirect_scan": f"同源 ≥{AUTH_REDIRECT_PATHS_MIN} 个不同 URL 路径",
     "web_attack_payload": "命中 1 条载荷特征即算",
     "webshell_access": "请求 1 个别名为已知后门的文件即算",
     "nemesiis_exploit": "命中 1 条 CVE-2026-142748 特征即算",
@@ -498,6 +517,8 @@ def empty_scan_stat() -> dict[str, Any]:
         # 看起来像「全站路径都干净」，实际那 1,638 条一条都没进过 URL 规则。
         "with_url": 0,        # 合计（展示用）
         "with_url_alert": 0,  # 其中告警类：URL 规则真正的原料
+        # redirect_auth 告警日志条数（已排除忽略的静态路径）：认证重定向扫描的原料
+        "auth_redirect": 0,
         "streams": {},     # 按流分：IPS / WAF / ZTNA / NTA ...
         "skipped": {"no_ip": 0, "proxy": 0, "non_public": 0, "whitelist": 0},
         # 口径自证：窗口多长、每流上限多少、哪些流被打断——「为何只扫了 3 条」
@@ -513,7 +534,7 @@ def _rule_scanned(scope: str, scan: dict[str, Any], ledger_ips: int) -> tuple[in
     """规则作用域的扫描量：(数量, 单位)。"""
     if scope.startswith("stream:"):
         return int(scan["streams"].get(scope.split(":", 1)[1], 0)), "条"
-    if scope in {"alert", "access", "with_url", "with_url_alert"}:
+    if scope in {"alert", "access", "with_url", "with_url_alert", "auth_redirect"}:
         return int(scan.get(scope, 0)), "条"
     if scope == "ledger":
         return ledger_ips, "个 IP"
@@ -536,6 +557,8 @@ RULE_FLOOR: dict[str, tuple[int, str]] = {
     "scan_multi_vector": (SCAN_CATEGORIES_MIN, f"≥{SCAN_CATEGORIES_MIN} 类探测器"),
     "scan_dir_bruteforce": (SCAN_PATHS_MIN, f"同类 ≥{SCAN_PATHS_MIN} 条不同路径"),
     "scan_db_panel": (SCAN_DB_PANELS_MIN, f"≥{SCAN_DB_PANELS_MIN} 个面板产品"),
+    "auth_redirect_scan": (AUTH_REDIRECT_PATHS_MIN,
+                           f"同源 ≥{AUTH_REDIRECT_PATHS_MIN} 个不同 redirect_auth 路径"),
     "web_attack_payload": (1, "单条命中载荷特征即可"),
     "webshell_access": (1, "单条后门文件名即可"),
     "nemesiis_exploit": (1, "单条命中 NemesIIS 利用特征即可"),
@@ -983,6 +1006,9 @@ class Candidate:
     scan_db_panels: set[str] = field(default_factory=set)           # 数据库面板产品族
     # 已知 WebShell 文件名（url_probe.webshell_of 命中）：单条即判，独立一条规则。
     webshell_paths: set[str] = field(default_factory=set)
+    # 认证重定向路径（redirect_auth 告警类日志，归一路径）：只看路径多样性，
+    # 不要求落入已知类别；结算见 auth_redirect_scan。
+    auth_redirect_paths: set[str] = field(default_factory=set)
     severity: int = 0
     first_seen: datetime | None = None
     last_seen: datetime | None = None
@@ -1595,6 +1621,14 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         # 单条 /admin 不能判）。访问类流在上面的分支已 continue，不会走到这里。
         if url_value:
             path = url_probe.normalize_path(url_value)
+            # 认证重定向扫描：只认 redirect_auth 告警类日志；忽略 favicon/robots，
+            # 不排除 js/css/png（AI 扫描器会主动扫 js 文件）。
+            if (path and path not in AUTH_REDIRECT_IGNORE_PATHS
+                    and str(_first(record, FIELD_ALIASES["request_type"]) or ""
+                            ).strip().lower() == "redirect_auth"):
+                candidate.auth_redirect_paths.add(path)
+                if scan is not None:
+                    scan["auth_redirect"] += 1
             # 归类吃拼好的串：RCE 探针的参数（?s=/index/\think\app）在 query 里，
             # 只给路径时这条长年被漏；classify_url 自己会把 path 与 query 分开算。
             for category in url_probe.classify_url(full_url):
@@ -1695,6 +1729,13 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
             candidate.rule_counts["scan_db_panel"] = len(candidate.scan_db_panels)
             for panel in sorted(candidate.scan_db_panels):
                 candidate.note("scan_db_panel", panel)
+        # 认证重定向扫描：只看不同路径数（不要求路径分类命中）；计数值=路径数，
+        # 与 scan_dir_bruteforce 同口径，证据列出最多 3 条去重路径。
+        if len(candidate.auth_redirect_paths) >= AUTH_REDIRECT_PATHS_MIN:
+            candidate.rule_counts["auth_redirect_scan"] = len(
+                candidate.auth_redirect_paths)
+            for path in sorted(candidate.auth_redirect_paths)[:3]:
+                candidate.note("auth_redirect_scan", path)
         # 后门文件名：命中数即计数值。证据在循环里按「文件名 · 路径」记（带目录
         # 才看得出是上传目录还是站点根），这里只结算计数，不重复记一遍。
         if candidate.webshell_paths:
@@ -1714,9 +1755,12 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
             if len(candidate.samples) < 3:
                 candidate.samples.append(candidate.exploit_hits[0].evidence[:80])
         # 证据样本：命中的路径写进 samples，运营能直接看到扫了哪些文件
-        if (candidate.scan_categories or candidate.scan_strong) and len(candidate.samples) < 3:
-            evidence = sorted(candidate.scan_strong) or sorted(
-                p for paths in candidate.scan_paths.values() for p in paths)
+        if (candidate.scan_categories or candidate.scan_strong
+                or candidate.auth_redirect_paths) and len(candidate.samples) < 3:
+            evidence = (sorted(candidate.scan_strong)
+                        or sorted(p for paths in candidate.scan_paths.values()
+                                  for p in paths)
+                        or sorted(candidate.auth_redirect_paths))
             for path in evidence:
                 if len(candidate.samples) >= 3:
                     break
@@ -3103,7 +3147,7 @@ class PatrolTrace:
     """巡检执行流水：第几步、做了什么、扫/取了多少。
 
     为什么要落库而不是只写 logger：logger 里的东西运营看不到、也留不下来。
-    页面上只有一个「候选 8」时，没人回答得了「18 条规则跑没跑」「URL 规则扫了
+    页面上只有一个「候选 8」时，没人回答得了「19 条规则跑没跑」「URL 规则扫了
     几条」——「候选 0」到底是日志干净还是压根没扫到，全靠这条流水解释。
     """
     __slots__ = ("started", "steps")
