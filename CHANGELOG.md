@@ -23,7 +23,7 @@
 - **认证重定向扫描规则（`auth_redirect_scan`，权重 4）**：针对零信任认证前流
   （`ZTNA-AUTH`，`l7_app_request_type=redirect_auth`）——同一公网源 IP 在窗口内请求的
   **不同 URL 路径 ≥ 6** 即命中进候选 / 「可封禁」，不再要求路径落入已知分类库
-  （随机路径爆破可抓）；忽略 `favicon.ico` / `robots.txt`，**不排除** `.js` / `.css` /
+  （随机路径爆破可抓）；忽略任意路径下的 `favicon.ico` / `robots.txt`（如 `/xx/favicon.ico`，按路径末段匹配），**不排除** `.js` / `.css` /
   `.png`（AI 扫描器会主动扫 js 文件）。仅统计带 `url` 的告警类 `redirect_auth` 日志；
   规则说明弹层自动列出，执行日志规则表新增作用域 `auth_redirect`（扫描量
   `scan.auth_redirect`，门槛/原料不足自证可用）。回归 `tests/test_patrol_auth_redirect.py`。

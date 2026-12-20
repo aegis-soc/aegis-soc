@@ -267,7 +267,7 @@ RULES: dict[str, tuple[str, int, str]] = {
     # 窗口内请求多个不同路径 = 未认证下的路径爆破/扫描；不要求路径落入已知特征
     # 库，随机路径（/x8f2…）也抓。忽略 favicon.ico / robots.txt，不排除
     # .js / .css / .png（AI 扫描器会扫 js 文件）。
-    "auth_redirect_scan": ("认证重定向扫描", 4, "同一公网源 IP 在窗口内反复收到零信任认证重定向（redirect_auth），且请求的不同 URL 路径达到门槛——未认证状态下的路径爆破/扫描。不要求路径落入已知特征库；只统计告警类流（如 ZTNA-AUTH），忽略 favicon.ico / robots.txt，不排除 .js / .css / .png"),
+    "auth_redirect_scan": ("认证重定向扫描", 4, "同一公网源 IP 在窗口内反复收到零信任认证重定向（redirect_auth），且请求的不同 URL 路径达到门槛——未认证状态下的路径爆破/扫描。不要求路径落入已知特征库；只统计告警类流（如 ZTNA-AUTH），忽略任意路径下的 favicon.ico / robots.txt（如 /xx/favicon.ico），不排除 .js / .css / .png"),
     # 载荷与形状的分界：上面四条要「一批请求的整体形状」，这条**单条即判**——
     # union select / <script> / ${jndi: 出现在参数里，没有任何正常业务解释。
     # 代价是误报面更大，所以特征走组合匹配 + 两次解码，见 url_payload.py。
@@ -365,10 +365,16 @@ SCAN_DB_PANELS_MIN = 2     # 不同数据库面板产品数（同一产品的子
 # 扫描。现有 URL 规则都要求路径落入已知类别或强特征库，随机路径永远分类不到，
 # 必须有一条只看「路径多样性」的规则承接（2026-12-20 用户确认）。
 # 误报控制：只计入 redirect_auth 告警类日志，忽略浏览器/爬虫自动请求的
-# favicon.ico / robots.txt；**不排除** .js / .css / .png——当前 AI 扫描器会主动
-# 抓取并扫描 js 文件，排除掉会漏掉这类扫描。
+# favicon.ico / robots.txt——按路径末段匹配，**不限根目录**（/xx/favicon.ico、
+# /static/robots.txt 这类子路径下同名文件同样忽略）；**不排除** .js / .css / .png
+# ——当前 AI 扫描器会主动抓取并扫描 js 文件，排除掉会漏掉这类扫描。
 AUTH_REDIRECT_PATHS_MIN = 6
-AUTH_REDIRECT_IGNORE_PATHS = frozenset({"/favicon.ico", "/robots.txt"})
+AUTH_REDIRECT_IGNORE_NAMES = frozenset({"favicon.ico", "robots.txt"})
+
+
+def _is_auth_redirect_ignored(path: str) -> bool:
+    """认证重定向扫描的忽略项：路径末段是 favicon.ico / robots.txt（任意目录）。"""
+    return path.rsplit("/", 1)[-1] in AUTH_REDIRECT_IGNORE_NAMES
 
 # ---- IPS 告警未阻断 / WAF 放行：判「铺开了多大」，不判「响了一声」----
 # 为什么要这样判（2026-12-12 实测反馈）：IPS / WAF 的「仅告警、未阻断」本身
@@ -1622,9 +1628,9 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         # 单条 /admin 不能判）。访问类流在上面的分支已 continue，不会走到这里。
         if url_value:
             path = url_probe.normalize_path(url_value)
-            # 认证重定向扫描：只认 redirect_auth 告警类日志；忽略 favicon/robots，
-            # 不排除 js/css/png（AI 扫描器会主动扫 js 文件）。
-            if (path and path not in AUTH_REDIRECT_IGNORE_PATHS
+            # 认证重定向扫描：只认 redirect_auth 告警类日志；忽略任意目录下的
+            # favicon.ico / robots.txt，不排除 js/css/png（AI 扫描器会主动扫 js 文件）。
+            if (path and not _is_auth_redirect_ignored(path)
                     and str(_first(record, FIELD_ALIASES["request_type"]) or ""
                             ).strip().lower() == "redirect_auth"):
                 candidate.auth_redirect_paths.add(path)

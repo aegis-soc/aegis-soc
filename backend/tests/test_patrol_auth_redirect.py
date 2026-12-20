@@ -6,7 +6,8 @@
 只看「不同路径数」的规则：
 
 - 同一公网源 IP 窗口内 redirect_auth 的不同 URL 路径 ≥ 6 即命中，不要求分类；
-- 忽略 favicon.ico / robots.txt；**不排除** .js / .css / .png（AI 扫描器会扫 js）；
+- 忽略任意目录下的 favicon.ico / robots.txt（如 /xx/favicon.ico）；**不排除**
+  .js / .css / .png（AI 扫描器会扫 js）；
 - 只统计告警类流（ZTNA-AUTH 配置为告警类），访问类（零信任主流）不参与。
 """
 from __future__ import annotations
@@ -67,6 +68,23 @@ def test_favicon_and_robots_are_ignored(client):
     items += [_rec(f"/real{i}") for i in range(5)]
     found = _scan(items)
     assert not found or "auth_redirect_scan" not in found[IP].rule_counts
+
+
+def test_nested_favicon_and_robots_are_ignored(client):
+    """不限根目录：/xx/favicon.ico、/static/robots.txt 这类子路径同名文件同样忽略。"""
+    items = [_rec(f"/app{i}/favicon.ico") for i in range(5)]
+    items += [_rec(f"/static/robots.txt") for _ in range(5)]
+    items += [_rec("/MAIN/favicon.ico?ver=2", rtype="redirect_auth")]
+    items += [_rec(f"/real{i}") for i in range(5)]
+    found = _scan(items)
+    assert not found or "auth_redirect_scan" not in found[IP].rule_counts
+
+    # 被忽略项不占不同路径数：6 条真实路径 + 多条子目录 favicon 仍只算 6
+    paths = [f"/p{i}" for i in range(6)]
+    items = [_rec(p) for p in paths] + [_rec(f"/widget{i}/favicon.ico") for i in range(5)]
+    candidate = _scan(items)[IP]
+    assert candidate.auth_redirect_paths == set(paths)
+    assert candidate.rule_counts["auth_redirect_scan"] == 6
 
 
 def test_js_css_png_are_counted(client):
@@ -136,6 +154,7 @@ def test_scan_stat_counts_redirect_auth_records_only(client):
     scan = patrol.empty_scan_stat()
     items = [_rec(f"/s{i}") for i in range(6)]
     items += [_rec("/favicon.ico"), _rec("/robots.txt")]
+    items += [_rec("/xx/favicon.ico"), _rec("/static/robots.txt")]
     items += [_rec("/a1", rtype="anonymous_access")]
     items += [_rec("/z1", stream="ZTNA")]      # 访问类：既不计数也不进规则
     _scan(items, scan=scan)
