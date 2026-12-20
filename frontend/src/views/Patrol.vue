@@ -1879,6 +1879,14 @@ onMounted(async () => {
   // 不再把 5 个接口 Promise.all 一起等，分层账本/近 N 小时候选/候选明细都在
   // 首帧后各自异步加载，谁慢谁晚到，互不阻塞也不互相抢 DB。
   await Promise.allSettled([loadLatest(), loadRuns(), loadRules()])
+  // 首页「查看本轮」带 ?run=<id> 跳过来：直接打开该轮详情抽屉
+  const runId = String(route.query.run || '')
+  if (/^\d+$/.test(runId)) {
+    try {
+      detail.value = await api.patrolRunDetail(runId)
+      detailVisible.value = true
+    } catch (e) { /* 拦截器已提示 */ }
+  }
   // 首屏内容已出现后再拉两张重的历史统计（异步，不 await）
   setTimeout(() => {
     loadLayers()

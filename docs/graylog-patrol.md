@@ -733,6 +733,30 @@ P0 dry-run 下 `would_block` 只标不下发。需要人工封禁时，巡检页
   且达到 `patrol_ineffective_hits`，则判 `ban_ineffective`，正好验证封禁是否真的生效；
 - 不自动批量封：按钮只按单 IP 操作，`assist/auto` 仍为 P1 预留，本入口是人工显式动作。
 
+### 首页「日志巡检态势」（`/dashboard` → `patrol_overview`）
+
+首页大盘在「边界防护态势」与「风险分布」之间新增「日志巡检态势」（`Dashboard.vue`），
+标题右侧「巡检详情 →」跳 `/patrol`；最近一轮状态条「查看本轮 →」带 `?run=<id>` 直接打开该轮详情抽屉。
+统一按近 24h、24 个整点桶统计（桶起点=当前整点往前 23h；所有指标同窗口，趋势柱之和与卡片对得上），
+只读 `patrol_run` / `patrol_candidate`，**不新增表、不加索引**，复用首页整页 30s 缓存。
+
+| 字段 | 前端指标 | 口径 |
+|---|---|---|
+| `runs` | 巡检轮次 | 窗口内 `patrol_run` 轮数，按 `status` 分 `ok/degraded/failed/skipped`；卡片副文案「成功（ok+degraded）· 异常（failed）· 跳过」+ 最近一轮时间 |
+| `candidate_hits` / `unique_ips` | 可疑命中 | `SUM(patrol_run.candidate_count)`（各轮进入候选的 IP 次数，同 IP 多轮重复计次）+ 候选表去重 IP 数 |
+| `would_block_ips` / `would_block_hits` | 可封禁候选 | `patrol_candidate.decision='would_block'` 去重 IP 数 + 累计判定次数；dry-run 下只预测不下发 |
+| `account_findings` | 异常账号提示 | `SUM(JSON_EXTRACT(summary,'$.account_total'))`，账号规则命中轮次累计（非去重） |
+| `rules_top` | 命中规则 Top5 | 各轮 `summary.rules[].count` 按 `rule_key` 求和，降序取前 5，带 `name/desc` 悬停说明 |
+| `hourly` | 24 小时趋势 | 24 个整点桶 `{hour, runs, candidates, would_block}`，空小时补 0；ECharts 双柱（可疑命中 / 可封禁） |
+| `latest` | 最近一轮 | 最新 `patrol_run` 的 `id/created_at/status/trigger/mode/fetched/candidate_count/would_block/duration_ms/window_*` |
+
+- 规则级白名单已在 `run_patrol` 落库前剔除，`summary` 与候选均为生效后口径；
+- 只投影必要列，`summary` 用 `json_extract` 只取 `account_total` / `rules` 两键（不把整包 summary 含 top_ips 证据读回）；
+  若不支持 `JSON_EXTRACT` 或统计异常，`patrol_overview` 退化为空态，不影响首页其它模块；
+- 窗口内无巡检（`runs.total == 0`）前端显示空态「近 24 小时暂无巡检记录」+「去巡检」入口，
+  不把「没巡检」显示成「0 可疑」；跑了但没命中（`runs.total > 0`）仍显示卡片与最近一轮状态；
+- 候选去重按 `run_id` 每 200 个一批查窄列 `(ip_value, decision)`，避免 IN 过长与大 JSON 回读。
+
 ## 6. 配置
 
 ```bash

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends
@@ -19,9 +20,11 @@ from app.cache import cache
 from app.common import ok
 from app.database import get_db, utcnow
 from app.deps import require_perms
-from app.models import AlertEvent, DeviceTask, IocIndicator, IpWhitelist, SecurityDevice
+from app.models import (AlertEvent, DeviceTask, IocIndicator, IpWhitelist,
+                        PatrolCandidate, PatrolRun, SecurityDevice)
 from app.schemas import AlertOut, DashboardOut
 from app.services import ban_layers, edge_analysis, lba
+from app.services.patrol import RULES
 
 logger = logging.getLogger("aegis")
 
@@ -30,12 +33,236 @@ router = APIRouter(prefix="/dashboard", tags=["大盘"])
 CACHE_KEY = "dashboard:overview"
 CACHE_TTL = 30
 
+# 日志巡检态势：与用户行为/边界防护态势一致按近 24h 统计。按小时分 24 个桶，
+# 桶起点=当前整点往前推 23h，所有指标（含轮次/候选）都限定在同一窗口内，
+# 趋势各柱之和与卡片数字对得上。
+PATROL_WINDOW_HOURS = 24
+PATROL_RULES_TOP = 5
+PATROL_CANDIDATE_CHUNK = 200   # 按 run_id 分批查候选，避开 IN 列表过长
+
 
 def _count(db: Session, model, *conditions) -> int:
     stmt = db.query(func.count(model.id))
     for condition in conditions:
         stmt = stmt.filter(condition)
     return int(stmt.scalar() or 0)
+
+
+def _to_int(value: Any) -> int:
+    """JSON 提取值/字段值转 int：兼容 MySQL 返回字符串、None 与非法值。"""
+    if value is None:
+        return 0
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, (int, float)):
+        return int(value)
+    try:
+        return int(float(str(value).strip()))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _json_value(raw: Any) -> Any:
+    """把 SQL ``JSON_EXTRACT`` 的返回值解成 Python 结构；失败按 None。"""
+    if raw is None or isinstance(raw, (list, dict)):
+        return raw
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf-8", "replace")
+    if isinstance(raw, str):
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return None
+    return None
+
+
+def _iso_z(value: datetime | None) -> str | None:
+    return value.isoformat() + "Z" if value else None
+
+
+def _hour_floor(value: datetime) -> datetime:
+    return value.replace(minute=0, second=0, microsecond=0)
+
+
+def _patrol_empty(now: datetime) -> dict[str, Any]:
+    """日志巡检态势空态：固定 24 个小时桶全 0，前端据 runs.total 判空。"""
+    end = _hour_floor(now)
+    hourly: list[dict[str, Any]] = []
+    for offset in range(PATROL_WINDOW_HOURS - 1, -1, -1):
+        slot = end - timedelta(hours=offset)
+        hourly.append({
+            "hour": slot.isoformat() + "Z",
+            "runs": 0, "candidates": 0, "would_block": 0,
+        })
+    return {
+        "window_hours": PATROL_WINDOW_HOURS,
+        "source": "store_empty",
+        "runs": {"total": 0, "ok": 0, "degraded": 0, "failed": 0, "skipped": 0},
+        "candidate_hits": 0,
+        "unique_ips": 0,
+        "would_block_ips": 0,
+        "would_block_hits": 0,
+        "account_findings": 0,
+        "rules_top": [],
+        "hourly": hourly,
+        "latest": None,
+    }
+
+
+def _patrol_overview(db: Session, now: datetime) -> dict[str, Any]:
+    """首页「日志巡检态势」：近 24h 巡检轮次、可疑命中、可封禁候选与规则 Top5。
+
+    口径（只读现有 patrol_run / patrol_candidate，不新增表）：
+    - 轮次：窗口内 patrol_run 按 status 分类（ok/degraded/failed/skipped）；
+    - 可疑命中：各轮 ``candidate_count`` 累计（同一 IP 多轮重复计次），另给去重 IP 数；
+    - 可封禁候选：``patrol_candidate.decision='would_block'`` 的去重 IP 与累计判定次数；
+    - 异常账号提示：各轮 ``summary.account_total`` 累计（轮次累计，非去重）；
+    - 命中规则 Top5：各轮 ``summary.rules[].count`` 按规则求和后取前 5；
+    - 趋势：按整点分 24 桶，聚合轮次数 / 候选数 / 可封禁数；
+    - 最近一轮：最新一条 patrol_run 的状态、取数、候选与耗时。
+
+    只投影需要的列；summary 用 ``json_extract`` 只取 account_total/rules 两个键，
+    不把每轮完整 summary（含 top_ips 证据）整包读回，避免首页慢查询。
+    规则级白名单已在 ``run_patrol`` 落库前剔除，summary 与候选均为生效后口径。
+    """
+    overview = _patrol_empty(now)
+    hour_end = _hour_floor(now)
+    since = hour_end - timedelta(hours=PATROL_WINDOW_HOURS - 1)
+    base_cols = [
+        PatrolRun.id, PatrolRun.created_at, PatrolRun.status,
+        PatrolRun.trigger, PatrolRun.mode, PatrolRun.fetched,
+        PatrolRun.candidate_count, PatrolRun.would_block,
+        PatrolRun.duration_ms, PatrolRun.window_start, PatrolRun.window_end,
+    ]
+    try:
+        rows = (
+            db.query(
+                *base_cols,
+                func.json_extract(PatrolRun.summary, "$.account_total").label("account_total"),
+                func.json_extract(PatrolRun.summary, "$.rules").label("summary_rules"),
+            )
+            .filter(PatrolRun.created_at >= since)
+            .order_by(PatrolRun.created_at.desc(), PatrolRun.id.desc())
+            .all()
+        )
+    except Exception:
+        # 老库/非常规方言不支持 JSON_EXTRACT 时退化为只统计基础列，首页不整体失败
+        logger.warning("日志巡检态势 JSON 提取失败，降级为基础统计", exc_info=True)
+        try:
+            rows = (
+                db.query(*base_cols)
+                .filter(PatrolRun.created_at >= since)
+                .order_by(PatrolRun.created_at.desc(), PatrolRun.id.desc())
+                .all()
+            )
+        except Exception:
+            logger.warning("日志巡检态势统计失败", exc_info=True)
+            return overview
+    if not rows:
+        return overview
+    # 统一成 dict：主查询（Row）与降级查询（Row）访问口径一致
+    rows = [dict(r._mapping if hasattr(r, "_mapping") else r) for r in rows]
+
+    hourly_slots = {slot["hour"]: slot for slot in overview["hourly"]}
+    runs_stat = {"total": 0, "ok": 0, "degraded": 0, "failed": 0, "skipped": 0}
+    candidate_hits = 0
+    account_findings = 0
+    rule_totals: dict[str, int] = {}
+    rule_names: dict[str, str] = {}
+
+    for row in rows:
+        created = row.get("created_at")
+        status = str(row.get("status") or "")
+        cand_n = _to_int(row.get("candidate_count"))
+        block_n = _to_int(row.get("would_block"))
+
+        runs_stat["total"] += 1
+        if status in runs_stat:
+            runs_stat[status] += 1
+        candidate_hits += cand_n
+        account_findings += _to_int(row.get("account_total"))
+
+        raw_rules = _json_value(row.get("summary_rules"))
+        if isinstance(raw_rules, list):
+            for item in raw_rules:
+                if not isinstance(item, dict):
+                    continue
+                key = str(item.get("key") or "").strip()
+                count = _to_int(item.get("count"))
+                if not key or count <= 0:
+                    continue
+                rule_totals[key] = rule_totals.get(key, 0) + count
+                name = str(item.get("name") or "").strip()
+                if name:
+                    rule_names.setdefault(key, name)
+
+        if created is not None:
+            slot = hourly_slots.get(_hour_floor(created).isoformat() + "Z")
+            if slot is not None:
+                slot["runs"] += 1
+                slot["candidates"] += cand_n
+                slot["would_block"] += block_n
+
+    # 候选去重：先按窗口内 run_id 分批取窄列 (ip_value, decision)，
+    # 再在内存合并去重；只取两列避免把 rules/samples 等大 JSON 读回来。
+    run_ids = [_to_int(r.get("id")) for r in rows if _to_int(r.get("id"))]
+    all_ips: set[str] = set()
+    wb_ips: set[str] = set()
+    wb_hits = 0
+    for start in range(0, len(run_ids), PATROL_CANDIDATE_CHUNK):
+        chunk = run_ids[start:start + PATROL_CANDIDATE_CHUNK]
+        part = (
+            db.query(PatrolCandidate.ip_value, PatrolCandidate.decision)
+            .filter(PatrolCandidate.run_id.in_(chunk))
+            .all()
+        )
+        for ip_value, decision in part:
+            ip = str(ip_value or "").strip()
+            if not ip:
+                continue
+            all_ips.add(ip)
+            if str(decision or "") == "would_block":
+                wb_ips.add(ip)
+                wb_hits += 1
+
+    rules_top: list[dict[str, Any]] = []
+    for key, count in sorted(rule_totals.items(),
+                             key=lambda kv: (-kv[1], kv[0]))[:PATROL_RULES_TOP]:
+        meta = RULES.get(key)
+        rules_top.append({
+            "key": key,
+            "name": meta[0] if meta else rule_names.get(key, key),
+            "count": count,
+            "desc": meta[2] if meta and len(meta) > 2 else "",
+        })
+
+    latest_row = rows[0]
+    latest = {
+        "id": _to_int(latest_row["id"]),
+        "created_at": _iso_z(latest_row["created_at"]),
+        "status": str(latest_row["status"] or ""),
+        "trigger": str(latest_row["trigger"] or ""),
+        "mode": str(latest_row["mode"] or ""),
+        "fetched": _to_int(latest_row["fetched"]),
+        "candidate_count": _to_int(latest_row["candidate_count"]),
+        "would_block": _to_int(latest_row["would_block"]),
+        "duration_ms": _to_int(latest_row["duration_ms"]),
+        "window_start": _iso_z(latest_row["window_start"]),
+        "window_end": _iso_z(latest_row["window_end"]),
+    }
+
+    overview.update({
+        "source": "store",
+        "runs": runs_stat,
+        "candidate_hits": candidate_hits,
+        "unique_ips": len(all_ips),
+        "would_block_ips": len(wb_ips),
+        "would_block_hits": wb_hits,
+        "account_findings": account_findings,
+        "rules_top": rules_top,
+        "latest": latest,
+    })
+    return overview
 
 
 def _build(db: Session) -> dict[str, Any]:
@@ -113,6 +340,13 @@ def _build(db: Session) -> dict[str, Any]:
     except Exception:  # 统计异常不影响大盘主体
         pass
 
+    # 日志巡检态势：数据异常只让本块空态，不影响首页主体
+    patrol_overview = _patrol_empty(utcnow())
+    try:
+        patrol_overview = _patrol_overview(db, utcnow())
+    except Exception:
+        logger.warning("日志巡检态势统计失败", exc_info=True)
+
     data = DashboardOut(
         alerts_today=_count(db, AlertEvent, AlertEvent.received_at >= today),
         alerts_total=_count(db, AlertEvent),
@@ -136,6 +370,7 @@ def _build(db: Session) -> dict[str, Any]:
         **lba_block,
         edge_protection=edge_protection,
         ineffective_block=ineffective_block,
+        patrol_overview=patrol_overview,
     ).model_dump(mode="json")
     # 嵌套 AlertOut 校验时会把缺省字段补回 raw_payload=None；列表口径要与
     # /alerts 一致（响应里根本没有这个键），这里统一剔除。

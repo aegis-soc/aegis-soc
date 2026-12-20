@@ -5,6 +5,13 @@
 ## [Unreleased]
 
 ### 新功能
+- **首页大盘新增「日志巡检态势」**：位于「边界防护态势」与「风险分布」之间，按近 24h / 24 个整点桶统计——
+  巡检轮次（成功/异常/跳过）、可疑命中（轮次累计 + 去重 IP）、可封禁候选（去重 IP + 累计判定）、
+  异常账号提示（轮次累计）、命中规则 Top5（悬停看规则说明）、24 小时趋势柱状图、最近一轮状态条；
+  只读 `patrol_run` / `patrol_candidate`，summary 用 `json_extract` 只取两个键，不新增表/索引，复用首页 30s 缓存；
+  `DashboardOut` 新增 `patrol_overview` 字段；最近一轮「查看本轮 →」带 `?run=<id>` 直达巡检页详情抽屉；
+  统计异常时仅该模块退化为空态，不影响首页其它模块。文档同步 `docs/api.md`、`docs/graylog-patrol.md`、
+  `docs/user-manual.md`，回归 `tests/test_dashboard_patrol.py`。
 - **历史候选 IP 行「加白」（规则级 IP 白名单）**：历史候选 IP 表操作列新增「加白」按钮，
   弹窗按该 IP 命中的规则逐条加白/取消——只豁免所选规则（如 `auth_redirect_scan`），后续巡检
   该规则不再把它列为候选，同一 IP 命中的其它规则照常判定；已加白规则标签标注「已加白」。

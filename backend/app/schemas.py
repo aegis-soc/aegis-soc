@@ -361,6 +361,8 @@ class DashboardOut(BaseModel):
     edge_protection: list[dict] = []
     # 封禁未生效提示：近 24h 巡检发现「已在生效黑名单但仍在攻击」的 IP（只提示，不处置）
     ineffective_block: dict = {}
+    # 日志巡检态势（近 24h，读 patrol_run / patrol_candidate）
+    patrol_overview: dict = {}
 
 
 class KillSwitchIn(BaseModel):

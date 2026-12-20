@@ -98,6 +98,80 @@
       </div>
     </div>
 
+    <div class="section-title patrol-head">
+      <div class="section-title-left">
+        <h3>{{ t('dashboard.patrol.title') }}</h3>
+        <span class="section-hint">{{ t('dashboard.patrol.hint') }}</span>
+      </div>
+      <router-link to="/patrol" class="section-link">{{ t('dashboard.patrol.detailLink') }}</router-link>
+    </div>
+    <div v-if="!patrol.runs.total" class="empty-hint patrol-empty">
+      {{ t('dashboard.patrol.empty') }}
+      <router-link to="/patrol" class="ineffective-link">{{ t('dashboard.patrol.goPatrol') }}</router-link>
+    </div>
+    <template v-else>
+      <div class="stat-grid lba-grid patrol-grid">
+        <div class="stat-card">
+          <div class="stat-label">{{ t('dashboard.patrol.rounds') }}</div>
+          <div class="stat-value">{{ patrol.runs.total }}</div>
+          <div class="stat-hint">{{ t('dashboard.patrol.roundsHint', {
+            ok: patrol.runs.ok + patrol.runs.degraded,
+            failed: patrol.runs.failed,
+            skipped: patrol.runs.skipped,
+          }) }}</div>
+          <div class="stat-hint">{{ t('dashboard.patrol.latestAt', { time: fmtShort(patrol.latest?.created_at) }) }}</div>
+        </div>
+        <div class="stat-card" :title="t('dashboard.patrol.suspiciousTip')">
+          <div class="stat-label">{{ t('dashboard.patrol.suspicious') }}</div>
+          <div class="stat-value">{{ patrol.candidate_hits }}</div>
+          <div class="stat-hint">{{ t('dashboard.patrol.suspiciousHint', { n: patrol.unique_ips }) }}</div>
+        </div>
+        <div class="stat-card" :title="t('dashboard.patrol.wouldBlockTip')">
+          <div class="stat-label">{{ t('dashboard.patrol.wouldBlock') }}</div>
+          <div class="stat-value warning">{{ patrol.would_block_ips }}</div>
+          <div class="stat-hint">{{ t('dashboard.patrol.wouldBlockHint', { n: patrol.would_block_hits }) }}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">{{ t('dashboard.patrol.account') }}</div>
+          <div class="stat-value">{{ patrol.account_findings }}</div>
+          <div class="stat-hint">{{ t('dashboard.patrol.accountHint') }}</div>
+        </div>
+      </div>
+
+      <div class="patrol-panels">
+        <div class="table-card">
+          <h3 class="panel-title">{{ t('dashboard.patrol.trend') }}</h3>
+          <div ref="trendEl" class="patrol-trend"></div>
+        </div>
+        <div class="table-card">
+          <h3 class="panel-title">{{ t('dashboard.patrol.rulesTop') }}</h3>
+          <div v-if="!(patrol.rules_top || []).length" class="text-muted patrol-none">
+            {{ t('dashboard.patrol.noRules') }}
+          </div>
+          <div v-for="(r, idx) in patrol.rules_top || []" :key="r.key" class="rule-row"
+               :title="r.desc || r.name">
+            <span class="rule-rank">{{ idx + 1 }}</span>
+            <span class="rule-name">{{ r.name }}</span>
+            <div class="rule-bar"><div class="rule-bar-inner" :style="{ width: ruleBarWidth(r.count) }"></div></div>
+            <span class="rule-count">{{ r.count }}</span>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="patrol.latest" class="table-card patrol-latest">
+        <span class="latest-label">{{ t('dashboard.patrol.latest') }}</span>
+        <el-tag size="small" :type="latestStatusType">{{ latestStatusText }}</el-tag>
+        <span class="text-muted">{{ fmt(patrol.latest.created_at) }}</span>
+        <span class="text-muted">· {{ t('dashboard.patrol.latestFetched', { n: patrol.latest.fetched }) }}</span>
+        <span class="text-muted">· {{ t('dashboard.patrol.latestCandidates', { n: patrol.latest.candidate_count }) }}</span>
+        <span class="text-muted">· {{ t('dashboard.patrol.latestWouldBlock', { n: patrol.latest.would_block }) }}</span>
+        <span class="text-muted">· {{ t('dashboard.patrol.latestDuration', { n: patrol.latest.duration_ms }) }}</span>
+        <router-link :to="{ path: '/patrol', query: { run: patrol.latest.id } }" class="section-link patrol-run-link">
+          {{ t('dashboard.patrol.viewRun') }}
+        </router-link>
+      </div>
+    </template>
+
     <div class="table-card" style="margin-bottom: 16px; margin-top: 16px">
       <h3 style="margin: 0 0 12px; font-size: 14px">{{ t('dashboard.risk.title') }}</h3>
       <el-space wrap>
@@ -126,13 +200,24 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive } from 'vue'
-import { fmtDateTime as fmt } from '../utils/time'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { fmtDateTime as fmt, fmtShort, parseServerTime } from '../utils/time'
 import { useI18n } from 'vue-i18n'
 import { Refresh } from '@element-plus/icons-vue'
+import * as echarts from 'echarts'
 import { api } from '../api'
 
 const { t, te } = useI18n()
+
+function emptyPatrol() {
+  return {
+    window_hours: 24, source: 'store_empty',
+    runs: { total: 0, ok: 0, degraded: 0, failed: 0, skipped: 0 },
+    candidate_hits: 0, unique_ips: 0, would_block_ips: 0, would_block_hits: 0,
+    account_findings: 0, rules_top: [], hourly: [], latest: null,
+  }
+}
+
 const data = reactive({
   alerts_today: 0, alerts_total: 0, ioc_active: 0, ioc_expired: 0, ioc_rejected: 0,
   whitelist_count: 0, device_online: 0, device_total: 0,
@@ -141,6 +226,80 @@ const data = reactive({
   lba_active_users: 0, lba_devices: 0, lba_high_risk_users: 0,
   lba_pending_anomaly: 0, lba_source: 'store_empty', edge_protection: [],
   ineffective_block: { ips: 0, records: 0, items: [] },
+  patrol_overview: emptyPatrol(),
+})
+
+// 日志巡检态势：模板里统一用 patrol 访问；每次 load 整体替换为最新对象
+// （对象引用变化驱动下面的 watch 重绘趋势图）。
+const patrol = computed(() => data.patrol_overview || emptyPatrol())
+
+// 规则 Top5 横条：以本轮最高次数为满格，最小 4% 让 1 次的规则也看得见。
+function ruleBarWidth(count) {
+  const top = (patrol.value.rules_top || [])[0]?.count || 1
+  return `${Math.max(4, Math.round((Number(count || 0) / top) * 100))}%`
+}
+
+const latestStatusText = computed(() => {
+  const status = patrol.value.latest?.status || ''
+  const key = `dashboard.patrol.status.${status}`
+  return te(key) ? t(key) : (status || '—')
+})
+const latestStatusType = computed(() => ({
+  ok: 'success', degraded: 'warning', failed: 'danger', skipped: 'info',
+})[patrol.value.latest?.status] || 'info')
+
+// 24h 趋势：按小时柱状图（可疑命中 / 可封禁），与卡片同窗口同口径。
+const trendEl = ref(null)
+let trendChart = null
+function renderTrend() {
+  const el = trendEl.value
+  const p = patrol.value
+  if (!el || !p.runs?.total) {
+    if (trendChart) { trendChart.dispose(); trendChart = null }
+    return
+  }
+  if (!trendChart) trendChart = echarts.init(el)
+  const hourly = p.hourly || []
+  const labels = hourly.map((h) => {
+    const d = parseServerTime(h.hour)
+    if (!d) return String(h.hour || '').slice(11, 16)
+    return `${String(d.getHours()).padStart(2, '0')}:00`
+  })
+  trendChart.setOption({
+    tooltip: { trigger: 'axis' },
+    legend: {
+      top: 0, right: 0, itemWidth: 10, itemHeight: 8,
+      textStyle: { fontSize: 11, color: '#606266' },
+    },
+    grid: { left: 34, right: 8, top: 26, bottom: 22 },
+    xAxis: {
+      type: 'category', data: labels,
+      axisTick: { show: false },
+      axisLabel: { fontSize: 10, color: '#909399', interval: 3 },
+    },
+    yAxis: {
+      type: 'value', minInterval: 1,
+      axisLabel: { fontSize: 10, color: '#909399' },
+      splitLine: { lineStyle: { color: '#f0f2f5' } },
+    },
+    series: [
+      {
+        name: t('dashboard.patrol.legendCandidates'), type: 'bar', barMaxWidth: 10,
+        data: hourly.map((h) => h.candidates),
+        itemStyle: { color: '#e6a23c', borderRadius: [2, 2, 0, 0] },
+      },
+      {
+        name: t('dashboard.patrol.legendWouldBlock'), type: 'bar', barMaxWidth: 10,
+        data: hourly.map((h) => h.would_block),
+        itemStyle: { color: '#f56c6c', borderRadius: [2, 2, 0, 0] },
+      },
+    ],
+  }, true)
+}
+function onResize() { trendChart?.resize() }
+watch(() => data.patrol_overview, async () => {
+  await nextTick()
+  renderTrend()
 })
 
 function riskType(level) {
@@ -174,7 +333,14 @@ async function load() {
     Object.assign(data, await api.dashboard())
   } catch (e) { /* 拦截器已提示 */ }
 }
-onMounted(load)
+onMounted(async () => {
+  window.addEventListener('resize', onResize)
+  await load()
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', onResize)
+  if (trendChart) { trendChart.dispose(); trendChart = null }
+})
 </script>
 
 <style scoped>
@@ -192,4 +358,26 @@ onMounted(load)
 .ineffective-desc { line-height: 1.7; }
 .ineffective-ips { display: block; font-size: 12px; color: var(--el-text-color-secondary); }
 .ineffective-link { margin-left: 8px; font-size: 12px; }
+.patrol-head { justify-content: space-between; align-items: center; }
+.section-title-left { display: flex; align-items: baseline; gap: 12px; }
+.section-link { font-size: 12px; color: var(--el-color-primary); text-decoration: none; white-space: nowrap; }
+.patrol-grid { grid-template-columns: repeat(4, minmax(150px, 1fr)); }
+.patrol-panels { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(240px, 1fr); gap: 16px; margin-bottom: 12px; }
+.panel-title { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
+.patrol-trend { width: 100%; height: 190px; }
+.patrol-none { font-size: 12px; padding: 24px 0; text-align: center; }
+.rule-row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 12px; }
+.rule-row:last-child { margin-bottom: 0; }
+.rule-rank { width: 16px; flex: none; text-align: center; color: #909399; }
+.rule-name { width: 104px; flex: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rule-bar { flex: 1; height: 6px; border-radius: 3px; background: #f0f2f5; overflow: hidden; }
+.rule-bar-inner { height: 100%; border-radius: 3px; background: var(--el-color-primary); }
+.rule-count { width: 32px; flex: none; text-align: right; color: #606266; font-variant-numeric: tabular-nums; }
+.patrol-latest { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; padding: 10px 16px; margin-bottom: 18px; }
+.latest-label { font-weight: 600; }
+.patrol-run-link { margin-left: auto; }
+@media (max-width: 900px) {
+  .patrol-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .patrol-panels { grid-template-columns: 1fr; }
+}
 </style>
