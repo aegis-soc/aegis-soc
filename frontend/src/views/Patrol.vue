@@ -304,15 +304,24 @@
               </el-tooltip>
             </template>
           </el-table-column>
-          <el-table-column :label="t('patrol.col.oper')" width="86">
+          <el-table-column :label="t('patrol.col.oper')" width="176">
             <template #default="{ row }">
-              <el-button v-if="row.decision === 'would_block' && !isBanned(row.ip_value)"
-                         link type="danger" size="small"
-                         @click="openBan(row.ip_value, run.id)">{{ t('patrol.ban.button') }}</el-button>
-              <el-tag v-else-if="isBanned(row.ip_value)" size="small" type="danger" effect="plain">
-                {{ t('patrol.ban.banned') }}
-              </el-tag>
-              <span v-else class="text-muted">—</span>
+              <div class="oper-cell">
+                <el-button v-if="row.decision === 'would_block' && !isBanned(row.ip_value)"
+                           link type="danger" size="small"
+                           @click="openBan(row.ip_value, run.id)">{{ t('patrol.ban.button') }}</el-button>
+                <el-tag v-else-if="isBanned(row.ip_value)" size="small" type="danger" effect="plain">
+                  {{ t('patrol.ban.banned') }}
+                </el-tag>
+                <!-- 巡检页只回答「这轮命中过谁」；跨黑名单/边界/告警/威胁域名的完整轨迹
+                     在全局搜索页，新标签页打开不打断巡检页的筛选和展开状态 -->
+                <el-tooltip :content="globalSearchTip('24h')" placement="top">
+                  <el-button link type="primary" size="small" :icon="Search"
+                             @click="openGlobalSearch(row.ip_value, '24h')">
+                    {{ t('patrol.globalSearch.button') }}
+                  </el-button>
+                </el-tooltip>
+              </div>
             </template>
           </el-table-column>
           <el-table-column :label="t('patrol.col.lastSeen')" width="160">
@@ -529,9 +538,9 @@
             </el-tooltip>
           </template>
         </el-table-column>
-        <el-table-column :label="t('patrol.col.oper')" width="150">
+        <el-table-column :label="t('patrol.col.oper')" width="200">
           <template #default="{ row }">
-            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px">
+            <div class="oper-cell">
               <el-button v-if="row.decision === 'would_block' && !isBanned(row.ip_value)"
                          link type="danger" size="small"
                          @click="openBan(row.ip_value, row.last_run_id)">{{ t('patrol.ban.button') }}</el-button>
@@ -543,8 +552,14 @@
                 {{ (row.rules || []).some((r) => isRuleWhitelisted(r.key, row.ip_value))
                   ? t('patrol.whitelist.manage') : t('patrol.whitelist.button') }}
               </el-button>
-              <span v-if="!(row.rules || []).length && row.decision !== 'would_block'
-                          && !isBanned(row.ip_value)" class="text-muted">—</span>
+              <!-- 时间范围跟随上方 24h/3d/7d 选项：全局搜索只支持 1h/24h/7d/30d/all，
+                   3d 向上取 7d 以覆盖 72h 窗口（见 recentSearchRange） -->
+              <el-tooltip :content="globalSearchTip(recentSearchRange())" placement="top">
+                <el-button link type="primary" size="small" :icon="Search"
+                           @click="openGlobalSearch(row.ip_value, recentSearchRange())">
+                  {{ t('patrol.globalSearch.button') }}
+                </el-button>
+              </el-tooltip>
             </div>
           </template>
         </el-table-column>
@@ -1213,9 +1228,9 @@
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Connection, InfoFilled, Lock, Setting, VideoPlay, Warning } from '@element-plus/icons-vue'
+import { Connection, InfoFilled, Lock, Search, Setting, VideoPlay, Warning } from '@element-plus/icons-vue'
 import { api } from '../api'
 import { store } from '../store'
 import RuleEvidence from '../components/RuleEvidence.vue'
@@ -1223,6 +1238,8 @@ import { fmtDateTime as fmtTime, fmtShort, parseServerTime } from '../utils/time
 
 const { t, te } = useI18n()
 const route = useRoute()
+// 全局搜索跳转用 resolve 生成 href（自动带 base），新标签页打开不丢当前页状态
+const router = useRouter()
 const run = ref(null)
 const runs = ref([])
 // 近 N 小时「命中过规则」的候选 IP：历史批次一轮一行、绝大多数是 0，
@@ -1997,6 +2014,27 @@ async function openIpHistory(ip) {
     ipData.value = null
   } finally { ipLoading.value = false }
 }
+
+// ---- 全局搜索跳转 ----
+// 巡检页只回答「这轮/近 N 天命中过谁」；跨黑名单 / 边界聚合 / 告警 / 威胁域名的完整
+// 轨迹在全局搜索页。新标签页打开，保留巡检页当前筛选与展开状态。
+// 全局搜索时间范围只有 1h/24h/7d/30d/all：历史候选的 3d 无对应项，向上取 7d
+// 以覆盖 72h 窗口（宁可多看一天，也不要少看 48 小时）。
+const RECENT_SEARCH_RANGE = { 24: '24h', 72: '7d', 168: '7d' }
+function recentSearchRange() {
+  return RECENT_SEARCH_RANGE[recentHours.value] || '24h'
+}
+function globalSearchTip(rangeKey) {
+  return t('patrol.globalSearch.tip', { range: t(`traceSearch.range.${rangeKey}`) })
+}
+function openGlobalSearch(ip, rangeKey = '24h') {
+  if (!ip) return
+  const { href } = router.resolve({
+    path: '/trace',
+    query: { q: ip, range: rangeKey, focus: 'timeline' },
+  })
+  window.open(href, '_blank', 'noopener')
+}
 // 黑名单状态要按「时间」再判一次：status=active 但已过期的行，在天级扫描改状态前
 // 一直挂着 active，直接显示「已下发」会让人以为现在还在封。
 const BAN_STATUS = {
@@ -2054,6 +2092,8 @@ onMounted(async () => {
    不改成按钮——一屏几十行，按钮会喧宾夺主。 */
 .ip-link { cursor: pointer; border-bottom: 1px dashed var(--el-text-color-placeholder); }
 .ip-link:hover { color: var(--el-color-primary); border-bottom-color: var(--el-color-primary); }
+/* 候选行操作列：封禁/加白/全局搜索并排，放不下时换行而不是撑破列宽 */
+.oper-cell { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
 .ip-hist-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
 .ip-hist-ip { font-size: 16px; font-weight: 600; }
 .ip-hist-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }

@@ -130,6 +130,10 @@ export default {
     actions: 'Actions',
     oper: 'Action',
   },
+  globalSearch: {
+    button: 'Global search',
+    tip: 'Open global search in a new tab and view this IP history ({range})',
+  },
   history: {
     title: 'Past runs',
     empty: 'No runs yet',

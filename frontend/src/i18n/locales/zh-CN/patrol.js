@@ -130,6 +130,10 @@ export default {
     actions: '操作',
     oper: '操作',
   },
+  globalSearch: {
+    button: '全局搜索',
+    tip: '新标签页打开全局搜索，展开该 IP {range}的历史轨迹',
+  },
   history: {
     title: '历史批次',
     empty: '暂无记录',

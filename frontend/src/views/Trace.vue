@@ -267,7 +267,9 @@
 
     <el-row v-if="result" :gutter="12">
       <el-col :span="12">
-        <el-card shadow="never" class="section-card half-card">
+        <el-card ref="timelineCard" shadow="never"
+                 class="section-card half-card timeline-card"
+                 :class="{ 'timeline-focus': timelineFocus }">
           <template #header>
             <div class="card-head">
               <span class="card-title">
@@ -640,7 +642,7 @@
 import * as echarts from 'echarts'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
 import { api } from '../api'
@@ -648,6 +650,7 @@ import { store } from '../store'
 import { fmtDateTime as fmtTime, fmtShort } from '../utils/time'
 
 const { t } = useI18n()
+const route = useRoute()
 const router = useRouter()
 
 const RANGE_KEYS = ['1h', '24h', '7d', '30d', 'all']
@@ -688,6 +691,12 @@ const job = ref(null)
 const liveResult = ref(null)
 const timelineKind = ref('all')
 const layerTab = ref('blacklist')
+// 带参跳转（巡检页「全局搜索」）：?q=<ip>&range=<范围>&focus=timeline
+// 自动搜索后滚到时间线卡片并短暂高亮，避免落在一堆统计卡上还要自己往下找。
+const timelineCard = ref(null)
+const timelineFocus = ref(false)
+let focusTimer = null
+let pendingFocus = ''
 
 let pollTimer = null
 let pollFailures = 0
@@ -1031,16 +1040,21 @@ function startPolling() {
 async function runSearch() {
   const value = q.value.trim()
   if (!value) {
+    pendingFocus = ''
     ElMessage.warning(t('traceSearch.placeholder'))
     return
   }
   if (range.value === 'custom') {
     const pair = customRange.value || []
     if (pair.length !== 2 || !pair[0] || !pair[1]) {
+      pendingFocus = ''
       ElMessage.warning(t('traceSearch.custom.placeholder'))
       return
     }
   }
+  // 只消费本次搜索携带的定位意图：用户之后手点图节点重搜不应再跳回时间线
+  const focus = pendingFocus
+  pendingFocus = ''
   stopPolling()
   liveResult.value = null
   job.value = null
@@ -1057,11 +1071,28 @@ async function runSearch() {
     }
     await nextTick()
     renderGraph()
+    if (focus === 'timeline') focusTimeline()
   } catch (e) {
     /* 拦截器已提示 */
   } finally {
     loading.value = false
   }
+}
+
+// 等结果卡片真正落到 DOM 后再滚动定位；短暂高亮让「已经到了」在长页面上看得见
+async function focusTimeline() {
+  await nextTick()
+  requestAnimationFrame(() => {
+    const el = timelineCard.value?.$el || timelineCard.value
+    if (!el) return
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    timelineFocus.value = true
+    if (focusTimer) clearTimeout(focusTimer)
+    focusTimer = setTimeout(() => {
+      timelineFocus.value = false
+      focusTimer = null
+    }, 3200)
+  })
 }
 
 async function cancelJob() {
@@ -1083,21 +1114,49 @@ function reset() {
   timelineKind.value = 'all'
   layerTab.value = 'blacklist'
   graphChart?.clear()
+  // 地址栏里还留着上次的 ?q=...，不清掉的话刷新或分享会又自动搜一次
+  if (Object.keys(route.query).length) router.replace({ path: route.path })
 }
 
 function go(path) {
   router.push(path)
 }
 
+// ---- 带参进入（巡检页「全局搜索」新标签页 / 同页改参）----
+function queryText(value) {
+  const first = Array.isArray(value) ? value[0] : value
+  return String(first ?? '').trim()
+}
+
+// 自动填入并搜索；range 只认页面支持的枚举值，非法值忽略、沿用默认范围
+function applyRouteQuery() {
+  const nextQ = queryText(route.query.q)
+  if (!nextQ) return
+  q.value = nextQ
+  const nextRange = queryText(route.query.range).toLowerCase()
+  if (RANGE_KEYS.includes(nextRange)) range.value = nextRange
+  pendingFocus = queryText(route.query.focus) === 'timeline' ? 'timeline' : ''
+  runSearch()
+}
+
 // 节点点击/重搜后，关系或时间线数据变化时同步重绘
 watch(relations, () => { renderGraph() })
+// 同页内再次带参跳转、或浏览器前进/后退改了参数时重新应用；
+// 用拼接串比较，参数未变（如仅 replace 其他 query 键）不重复搜索
+watch(
+  () => [queryText(route.query.q), queryText(route.query.range), queryText(route.query.focus)].join('\u0000'),
+  () => { applyRouteQuery() },
+)
 
 onMounted(async () => {
   window.addEventListener('resize', onResize)
   await loadConfig()
+  // 放在 loadConfig 之后：避免默认范围覆盖链接里带的 range
+  applyRouteQuery()
 })
 onBeforeUnmount(() => {
   stopPolling()
+  if (focusTimer) { clearTimeout(focusTimer); focusTimer = null }
   window.removeEventListener('resize', onResize)
   graphChart?.dispose()
   graphChart = null
@@ -1128,6 +1187,10 @@ onBeforeUnmount(() => {
 .error-text { color: #f56c6c; font-size: 12px; }
 .cell-tag { margin: 0 4px 3px 0; }
 .half-card { height: 560px; }
+/* 从巡检页带 focus=timeline 进入时滚到这张卡：留出 scroll-margin 不贴边，
+   高亮用 outline（el-card 的 never-shadow 会盖掉 box-shadow，靠优先级不可靠） */
+.timeline-card { scroll-margin-top: 12px; }
+.timeline-focus { outline: 2px solid var(--el-color-primary-light-5); outline-offset: 2px; }
 .timeline-box { height: 450px; overflow-y: auto; padding: 4px 6px 0 2px; }
 .timeline-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .timeline-title { font-size: 13px; font-weight: 600; color: #303133; }
