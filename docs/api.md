@@ -261,6 +261,7 @@ RBAC 角色：
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
 | GET | `/patrols/rule-whitelist` | `inspection:read` | 当前规则白名单映射 `{items: {规则key: [ip...]}}` |
+| GET | `/patrols/rule-whitelist/items?ip=&rule_key=` | `inspection:read` | 全局白名单明细（巡检页「规则白名单」弹窗）：返回 `{items: [{id, ip_value, rule_key, rule_name, weight, remark, created_by, created_at}], total}`；`ip` 模糊匹配、`rule_key` 精确筛选（未知规则 400） |
 | POST | `/patrols/rule-whitelist` | `inspection:run` | 加白：`{ip, rule_keys: [...], remark?}`；仅公网单 IP（不支持 CIDR）、规则 key 必须是 IP 规则；幂等，返回 `{ip, added, items}`；写审计 `PATROL_RULE_WHITELIST_ADD` |
 | DELETE | `/patrols/rule-whitelist?ip=&rule_key=` | `inspection:run` | 取消该 IP 在该规则下的加白，返回 `{ip, rule_key, removed, items}`；写审计 `PATROL_RULE_WHITELIST_REMOVE` |
 

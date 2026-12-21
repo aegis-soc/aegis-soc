@@ -134,6 +134,55 @@ def test_add_list_remove_roundtrip(client, auth_headers):
     _cleanup()
 
 
+def test_items_endpoint_lists_filters_and_fields(client, auth_headers):
+    ip2 = "45.33.21.78"
+    _cleanup()
+    _cleanup(ip2)
+    try:
+        client.post(URL, json={"ip": IP, "rule_keys": ["auth_redirect_scan"],
+                               "remark": "正常业务出口"}, headers=auth_headers)
+        client.post(URL, json={"ip": ip2, "rule_keys": ["high_freq"]},
+                    headers=auth_headers)
+        resp = client.get(URL + "/items", headers=auth_headers)
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["total"] == len(data["items"]) >= 2
+        by_ip = {i["ip_value"]: i for i in data["items"]}
+        row = by_ip[IP]
+        assert row["rule_key"] == "auth_redirect_scan"
+        assert row["rule_name"] == "认证重定向扫描"
+        assert row["remark"] == "正常业务出口"
+        assert row["created_by"]
+        assert row["created_at"].endswith("Z")
+        assert isinstance(row["id"], int)
+
+        # IP 模糊筛选 + 规则精确筛选 + 组合无命中
+        only = client.get(URL + "/items", params={"ip": "21.77"},
+                          headers=auth_headers).json()["data"]
+        assert [i["ip_value"] for i in only["items"]] == [IP]
+        hf = client.get(URL + "/items", params={"rule_key": "high_freq"},
+                        headers=auth_headers).json()["data"]
+        assert [i["ip_value"] for i in hf["items"]] == [ip2]
+        none = client.get(URL + "/items",
+                          params={"ip": "21.77", "rule_key": "high_freq"},
+                          headers=auth_headers).json()["data"]
+        assert none == {"items": [], "total": 0}
+        # 未知规则拒绝
+        bad = client.get(URL + "/items", params={"rule_key": "no_such_rule"},
+                         headers=auth_headers)
+        assert bad.status_code == 400
+
+        # 取消后明细同步消失
+        client.delete(URL, params={"ip": IP, "rule_key": "auth_redirect_scan"},
+                      headers=auth_headers)
+        after = client.get(URL + "/items", params={"ip": IP},
+                           headers=auth_headers).json()["data"]
+        assert after["total"] == 0
+    finally:
+        _cleanup()
+        _cleanup(ip2)
+
+
 def test_add_whitelist_validation(client, auth_headers):
     # 未知规则
     bad_rule = client.post(URL, json={"ip": IP, "rule_keys": ["no_such_rule"]},

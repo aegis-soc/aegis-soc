@@ -6,6 +6,7 @@
         <p class="page-desc">{{ t('patrol.desc') }}</p>
       </div>
       <div style="display: flex; gap: 8px">
+        <el-button :icon="Lock" @click="openGlobalWhitelist">{{ t('patrol.whitelist.globalButton') }}</el-button>
         <el-button :icon="Setting" @click="openConfig">{{ t('patrol.config') }}</el-button>
         <el-button :icon="Connection" :loading="mcpLoading" @click="testMcp">{{ t('patrol.connectivity') }}</el-button>
         <el-button type="primary" :icon="VideoPlay" :loading="running" @click="doRun">{{ t('patrol.runNow') }}</el-button>
@@ -1142,6 +1143,70 @@
         <el-button @click="whitelistVisible = false">{{ t('common.action.close') }}</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="globalWhitelistVisible" :title="t('patrol.whitelist.globalTitle')" width="880px">
+      <el-alert type="info" :closable="false" show-icon :title="t('patrol.whitelist.globalTip')"
+                style="margin-bottom: 12px" />
+      <div v-if="canRun" class="wl-add-row">
+        <el-input v-model="wlAddForm.ip" :placeholder="t('patrol.whitelist.addIpPh')" clearable
+                  style="width: 190px" @keyup.enter="submitGlobalWhitelist" />
+        <el-select v-model="wlAddForm.rule_keys" multiple collapse-tags
+                   :placeholder="t('patrol.whitelist.addRulePh')" style="width: 230px">
+          <el-option v-for="r in whitelistRuleOptions" :key="r.key" :label="r.name" :value="r.key" />
+        </el-select>
+        <el-input v-model="wlAddForm.remark" :placeholder="t('patrol.whitelist.addRemarkPh')"
+                  maxlength="255" clearable style="flex: 1; min-width: 140px" />
+        <el-button type="primary" :loading="wlAdding" @click="submitGlobalWhitelist">
+          {{ t('patrol.whitelist.add') }}
+        </el-button>
+      </div>
+      <div class="wl-filter-row">
+        <el-input v-model="wlFilter.ip" :placeholder="t('patrol.whitelist.filterIpPh')" clearable
+                  style="width: 200px" @keyup.enter="loadGlobalWhitelist" @clear="loadGlobalWhitelist" />
+        <el-select v-model="wlFilter.rule_key" clearable :placeholder="t('patrol.whitelist.filterRulePh')"
+                   style="width: 230px" @change="loadGlobalWhitelist">
+          <el-option v-for="r in whitelistRuleOptions" :key="r.key" :label="r.name" :value="r.key" />
+        </el-select>
+        <el-button :loading="globalWlLoading" @click="loadGlobalWhitelist">
+          {{ t('patrol.whitelist.search') }}
+        </el-button>
+        <span class="text-muted" style="font-size: 12px; margin-left: auto">
+          {{ t('patrol.whitelist.total', { n: globalWlItems.length }) }}
+        </span>
+      </div>
+      <el-table :data="globalWlItems" v-loading="globalWlLoading" size="small" max-height="420"
+                :empty-text="t('patrol.whitelist.empty')">
+        <el-table-column :label="t('patrol.whitelist.colIp')" min-width="140">
+          <template #default="{ row }"><span class="mono">{{ row.ip_value }}</span></template>
+        </el-table-column>
+        <el-table-column :label="t('patrol.whitelist.colRule')" min-width="200">
+          <template #default="{ row }">
+            <el-tag size="small" :type="ruleType(row.rule_key)" effect="plain">{{ row.rule_name }}</el-tag>
+            <span class="text-muted mono" style="font-size: 11px; margin-left: 6px">{{ row.rule_key }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('patrol.whitelist.colRemark')" min-width="140">
+          <template #default="{ row }">{{ row.remark || '—' }}</template>
+        </el-table-column>
+        <el-table-column :label="t('patrol.whitelist.colCreatedBy')" width="100">
+          <template #default="{ row }">{{ row.created_by || '—' }}</template>
+        </el-table-column>
+        <el-table-column :label="t('patrol.whitelist.colCreatedAt')" width="160">
+          <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
+        </el-table-column>
+        <el-table-column :label="t('patrol.col.oper')" width="96" align="right">
+          <template #default="{ row }">
+            <el-button v-if="canRun" link type="danger" size="small"
+                       :loading="globalWlRemoving === row.id"
+                       @click="removeGlobalWhitelist(row)">{{ t('patrol.whitelist.remove') }}</el-button>
+            <span v-else class="text-muted">—</span>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="globalWhitelistVisible = false">{{ t('common.action.close') }}</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -1150,8 +1215,9 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Connection, InfoFilled, Setting, VideoPlay, Warning } from '@element-plus/icons-vue'
+import { Connection, InfoFilled, Lock, Setting, VideoPlay, Warning } from '@element-plus/icons-vue'
 import { api } from '../api'
+import { store } from '../store'
 import RuleEvidence from '../components/RuleEvidence.vue'
 import { fmtDateTime as fmtTime, fmtShort, parseServerTime } from '../utils/time'
 
@@ -1405,6 +1471,18 @@ const whitelistVisible = ref(false)
 const whitelistSaving = ref(false)
 const whitelistRow = ref(null)
 
+// 全局规则白名单管理：集中查看所有「规则 → IP」加白记录（IP / 规则 / 备注 /
+// 加白人 / 时间），支持筛选、弹窗内新增与取消加白；auditor 只读不展示写操作。
+const canRun = computed(() => store.role !== 'auditor')
+const globalWhitelistVisible = ref(false)
+const globalWlLoading = ref(false)
+const globalWlItems = ref([])
+const globalWlRemoving = ref(null)
+const wlAdding = ref(false)
+const wlFilter = reactive({ ip: '', rule_key: '' })
+const wlAddForm = reactive({ ip: '', rule_keys: [], remark: '' })
+const whitelistRuleOptions = computed(() => ruleCatalog.value.ip || [])
+
 function isRuleWhitelisted(ruleKey, ip) {
   return (ruleWhitelist.value?.[ruleKey] || []).includes(ip)
 }
@@ -1449,6 +1527,72 @@ async function removeRuleWhitelist(ruleKey) {
     /* 拦截器已提示 */
   } finally {
     whitelistSaving.value = false
+  }
+}
+
+async function openGlobalWhitelist() {
+  globalWhitelistVisible.value = true
+  if (!whitelistRuleOptions.value.length) await loadRules()
+  await loadGlobalWhitelist()
+}
+async function loadGlobalWhitelist() {
+  globalWlLoading.value = true
+  try {
+    const params = {}
+    if (wlFilter.ip.trim()) params.ip = wlFilter.ip.trim()
+    if (wlFilter.rule_key) params.rule_key = wlFilter.rule_key
+    const data = await api.patrolRuleWhitelistItems(params)
+    globalWlItems.value = data?.items || []
+    await loadRuleWhitelist()
+  } catch (e) {
+    /* 拦截器已提示 */
+  } finally {
+    globalWlLoading.value = false
+  }
+}
+async function submitGlobalWhitelist() {
+  const ip = wlAddForm.ip.trim()
+  if (!ip) { ElMessage.warning(t('patrol.whitelist.addIpRequired')); return }
+  if (!wlAddForm.rule_keys.length) { ElMessage.warning(t('patrol.whitelist.addRuleRequired')); return }
+  if (wlAdding.value) return
+  wlAdding.value = true
+  try {
+    const data = await api.patrolRuleWhitelistAdd({
+      ip, rule_keys: wlAddForm.rule_keys, remark: wlAddForm.remark.trim() || undefined,
+    })
+    ruleWhitelist.value = data?.items || {}
+    const names = wlAddForm.rule_keys
+      .map((k) => (whitelistRuleOptions.value.find((r) => r.key === k) || {}).name || k)
+      .join(t('patrol.whitelist.ruleSep'))
+    if ((data?.added || []).length) {
+      ElMessage.success(t('patrol.whitelist.addedBatch', { ip: data?.ip || ip, rules: names }))
+    } else {
+      ElMessage.info(t('patrol.whitelist.already', { ip: data?.ip || ip }))
+    }
+    wlAddForm.ip = ''
+    wlAddForm.rule_keys = []
+    wlAddForm.remark = ''
+    await loadGlobalWhitelist()
+  } catch (e) {
+    /* 拦截器已提示（非公网 IP / 规则不存在 / 无权限等） */
+  } finally {
+    wlAdding.value = false
+  }
+}
+async function removeGlobalWhitelist(row) {
+  if (!row || globalWlRemoving.value) return
+  globalWlRemoving.value = row.id
+  try {
+    const data = await api.patrolRuleWhitelistRemove({ ip: row.ip_value, rule_key: row.rule_key })
+    ruleWhitelist.value = data?.items || {}
+    ElMessage.success(t('patrol.whitelist.removed', {
+      ip: row.ip_value, rule: row.rule_name || row.rule_key,
+    }))
+    await loadGlobalWhitelist()
+  } catch (e) {
+    /* 拦截器已提示 */
+  } finally {
+    globalWlRemoving.value = null
   }
 }
 
@@ -1949,4 +2093,6 @@ onMounted(async () => {
 .exec-line.lv-warn .exec-msg { color: #dcdcaa; }
 .exec-line.lv-error .exec-msg { color: #f48771; }
 .exec-none { color: #808080; }
+.wl-add-row, .wl-filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.wl-add-row { padding-bottom: 10px; border-bottom: 1px dashed var(--el-border-color-lighter); }
 </style>

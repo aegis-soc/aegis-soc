@@ -216,6 +216,45 @@ def list_rule_whitelist(
     return ok({"items": _rule_whitelist_items(db)})
 
 
+@router.get("/patrols/rule-whitelist/items")
+def list_rule_whitelist_items(
+    ip: str | None = Query(None, max_length=64, description="按 IP 模糊筛选"),
+    rule_key: str | None = Query(None, max_length=64, description="按规则 key 筛选"),
+    db: Session = Depends(get_db),
+    _=Depends(require_perms("inspection:read")),
+):
+    """规则白名单明细（全局管理弹窗）：含规则名、IP、备注、加白人与时间。"""
+    key = str(rule_key or "").strip()
+    if key and key not in RULES:
+        raise BizError(f"巡检规则不存在：{key}", 400, 400)
+    query = db.query(PatrolRuleWhitelist)
+    keyword = str(ip or "").strip()
+    if keyword:
+        query = query.filter(PatrolRuleWhitelist.ip_value.contains(keyword))
+    if key:
+        query = query.filter(PatrolRuleWhitelist.rule_key == key)
+    rows = (
+        query.order_by(PatrolRuleWhitelist.created_at.desc(),
+                       PatrolRuleWhitelist.id.desc())
+        .all()
+    )
+    items = []
+    for row in rows:
+        meta = RULES.get(row.rule_key)
+        items.append({
+            "id": int(row.id),
+            "ip_value": row.ip_value,
+            "rule_key": row.rule_key,
+            "rule_name": meta[0] if meta else row.rule_key,
+            "weight": meta[1] if meta else 0,
+            "remark": row.remark or "",
+            "created_by": row.created_by or "",
+            "created_at": (row.created_at.isoformat() + "Z"
+                           if row.created_at else None),
+        })
+    return ok({"items": items, "total": len(items)})
+
+
 @router.post("/patrols/rule-whitelist")
 def add_rule_whitelist(
     body: PatrolRuleWhitelistIn,

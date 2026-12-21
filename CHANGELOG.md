@@ -5,6 +5,12 @@
 ## [Unreleased]
 
 ### 新功能
+- **日志巡检「规则白名单」全局管理弹窗**：巡检页右上新增「规则白名单」按钮，集中列出全部
+  规则加白记录（IP / 规则名 / 备注 / 加白人 / 加白时间），支持按 IP 模糊与规则筛选；有
+  `inspection:run` 权限可在弹窗内直接新增（公网 IP + 多选规则 + 备注）或逐条取消加白，
+  `auditor` 只读仅查看；新增接口 `GET /api/v1/patrols/rule-whitelist/items`（`inspection:read`，
+  支持 `ip` / `rule_key`），不改表结构。文档同步 `docs/api.md`、`docs/graylog-patrol.md`、
+  `docs/user-manual.md`，回归 `tests/test_patrol_rule_whitelist.py`。
 - **首页大盘新增「日志巡检态势」**：位于「边界防护态势」与「风险分布」之间，按近 24h / 24 个整点桶统计——
   巡检轮次（成功/异常/跳过）、可疑命中（轮次累计 + 去重 IP）、可封禁候选（去重 IP + 累计判定）、
   异常账号提示（轮次累计）、命中规则 Top5（悬停看规则说明）、24 小时趋势柱状图、最近一轮状态条；

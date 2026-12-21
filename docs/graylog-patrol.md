@@ -701,6 +701,10 @@ P1 打开 `assist` / `auto` 后，`would_block` 会走已有 policy 链路（白
 逐条选择「加白 / 取消加白」——**只豁免所选规则**（例如 `auth_redirect_scan` 抓到的正常业务出口），
 后续巡检该规则不再把该 IP 列为候选；同一 IP 命中的其它规则（如 `high_freq`）仍照常判定，不做整 IP 屏蔽。
 
+- 全局入口：巡检页右上「规则白名单」按钮打开管理弹窗，集中列出所有加白记录（IP / 规则 / 备注 /
+  加白人 / 加白时间，可按 IP 模糊与规则筛选）；弹窗内可直接新增（选公网 IP + 多选规则 + 备注）
+  或逐条取消加白，`auditor` 只读账号仅可查看不显示写操作；接口
+  `GET /api/v1/patrols/rule-whitelist/items`（`inspection:read`，支持 `ip` / `rule_key` 筛选）。
 - 接口：`GET/POST/DELETE /api/v1/patrols/rule-whitelist`（见 `docs/api.md`），权限 `inspection:run`；写审计
   `PATROL_RULE_WHITELIST_ADD` / `PATROL_RULE_WHITELIST_REMOVE`；
 - 存储：独立表 `patrol_rule_whitelist`（唯一键 `rule_key + ip_value`，`remark`/`created_by` 留痕），

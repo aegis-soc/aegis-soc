@@ -72,6 +72,9 @@ export const api = {
   patrolBanCandidate: (data) => http.post('/patrols/candidates/ban', data, { timeout: 30000 }),
   // 规则级 IP 白名单：针对某条规则加白后，该规则后续不再把该 IP 列为候选
   patrolRuleWhitelist: () => http.get('/patrols/rule-whitelist', { timeout: 30000 }),
+  // 规则白名单明细（全局管理弹窗）：可按 IP 模糊 / 规则 key 筛选
+  patrolRuleWhitelistItems: (params) =>
+    http.get('/patrols/rule-whitelist/items', { params, timeout: 30000 }),
   patrolRuleWhitelistAdd: (data) => http.post('/patrols/rule-whitelist', data, { timeout: 30000 }),
   patrolRuleWhitelistRemove: (params) =>
     http.delete('/patrols/rule-whitelist', { params, timeout: 30000 }),
