@@ -318,6 +318,9 @@
           </template>
           <div v-show="hasRelations" ref="graphEl" class="graph-box"></div>
           <el-empty v-if="!hasRelations" :description="t('traceSearch.relation.empty')" :image-size="70" />
+          <div v-if="!hasRelations && patrolOnlyHint" class="gap-note relation-note">
+            {{ t('traceSearch.relation.patrolOnly') }}
+          </div>
         </el-card>
       </el-col>
     </el-row>
@@ -440,10 +443,29 @@
             <div v-if="layers.patrol?.error" class="gap-note">
               {{ t('traceSearch.layerError', { message: layers.patrol.error }) }}
             </div>
+            <div v-else class="gap-note">{{ t('traceSearch.layer.patrol.note') }}</div>
+            <el-alert
+              v-if="layers.patrol?.truncated" type="warning" show-icon :closable="false"
+              style="margin-bottom: 8px"
+              :title="t('traceSearch.layer.patrol.truncated', {
+                total: layers.patrol?.total ?? 0, shown: layers.patrol?.count ?? 0 })"
+            />
             <el-table
               :data="layers.patrol?.items || []" size="small" max-height="320"
               :empty-text="t('traceSearch.layer.patrol.empty')"
             >
+              <el-table-column type="expand" width="36">
+                <template #default="{ row }">
+                  <RuleEvidence :rules="row.rules || []" :type-map="RULE_TYPE" />
+                  <div v-if="(row.samples || []).length" class="patrol-samples">
+                    <span class="dim">{{ t('traceSearch.layer.patrol.samples') }}：</span>
+                    <el-tag
+                      v-for="(s, i) in row.samples" :key="i" size="small" effect="plain"
+                      class="cell-tag"
+                    >{{ s }}</el-tag>
+                  </div>
+                </template>
+              </el-table-column>
               <el-table-column :label="t('traceSearch.layer.patrol.col.ts')" width="160">
                 <template #default="{ row }">{{ fmt(row.ts) }}</template>
               </el-table-column>
@@ -457,8 +479,8 @@
                 </template>
               </el-table-column>
               <el-table-column prop="hits" :label="t('traceSearch.layer.patrol.col.hits')" width="90" align="right" />
-              <el-table-column :label="t('traceSearch.layer.patrol.col.streams')" width="130">
-                <template #default="{ row }">{{ joinOrDash(row.streams, ' / ') }}</template>
+              <el-table-column :label="t('traceSearch.layer.patrol.col.streams')" width="190" show-overflow-tooltip>
+                <template #default="{ row }">{{ patrolStreamsText(row.streams) }}</template>
               </el-table-column>
               <el-table-column :label="t('traceSearch.layer.patrol.col.rules')" min-width="180" show-overflow-tooltip>
                 <template #default="{ row }">{{ ruleNames(row.rules) }}</template>
@@ -487,8 +509,8 @@
               <el-table-column prop="hits" :label="t('traceSearch.layer.patrol.roundCol.hits')" width="90" align="right" />
               <el-table-column prop="waf_rejects" :label="t('traceSearch.layer.patrol.roundCol.wafRejects')" width="110" align="right" />
               <el-table-column prop="brute_logins" :label="t('traceSearch.layer.patrol.roundCol.bruteLogins')" width="110" align="right" />
-              <el-table-column :label="t('traceSearch.layer.patrol.roundCol.streams')" min-width="140">
-                <template #default="{ row }">{{ joinOrDash(row.streams, ' / ') }}</template>
+              <el-table-column :label="t('traceSearch.layer.patrol.roundCol.streams')" min-width="190" show-overflow-tooltip>
+                <template #default="{ row }">{{ patrolStreamsText(row.streams) }}</template>
               </el-table-column>
             </el-table>
           </template>
@@ -648,6 +670,7 @@ import { Search } from '@element-plus/icons-vue'
 import { api } from '../api'
 import { store } from '../store'
 import { fmtDateTime as fmtTime, fmtShort } from '../utils/time'
+import RuleEvidence from '../components/RuleEvidence.vue'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -670,6 +693,17 @@ const NODE_KINDS = ['ip', 'domain', 'user']
 const NODE_COLORS = { ip: '#f56c6c', domain: '#e6a23c', user: '#409eff' }
 const EDGE_COLORS = {
   connect: '#909399', domain: '#e6a23c', alert: '#f56c6c', user: '#409eff', threat: '#9c27b0',
+}
+// 与巡检页保持一致：规则类型决定证据标签颜色
+const RULE_TYPE = {
+  intel_hit: 'danger', ips_observed: 'warning', waf_observed: 'warning',
+  ip_multi_account: 'danger', high_freq: 'info', multi_stream: 'info',
+  slow_scan: 'warning', slow_bruteforce: 'warning', persistent_source: 'warning',
+  scan_sensitive_file: 'danger', scan_multi_vector: 'danger',
+  scan_dir_bruteforce: 'warning', scan_db_panel: 'warning',
+  auth_redirect_scan: 'warning',
+  web_attack_payload: 'danger', webshell_access: 'danger',
+  nemesiis_exploit: 'danger',
 }
 
 const config = ref(null)
@@ -810,6 +844,13 @@ function mergeRelations(localRel, liveRel) {
 
 const relations = computed(() => mergeRelations(local.value?.relations, liveResult.value?.relations))
 const hasRelations = computed(() => (relations.value?.edges || []).length > 0)
+// 只有黑名单/巡检命中、没有任何能产生关联边的层：说明空图是数据性质，不是漏查
+const patrolOnlyHint = computed(() => {
+  if (hasRelations.value) return false
+  const hitLayers = ['blacklist', 'patrol'].filter((k) => (counts.value[k] ?? 0) > 0)
+  const relLayers = ['edge', 'alerts', 'threat_domain'].filter((k) => (counts.value[k] ?? 0) > 0)
+  return hitLayers.length > 0 && relLayers.length === 0
+})
 
 const topBlocks = computed(() => {
   const s = liveResult.value?.stats || {}
@@ -935,6 +976,16 @@ function ruleNames(list) {
   const arr = Array.isArray(list) ? list : []
   if (!arr.length) return '—'
   return arr.map((r) => (r.count ? `${r.name} × ${r.count}` : r.name)).join('，')
+}
+// 巡检命中流名（如 ZTNA-AUTH）→ 配置里的可读标签，同时保留原始流名便于对照
+const patrolStreamLabels = computed(() => layers.value.patrol?.stream_labels || {})
+function patrolStreamsText(list) {
+  const arr = (list || []).filter(Boolean)
+  if (!arr.length) return '—'
+  return arr.map((s) => {
+    const label = patrolStreamLabels.value[String(s).toUpperCase()]
+    return label && label !== s ? `${label}（${s}）` : s
+  }).join(' / ')
 }
 function splitNames(value) {
   return String(value || '').split(/[,，]/).map((x) => x.trim()).filter(Boolean)
@@ -1209,4 +1260,6 @@ onBeforeUnmount(() => {
   font-size: 12px; color: #909399; background: #f8f9fb; border: 1px dashed #e4e7ed;
   border-radius: 6px; padding: 8px 12px; margin-bottom: 10px; line-height: 1.6;
 }
+.relation-note { margin: 0 16px 12px; }
+.patrol-samples { padding: 0 8px 10px 8px; font-size: 12px; line-height: 1.8; }
 </style>

@@ -242,7 +242,10 @@ def _seed_local_layers() -> None:
         db.flush()
         db.add(PatrolCandidate(
             run_id=1, ip_value=TARGET_IP, streams="IPS,WAF", hits=7, severity=3,
-            rules=[{"key": "waf_reject", "name": "WAF 拒绝高频", "count": 5}],
+            rules=[{"key": "waf_reject", "name": "WAF 拒绝高频", "count": 5,
+                    "threshold": "≥5", "desc": "窗口内 WAF 拒绝达到阈值",
+                    "evidence": ["/admin/login", "/.env"]}],
+            samples=["/admin/login"],
             decision="would_block", decision_reason="单窗 5 条 WAF 拒绝",
             first_seen=now - timedelta(minutes=29), last_seen=now - timedelta(minutes=31),
         ))
@@ -315,6 +318,43 @@ def _seed_local_layers() -> None:
         db.commit()
 
 
+def test_patrol_layer_truncation_evidence_and_ztna_auth_stream(client):
+    """超过 200 条候选时给出 total/truncated，证据与命中流可选回可读标签。"""
+    now = utcnow()
+    with SessionLocal() as db:
+        db.add(PatrolRun(
+            id=50, trigger="cron", mode="dry-run", status="ok",
+            window_start=now - timedelta(minutes=5), window_end=now, created_at=now,
+        ))
+        db.flush()
+        db.add_all([
+            PatrolCandidate(
+                run_id=50, ip_value=TARGET_IP, streams="ZTNA-AUTH", hits=3, severity=2,
+                rules=[{"key": "auth_redirect_scan", "name": "认证前重定向扫描", "count": 2,
+                        "threshold": "≥2",
+                        "evidence": ["/login?redirect=http://evil.example", "/admin"]}],
+                samples=["/login?redirect=http://evil.example"],
+                decision="would_block", decision_reason="认证前流多次重定向探测",
+                first_seen=now - timedelta(minutes=4), last_seen=now - timedelta(minutes=1),
+            )
+            for _ in range(203)
+        ])
+        db.commit()
+
+    with SessionLocal() as db:
+        win = trace_search.resolve_window("24h", now=now)
+        info = trace_search.normalize_query(TARGET_IP)
+        layer = trace_search._layer_patrol(db, info, win)
+
+    assert layer["total"] == 203 and layer["count"] == 200 and layer["truncated"] is True
+    first = layer["items"][0]
+    assert first["streams"] == ["ZTNA-AUTH"]
+    assert first["rules"][0]["evidence"] == ["/login?redirect=http://evil.example", "/admin"]
+    assert first["samples"] == ["/login?redirect=http://evil.example"]
+    # 标签表只收与流名不同的展示名；未配置独立标签的流（如 ZTNA-AUTH）由前端原样展示流名
+    assert all(key == key.upper() for key in layer["stream_labels"])
+
+
 def test_local_ip_search_all_layers_relations_and_timeline(client, auth_headers):
     _seed_local_layers()
 
@@ -361,7 +401,14 @@ def test_local_ip_search_all_layers_relations_and_timeline(client, auth_headers)
     cand = patrol_layer["items"][0]
     assert cand["decision"] == "would_block" and cand["decision_label"] == "可封禁"
     assert cand["hits"] == 7 and cand["streams"] == ["IPS", "WAF"]
-    assert cand["rules"] == [{"key": "waf_reject", "name": "WAF 拒绝高频", "count": 5}]
+    assert cand["rules"] == [{
+        "key": "waf_reject", "name": "WAF 拒绝高频", "count": 5,
+        "threshold": "≥5", "desc": "窗口内 WAF 拒绝达到阈值",
+        "evidence": ["/admin/login", "/.env"],
+    }]
+    assert cand["samples"] == ["/admin/login"]
+    assert patrol_layer["stream_labels"]["IPS"] == "IPS 入侵防御"
+    assert patrol_layer["stream_labels"]["WAF"] == "WAF 应用防火墙"
     assert patrol_layer["summary"]["decisions"] == {"would_block": 1}
     assert patrol_layer["summary"]["hits_total"] == 7
     assert len(patrol_layer["rounds"]) == 1

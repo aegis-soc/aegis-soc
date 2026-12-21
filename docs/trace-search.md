@@ -24,7 +24,7 @@
 | 层 | 数据表 | 匹配规则 | 域名查询 |
 |---|---|---|---|
 | 黑名单 | `ioc_indicator` + `ioc_ip_detail` / `ioc_domain_detail` + `ip_whitelist` + `device_task` | IP：`normalized_value` 精确 + `ip_bin/prefix_len/address_family` CIDR 包含（与 `validate_ioc` 写入格式一致）；域名：`root_domain` 取行后双向后缀匹配（父域/子域都算，`*.` 通配同口径）+ `normalized_value` 精确；白名单复用 `check_whitelist`；任务按 `ioc_value` / 命中 `ioc_id` | 支持 |
-| 巡检历史 | `patrol_candidate` + `patrol_run` + `patrol_ip_round` | IP：候选逐轮判定（decision / hits / rules / streams / 原因）+ 48h 逐轮留痕 + 窗口内巡检轮次数 | 不支持（仅 IP） |
+| 巡检历史 | `patrol_candidate` + `patrol_run` + `patrol_ip_round` | IP：候选逐轮判定（decision / hits / rules（含 `threshold` / `desc` / `evidence`）/ `samples` / streams / 原因）+ 48h 逐轮留痕 + 窗口内巡检轮次数；`stream_labels` 给出命中流的可读标签（未配置独立标签的流如 `ZTNA-AUTH` 由页面原样展示流名）；`total` / `truncated` 标明是否超过 200 条上限 | 不支持（仅 IP） |
 | IPS/WAF/NTA 聚合 | `edge_event_hourly`（`ips/waf/nta`） | IP：来源命中（`src_ips` / `proxy_ips`）、按攻击源明细（`ip_detail[ip]`，含目标 IP / 目标域名 `h` / 动作 / 类别 / 规则）、按目的 IP 反查（遍历 `ip_detail` 其他源节点的 `d`）；小时桶内动作与目标汇总（`dst_ips` / `dst_domains`） | 不支持（按域名反查不适用；目标域名随 IP 查询展示） |
 | 告警记录 | `alert_event` | 对象值对 `title` / `raw_payload` / `alert_id` / `src_ips` / `ioc_candidates` 做 LIKE 召回，再用 `_contains_value` 逐字段复核并给出 `matched_fields` | 支持 |
 | 恶意域名台账 | `threat_domain` | 域名：`domain` 精确 + 子域 `LIKE %.查询值` + 查询值的各级后缀 `IN`（查子域能命中父域台账）；IP 不适用 | 支持（仅域名） |
@@ -60,6 +60,9 @@
   其余层对 `all` 截到近 30 天）或自定义 `start/end`（ISO 时间，最多 30 天）。
 - **本地缺口如实标注**（返回 `supported: false` + `reason`，页面展示原因而非空表）：
   - 巡检历史只有 IP 维度（`patrol_ip_only`）；`patrol_ip_round` 仅保留 48 小时；
+  - 巡检层只记录**命中巡检规则**的候选（命中流含零信任流，如 `ZTNA-AUTH`），未命中规则的
+    零信任日志不在本地；零信任主访问流与 `ZTNA-AUTH` 也都不进入 IPS/WAF/NTA 聚合层，
+    页面在巡检标签页与关联关系空图处显式提示，完整原始日志需切全量模式查 Graylog；
   - IPS/WAF/NTA 聚合层按 IP 查询（目标域名 `dst_domain` 随攻击源明细以 `dst_domains` 展示），
     不支持按域名反查；且 `ip_detail` 只覆盖每桶 Top 攻击源，按目的 IP 反查只在这些 Top 源里找；
   - 恶意域名台账按 IP 查询不适用（`domain_only`）；
@@ -79,7 +82,8 @@
     父域/子域（`threat`）；
   - `user` 节点：实时日志里的 `username`（`user`）。
   节点自身不重复入图；本地与实时结果按节点/边合并累计次数。页面点击 IP/域名节点可继续
-  以它为中心搜索。
+  以它为中心搜索。注意黑名单层与巡检层不产生边（同一对象的逐轮判定没有第二实体），
+  仅这两层命中时页面在空图下给出说明。
 
 ## 4. Graylog 实时查询（仅 `full` 模式）
 

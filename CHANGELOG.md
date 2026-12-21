@@ -29,6 +29,13 @@
   `docs/user-manual.md` §7.4/§7.6。
 
 ### 新功能
+- **全局搜索补齐巡检命中「为什么」信息**：巡检层（`trace_search._layer_patrol`）返回规则
+  `evidence` / `threshold` / `desc` 与候选 `samples`，新增 `stream_labels`（命中流可读标签），
+  利用已有的 `total` / `truncated` 提示超过 200 条截断；`Trace.vue` 巡检历史表新增展开列
+  （复用 `RuleEvidence` 展示规则证据与样本）、命中流显示「标签（原始流名）」、超限提示；
+  仅黑名单/巡检命中时在空关联图下说明这两层不产生关联边、零信任流不在边缘聚合层（需切
+  全量搜索）。仅改查询返回与前端展示，不改表结构；回归 `tests/test_trace_search.py`
+  （证据/样本/标签/截断）。文档同步 `docs/trace-search.md`、`docs/user-manual.md` §3.5。
 - **巡检页候选行「全局搜索」一键溯源**：日志巡检页的「最近一轮候选明细」与「历史候选 IP」两张表
   操作列新增「全局搜索」按钮，点击在**新标签页**打开 `/trace?q=<IP>&range=<范围>&focus=timeline`；
   全局搜索页读取 query 自动填入 IP 与范围并搜索，结果渲染后滚动到「时间线」卡片并短暂高亮

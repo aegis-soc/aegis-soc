@@ -611,6 +611,20 @@ def _layer_blacklist(db: Session, info: dict[str, Any], now: datetime) -> dict[s
 
 
 # ---------------------------------------------------------------- 本地层 2：巡检历史
+def _patrol_stream_labels(db: Session) -> dict[str, str]:
+    """巡检命中流名 → 可读标签；配置里取不到或与流名相同的流，前端原样展示流名。"""
+    labels: dict[str, str] = {}
+    try:
+        for stream in patrol.load_streams(db=db):
+            name = str(stream.get("name") or "").strip().upper()
+            label = str(stream.get("label") or "").strip()
+            if name and label and label.upper() != name:
+                labels[name] = label
+    except Exception:  # noqa: BLE001 - 读配置失败只少标签，不影响查询
+        pass
+    return labels
+
+
 def _layer_patrol(db: Session, info: dict[str, Any], win: dict[str, Any]) -> dict[str, Any]:
     if info["kind"] != "ip":
         return {"supported": False, "reason": "patrol_ip_only", "count": 0, "items": [],
@@ -642,6 +656,24 @@ def _layer_patrol(db: Session, info: dict[str, Any], win: dict[str, Any]) -> dic
         if cand.last_seen and (last_seen is None or cand.last_seen > last_seen):
             last_seen = cand.last_seen
         rules = cand.rules if isinstance(cand.rules, list) else []
+        # 证据跟着候选一起返回：全局搜索页不用再跳回巡检页才能回答「凭什么命中」
+        rules_payload: list[dict[str, Any]] = []
+        for r in rules:
+            if not isinstance(r, dict):
+                continue
+            evidence = r.get("evidence")
+            rules_payload.append({
+                "key": r.get("key"),
+                "name": r.get("name"),
+                "count": _safe_int(r.get("count")),
+                "threshold": r.get("threshold"),
+                "desc": r.get("desc"),
+                "evidence": ([str(x)[:160] for x in evidence if str(x).strip()][:5]
+                             if isinstance(evidence, list) else []),
+            })
+            if len(rules_payload) >= 10:
+                break
+        raw_samples = cand.samples if isinstance(cand.samples, list) else []
         items.append({
             "run_id": run.id,
             "ts": _iso(run.created_at),
@@ -656,10 +688,8 @@ def _layer_patrol(db: Session, info: dict[str, Any], win: dict[str, Any]) -> dic
             "hits": _safe_int(cand.hits),
             "severity": _safe_int(cand.severity),
             "streams": [s for s in (cand.streams or "").split(",") if s],
-            "rules": [
-                {"key": r.get("key"), "name": r.get("name"), "count": _safe_int(r.get("count"))}
-                for r in rules if isinstance(r, dict)
-            ][:10],
+            "rules": rules_payload,
+            "samples": [str(s)[:120] for s in raw_samples if str(s).strip()][:5],
             "first_seen": _iso(cand.first_seen),
             "last_seen": _iso(cand.last_seen),
             "banned_at": _iso(cand.banned_at),
@@ -694,6 +724,7 @@ def _layer_patrol(db: Session, info: dict[str, Any], win: dict[str, Any]) -> dic
         "truncated": total > len(items),
         "items": items,
         "rounds": rounds,
+        "stream_labels": _patrol_stream_labels(db),
         "summary": {
             "decisions": dict(decisions),
             "hits_total": hits_total,
