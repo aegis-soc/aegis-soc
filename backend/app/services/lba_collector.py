@@ -475,10 +475,16 @@ def collect_status(db: Session, light: bool = False) -> dict[str, Any]:
     """
     now = utcnow()
     state = db.query(LbaCollectState).filter_by(source_code="ztna").first()
-    rows = -1 if light else db.query(LbaUserHourly).count()
-    latest = (db.query(func.max(LbaUserHourly.bucket),
-                       func.max(LbaUserHourly.last_active)).first())
-    last_bucket, data_last_seen = (latest[0], latest[1]) if latest else (None, None)
+    rows = -1 if light else int(db.query(func.count(LbaUserHourly.id)).scalar() or 0)
+    # 2026-12-21 真机慢 SQL：MAX(bucket) 与 MAX(last_active) 分属两个索引，
+    # 写进同一条 SQL 时 MySQL 无法各用各的索引，只能扫完整张 lba_user_hourly
+    # （6.8GB 大表，单次 8.5s）；首页 /dashboard 每 120s 冷缓存都会内嵌调用本函数，
+    # 叠加其它聚合后直接顶到前端 15s 超时。改成两条各自 ORDER BY ... LIMIT 1，
+    # 分别走 idx_lba_user_hour_bucket / idx_lba_user_hour_last_active，O(log n)。
+    last_bucket = (db.query(LbaUserHourly.bucket)
+                   .order_by(LbaUserHourly.bucket.desc()).limit(1).scalar())
+    data_last_seen = (db.query(LbaUserHourly.last_active)
+                      .order_by(LbaUserHourly.last_active.desc()).limit(1).scalar())
 
     if state is None:
         return {"configured": False, "source": "ztna", "rows": rows,

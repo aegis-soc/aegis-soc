@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+### 修复
+- **首页 / 巡检 timeout（LBA 采集状态全表扫描）**：`lba_collector.collect_status` 原先用一条
+  `SELECT MAX(bucket), MAX(last_active)` 取数据水位，两列分属不同索引导致 MySQL 无法各走索引，
+  在真机 6.8GB 的 `lba_user_hourly` 上单次全表扫描 8.5s；而首页 `/dashboard` 每次 30s 缓存重建
+  都会内嵌调用 `lba.login_overview`（其 120s 缓存冷时触发 `collect_status(light=True)`），
+  叠加其它聚合后顶到前端 15s 超时，失败请求又继续占着 MySQL 拖慢巡检接口。现拆成两条
+  `ORDER BY ... LIMIT 1` 分别走 `idx_lba_user_hour_bucket` / `idx_lba_user_hour_last_active`
+  （O(log n)），非 light 的采集状态页计数也改为主键 `COUNT(id)`。回归
+  `tests/test_lba_collect_status.py`。
+- **诊断脚本补充**：现场诊断增测 LBA 两个接口（与首页内嵌同一计算），nginx 499 按路径附
+  首次/最近发生时间（区分历史 499 与本次），登录失败提示明确 `.env` 的
+  `BOOTSTRAP_ADMIN_PASSWORD` 只是首次口令、改过需 `--password` / `DIAG_PASSWORD`。
+
 ### 诊断脚本
 - **首页 / 日志巡检 timeout 现场诊断脚本** `scripts/diag_patrol_timeout.py`（仅标准库、只读）：
   在部署机一次跑完经 nginx 的 `/dashboard`（等 30s 缓存自然过期测冷重建 + 热缓存对照）、

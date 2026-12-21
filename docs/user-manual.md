@@ -470,7 +470,7 @@ docker exec aegis-soc-mysql-1 mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" aegis_so
 | 行为分析一直「数据生成中」 | `GET /lba/collect/status` 看 `verdict` 与 rows | worker/beat 未起或采集报错；所有窗口只读本地表，不会实时兜底 |
 | **24h/7d 有数据，1h 完全空白** | 页面顶部新增的采集判据提示（或 `collect/status` 的 `verdict`） | `upstream_empty` = 该时段真没登录（周末常见）；`stale`/`parse_lost`/`error` = 采集故障，按提示处置 |
 | 24h/7d 点击超时 | 确认已重建 api/worker 且代码含 store-only | 旧代码回落 Graylog 必超 15s；重建镜像 |
-| 首页 / 日志巡检弹 timeout（如 `timeout of 15000ms exceeded`），刷新或切换时间范围又有数据 | 部署机执行 `python3 scripts/diag_patrol_timeout.py`，把生成的 `diag_timeout_report_*.txt` 发回（见 §7.6） | 看报告「自动判定」：`/dashboard` 冷重建 >15s、巡检接口 >30s、缓存降级、缺索引、nginx 499 等 |
+| 首页 / 日志巡检弹 timeout（如 `timeout of 15000ms exceeded`），刷新或切换时间范围又有数据 | 部署机执行 `python3 scripts/diag_patrol_timeout.py`，把生成的 `diag_timeout_report_*.txt` 发回（见 §7.6） | 看报告「自动判定」：`/dashboard` 冷重建 >15s、LBA 接口 >15s、巡检接口 >30s、缓存降级、缺索引、nginx 499（附最近发生时间）等 |
 | 日志巡检「降级/失败」 | 数据源页「探测」看原始返回 | stream_id 错；MCP 地址/ token 错；字段缺失率高 |
 | 封禁没下发 | 任务日志看任务状态与失败原因 | 白名单命中；策略阈值未达；设备能力未配；熔断开启；设备连不通 |
 | 误封了 IP | 删黑名单记录（自动解封）或加白名单后联动解封 | — |
@@ -489,7 +489,7 @@ docker exec aegis-soc-mysql-1 mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" aegis_so
 cd <部署目录>
 git pull
 python3 scripts/diag_patrol_timeout.py
-# 已改过 admin 口令（默认尝试 .env 的 BOOTSTRAP_ADMIN_PASSWORD）：
+# 已改过 admin 口令（默认尝试 .env 的 BOOTSTRAP_ADMIN_PASSWORD，通常只是首次初始口令）：
 DIAG_PASSWORD='当前 admin 口令' python3 scripts/diag_patrol_timeout.py
 # 入口端口不是 8080：--base http://127.0.0.1:8080
 ```
@@ -497,13 +497,15 @@ DIAG_PASSWORD='当前 admin 口令' python3 scripts/diag_patrol_timeout.py
 脚本做的事：
 
 - 经前端入口（nginx）逐个实测 `/dashboard`（等 30s 缓存自然过期测一次冷重建，再测一次热缓存）、
+  行为分析 `/lba/login/overview` 与 `/lba/login/anomaly-users`（首页内嵌同一计算）、
   巡检页首屏串行/并发、首帧后异步加载并发、历史候选 24h/2h/3d/7d、封禁分层、单个 IP 历史；
 - 采集 `healthz`（缓存是否 redis）、Redis 缓存键与 TTL、MySQL 变量/状态/表规模/真实行数/
   关键索引（2026-12-19 两项迁移是否已建）、`performance_schema` 测试期间慢 SQL 增量与当前
   长查询、nginx 499/5xx 与 access/error 日志、api/nginx 容器日志、容器内代码与前端构建标记、
   api 容器内直连对照；
 - 输出 `diag_timeout_report_<主机>_<时间>.txt`（仓库根目录，已 gitignore），开头「先看这里：
-  自动判定」直接给出最可能原因；把整个 txt 发回即可（不含口令 / token）。
+  自动判定」直接给出最可能原因；nginx 499 按路径附首次/最近发生时间（北京时间，区分旧告警
+  与本次超时）；把整个 txt 发回即可（不含口令 / token）。
 
 > 宿主机没有 python3 时，在部署目录用后端容器运行（只测 api:8000，测不到 nginx）：
 > `docker compose exec -T -e DIAG_PASSWORD='口令' api python /app/scripts/diag_patrol_timeout.py --no-docker --base http://127.0.0.1:8000`

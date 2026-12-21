@@ -43,7 +43,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection, HTTPSConnection
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -392,7 +392,8 @@ def run_http_suite(ctx: dict) -> None:
     token = ldata.get("access_token") or ldata.get("token")
     if not token:
         login["ok"] = False
-        login["summary"] = "登录失败：可 --password 或 DIAG_PASSWORD 提供当前口令后重跑（只读）"
+        login["summary"] = ("登录失败：若已改过口令，用 --password 或 DIAG_PASSWORD "
+                            "传当前登录口令后重跑（只读）")
         return
     ctx["token"] = token
     login["summary"] = f"role={ldata.get('role_code') or ldata.get('role') or '-'}"
@@ -415,6 +416,13 @@ def run_http_suite(ctx: dict) -> None:
     rec("首页大盘", "首次打开（缓存过期后重建）", "GET", "/api/v1/dashboard")
     time.sleep(0.3)
     rec("首页大盘", "再次打开（30s 缓存命中）", "GET", "/api/v1/dashboard")
+
+    # --- 行为分析（LBA）：首页 /dashboard 内嵌调用同一个 lba.login_overview，
+    #     历史 nginx 499 也大量集中在 lba 两个接口；单独实测便于定位 ---
+    rec("行为分析(LBA)", "登录概览 24h（首页内嵌同一计算）", "GET",
+        "/api/v1/lba/login/overview?range=24h")
+    rec("行为分析(LBA)", "异常用户 24h", "GET",
+        "/api/v1/lba/login/anomaly-users?range=24h&page=1&page_size=20")
 
     # --- 巡检页首屏（逐条串行，识别单个慢接口）---
     latest = rec("巡检页首屏", "最近一轮轻量头", "GET", "/api/v1/patrols/latest?candidates=false")
@@ -566,7 +574,8 @@ def redis_snapshot(docker: Docker) -> dict:
 
 def collect_nginx(docker: Docker) -> dict:
     data = {"access_total": 0, "counts": {}, "api_status": {}, "top_499": [],
-            "recent_499": [], "recent_api": [], "error_lines": [], "err": ""}
+            "top_499_time": {}, "recent_499": [], "recent_api": [],
+            "error_lines": [], "err": ""}
     if not docker.available:
         data["err"] = docker.reason
         return data
@@ -576,8 +585,10 @@ def collect_nginx(docker: Docker) -> dict:
     lines = (cp.out or "").splitlines()
     data["access_total"] = len(lines)
     rx = re.compile(r'"([A-Z]+) (\S+) HTTP/[^"]+" (\d{3}) ')
+    ts_rx = re.compile(r"\[(\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4})\]")
     counts: dict[str, int] = {}
     top: dict[str, int] = {}
+    top_499_time: dict[str, dict[str, str]] = {}
     api_status: dict[str, int] = {}
     recent_499: list[str] = []
     recent_api: list[str] = []
@@ -590,15 +601,29 @@ def collect_nginx(docker: Docker) -> dict:
             counts[status] = counts.get(status, 0) + 1
         base_path = path.split("?")[0]
         if "/api/v1/dashboard" in base_path or "/api/v1/patrols" in base_path \
-                or "/api/v1/ioc/stats/ban-layers" in base_path:
+                or "/api/v1/ioc/stats/ban-layers" in base_path \
+                or "/api/v1/lba/login" in base_path:
             api_status[status] = api_status.get(status, 0) + 1
             recent_api.append(ln[:260])
         if status == "499":
             top[base_path] = top.get(base_path, 0) + 1
+            m_ts = ts_rx.search(ln)
+            if m_ts:
+                try:
+                    stamp = datetime.strptime(
+                        m_ts.group(1), "%d/%b/%Y:%H:%M:%S %z"
+                    ).astimezone(timezone(timedelta(hours=8))).strftime("%m-%d %H:%M")
+                    slot = top_499_time.setdefault(base_path, {"first": "", "last": ""})
+                    if not slot["first"]:
+                        slot["first"] = stamp
+                    slot["last"] = stamp
+                except ValueError:
+                    pass
             recent_499.append(ln[:260])
     data["counts"] = counts
     data["api_status"] = api_status
     data["top_499"] = sorted(top.items(), key=lambda kv: -kv[1])[:8]
+    data["top_499_time"] = top_499_time
     data["recent_499"] = recent_499[-8:]
     data["recent_api"] = recent_api[-8:]
     cp = docker.svc_exec("nginx", ["sh", "-c",
@@ -867,7 +892,8 @@ def compute_findings(ctx: dict) -> list[str]:
                        f"（nginx / api 容器）；地址无误则用 --password 提供当前 admin 口令重跑。")
         else:
             out.append(f"[!!] 管理员登录失败（{reason[:100]}）：业务接口未实测；"
-                       f"请用 --password 或 DIAG_PASSWORD 提供当前 admin 口令后重跑。")
+                       f".env 的 BOOTSTRAP_ADMIN_PASSWORD 通常只是首次启动初始口令，改过即失效；"
+                       f"请用 --password '当前登录口令' 或 DIAG_PASSWORD 重跑。")
 
     dash = [r for r in res if r.get("path") == "/api/v1/dashboard"]
     if dash:
@@ -892,6 +918,16 @@ def compute_findings(ctx: dict) -> list[str]:
                 out.append(f"[慢] 首页命中 30s 缓存也要 {_secs(hot.get('elapsed_ms'))}，偏慢（正常应为几十~几百 ms）。")
             else:
                 out.append(f"[OK] 首页 30s 缓存命中时 {hot.get('elapsed_ms')}ms。")
+
+    lba = [r for r in res if str(r.get("group", "")) == "行为分析(LBA)"]
+    if lba:
+        bad_lba = [r for r in lba if r.get("timed_out") or r.get("elapsed_ms", 0) > 15000]
+        for r in bad_lba[:2]:
+            out.append(f"[!!] 行为分析接口 {r['label']} 耗时 {_secs(r.get('elapsed_ms'))}（>15s）："
+                       f"首页 /dashboard 内嵌同一个 lba.login_overview，冷缓存会一起拖慢首页。")
+        if not bad_lba:
+            worst = max(lba, key=lambda r: r.get("elapsed_ms", 0))
+            out.append(f"[OK] 行为分析接口实测最慢 {worst.get('elapsed_ms')}ms（{worst.get('label')}）。")
 
     patrol_groups = ("巡检页", "首屏并发", "首帧后", "历史候选", "封禁分层", "其它接口")
     patrol = [r for r in res if str(r.get("group", "")).startswith(patrol_groups)]
@@ -972,13 +1008,17 @@ def compute_findings(ctx: dict) -> list[str]:
     ng = ctx.get("nginx") or {}
     counts = ng.get("counts") or {}
     if counts.get("499"):
+        tmap = ng.get("top_499_time") or {}
+        detail = []
+        for p, n in (ng.get("top_499") or [])[:4]:
+            last_seen = (tmap.get(p) or {}).get("last", "")
+            detail.append(f"{p}×{n}" + (f"（最近 {last_seen}）" if last_seen else ""))
         out.append(f"[!!] nginx 最近 {ng.get('access_total', 0)} 条访问日志有 {counts['499']} 条 499"
-                   f"（浏览器主动断开，通常就是前端 15s/30s 超时）：" +
-                   "；".join(f"{p}×{n}" for p, n in (ng.get("top_499") or [])[:4]))
+                   f"（浏览器主动断开，通常就是前端 15s/30s/60s 超时）：" + "；".join(detail))
     if ng.get("api_status"):
         bad = {k: v for k, v in ng["api_status"].items() if k in ("499", "500", "502", "503", "504")}
         if bad:
-            out.append(f"[i] nginx 中 /dashboard、/patrols、ban-layers 的状态分布："
+            out.append(f"[i] nginx 中 /dashboard、/patrols、ban-layers、lba/login 的状态分布："
                        f"{ng['api_status']}")
 
     # 部署是否对齐
@@ -1100,7 +1140,7 @@ def build_report(ctx: dict, meta: dict, git: dict, out_path: Path) -> str:
 
     # 4 HTTP
     add("【4. HTTP 接口实测（经前端入口，与浏览器同一路径）】")
-    add("  说明：耗时=完整响应耗时；首字节=收到响应头耗时；首页接口前端超时 15s，巡检接口 30s。")
+    add("  说明：耗时=完整响应耗时；首字节=收到响应头耗时；首页接口前端超时 15s，巡检接口 30s，行为分析 60s。")
     if ctx.get("results"):
         render_http_rows(lines, ctx["results"])
     else:
@@ -1220,9 +1260,16 @@ def build_report(ctx: dict, meta: dict, git: dict, out_path: Path) -> str:
             add(f"  nginx 日志未检查：{ng['err']}")
         else:
             add(f"  nginx access 最近 {ng.get('access_total', 0)} 行：4xx/5xx 状态统计 {ng.get('counts') or '{}'}；"
-                f"/dashboard、/patrols、ban-layers 状态分布 {ng.get('api_status') or '{}'}")
+                f"/dashboard、/patrols、ban-layers、lba/login 状态分布 {ng.get('api_status') or '{}'}")
             if ng.get("top_499"):
-                add("  499 按路径：" + "；".join(f"{p}×{n}" for p, n in ng["top_499"]))
+                tmap = ng.get("top_499_time") or {}
+                parts = []
+                for p, n in ng["top_499"]:
+                    tm = tmap.get(p) or {}
+                    span = (f"（{tm['first']} ~ {tm['last']}）"
+                            if tm.get("first") and tm.get("last") else "")
+                    parts.append(f"{p}×{n}{span}")
+                add("  499 按路径（次数；发生时段，北京时间）：" + "；".join(parts))
             for ln in ng.get("recent_499") or []:
                 add("  [499] " + ln)
             if ng.get("recent_api"):
@@ -1263,7 +1310,7 @@ def build_report(ctx: dict, meta: dict, git: dict, out_path: Path) -> str:
     # 11 说明
     add("【11. 说明与发回方式】")
     add("  - 本脚本只读：不触发巡检、不写库/Redis、不改设备；HTTP 仅 GET 与登录 POST。")
-    add("  - 首页 /dashboard 使用前端 axios 默认 15s；巡检接口单独放宽到 30s（手动执行巡检 120s）。")
+    add("  - 首页 /dashboard 使用前端 axios 默认 15s；巡检接口 30s（手动执行巡检 120s）；行为分析 60s。")
     add("  - 报告路径：" + str(out_path))
     add("  - 把整个 txt 文件原样发回即可（不含口令 / token / 业务敏感明细）。")
     if ctx.get("notes"):

@@ -134,6 +134,33 @@ def test_ok_when_data_landed(db):
     assert st["data_last_bucket"]
 
 
+def test_latest_bucket_and_last_active_come_from_independent_lookups(db):
+    """MAX(bucket) / MAX(last_active) 分开查：最大值可以来自不同行。
+
+    回归 2026-12-21 现场慢 SQL：两列写进一条 SELECT MAX(...) 导致大表全表扫描。
+    """
+    _state(db, last_fetched=2, last_users=2)
+    old_bucket = NOW - timedelta(hours=5)
+    new_bucket = NOW - timedelta(hours=1)
+    old_last = NOW - timedelta(hours=4)
+    new_last = NOW - timedelta(minutes=2)
+    _hour(db, "u_old", bucket=old_bucket, last_active=old_last)
+    # 新桶这一行的 last_active 故意更早：两列的最大值分别来自不同行
+    _hour(db, "u_new", bucket=new_bucket, last_active=old_last - timedelta(hours=1))
+    st = lba_collector.collect_status(db, light=True)
+    assert st["data_last_bucket"] == lba._fmt(new_bucket)
+    assert st["data_last_seen"] == lba._fmt(old_last)
+    assert st["rows"] == -1
+
+
+def test_non_light_count_uses_primary_key_count(db):
+    _state(db, last_fetched=2, last_users=2)
+    _hour(db, "u1")
+    _hour(db, "u2", bucket=NOW - timedelta(hours=2))
+    st = lba_collector.collect_status(db)
+    assert st["rows"] == 2
+
+
 def test_light_skips_count_but_keeps_verdict(db):
     _state(db, last_fetched=5, last_users=1)
     _hour(db)

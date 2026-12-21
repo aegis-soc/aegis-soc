@@ -639,3 +639,28 @@ docker compose exec -T mysql sh -c \
 去重靠每行 `event_keys`（`时间|身份|方法|URL|IP|状态码`），重叠窗口重复合并不会
 虚增 `requests`。**不要**回退到比 Graylog 保留期更早的时间——取不到的日志会让
 每轮都空转，水位反而被 `max(start, end-2min)` 推回去。
+
+---
+
+## 18. 采集状态查询全表扫描修复（2026-12-21 现场 timeout 诊断）
+
+### 18.1 问题
+
+现场诊断报告显示 `lba_user_hourly` 已增长到 23 万行 / 6.8GB，`performance_schema` 中最慢单次
+语句为 8.5s：`SELECT MAX(bucket), MAX(last_active) FROM lba_user_hourly`。`bucket` 与
+`last_active` 分属两个索引，写在同一条 SQL 里时 MySQL 无法各用各的索引，只能扫描整张表。
+
+`collect_status(light=True)` 被 `lba.login_overview` 的 `window_desc.collect` 每次冷缓存调用，
+而首页 `/dashboard` 每次 30s 缓存重建都会内嵌调用 `lba.login_overview`：一旦 LBA 的 120s 缓存
+同时过期，首页冷重建就会带上这 8.5s 全表扫描（再叠加候选用户画像/全局统计），顶到前端
+15s 超时；失败请求仍在后端占着 MySQL，导致同时间段打开的日志巡检页也跟着变慢/超时。
+
+### 18.2 修复
+
+- `lba_collector.collect_status` 拆成两条查询：
+  `ORDER BY bucket DESC LIMIT 1`（走 `idx_lba_user_hour_bucket`）与
+  `ORDER BY last_active DESC LIMIT 1`（走 `idx_lba_user_hour_last_active`），各自 O(log n)。
+- 非 light 的采集状态页计数改为主键 `COUNT(id)`，不再 `Query(Model).count()` 包全列子查询。
+- `light=True` 仍然跳过全表计数，概览接口响应字段不变。
+- 回归：`backend/tests/test_lba_collect_status.py` 新增两列最大值来自不同行、非 light 计数用例。
+- 现场诊断脚本 `scripts/diag_patrol_timeout.py` 增测 LBA 两个接口，并对 nginx 499 附带最近发生时间。
