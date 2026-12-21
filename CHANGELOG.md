@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+### 诊断脚本
+- **首页 / 日志巡检 timeout 现场诊断脚本** `scripts/diag_patrol_timeout.py`（仅标准库、只读）：
+  在部署机一次跑完经 nginx 的 `/dashboard`（等 30s 缓存自然过期测冷重建 + 热缓存对照）、
+  巡检页首屏串行/并发、首帧后异步加载并发、历史候选 24h/2h/3d/7d、封禁分层等接口耗时；
+  同步采集 `healthz`（缓存是否 redis）、Redis 缓存键/TTL、MySQL 变量/状态/表规模/真实行数/
+  关键索引（2026-12-19 两项迁移是否生效）、`performance_schema` 测试期间慢 SQL 增量、
+  当前长查询、nginx 499/5xx 与 access/error 日志、api/nginx 容器日志、容器内代码与前端
+  构建标记、api 容器内直连对照，并自动给出「先看这里」判定；输出
+  `diag_timeout_report_<主机>_<时间>.txt`（已 gitignore，不含口令/token）。文档同步
+  `docs/user-manual.md` §7.4/§7.6。
+
 ### 新功能
 - **日志巡检「规则白名单」全局管理弹窗**：巡检页右上新增「规则白名单」按钮，集中列出全部
   规则加白记录（IP / 规则名 / 备注 / 加白人 / 加白时间），支持按 IP 模糊与规则筛选；有
