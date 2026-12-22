@@ -320,7 +320,9 @@ JSON 覆盖全部 20 条 IP 规则 + 4 条账号规则：每条规则 `enabled` 
 
 **噪音路径统一忽略**：任意目录下的 `favicon.ico` / `robots.txt`（按路径末段匹配，`/xx/favicon.ico`
 也算）不计入任何 URL 规则——认证重定向路径数、探测器归类、目录爆破、数据库面板、WebShell、
-强特征与候选样本都不含它们；但 query 里的攻击特征仍照常归类/判载荷（如
+强特征与候选样本都不含它们；账号维度同样跳过：`acct_auth_burst` 不计这些路径的认证重定向
+次数、`ip_multi_account` 不计这些路径带来的账号，避免浏览器自动请求把账号顶成「认证爆发」；
+但 query 里的攻击特征仍照常归类/判载荷（如
 `/favicon.ico?s=/index/\think\app/invokefunction`）。仍**不排除** `.js` / `.css` / `.png`
 （AI 扫描器会主动抓取并扫描 js 文件）。
 
@@ -471,7 +473,7 @@ IIS + classic ASP.NET 的未授权 RCE（CVSS 9.8，2026-12 已公开 PoC、列�
 |---|---|---|---|
 | `acct_multi_ip` | 账号多地登录 | 同账号 ≥ 3 个不同源 IP/窗口 | 3 |
 | `acct_multi_ua` | 账号多设备 | 同账号 ≥ 3 个不同 UA/窗口 | 2 |
-| `acct_auth_burst` | 账号认证爆发 | 同账号 `redirect_auth` ≥ 10 次/窗口 | 3 |
+| `acct_auth_burst` | 账号认证爆发 | 同账号 `redirect_auth` ≥ 10 次/窗口（任意路径下的 `favicon.ico` / `robots.txt` 自动请求不计） | 3 |
 | `acct_cross_domain` | 账号跨域访问 | 同账号 ≥ 8 个不同目标域/窗口（正常员工也开多个应用，阈值放宽） | 2 |
 
 输出在 `summary.accounts`（前 20 条，`account_total` 给全量），每条带

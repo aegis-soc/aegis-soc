@@ -297,7 +297,7 @@ RULES: dict[str, tuple[str, int, str]] = {
 ACCOUNT_RULES: dict[str, tuple[str, int, str]] = {
     "acct_multi_ip": ("账号多地登录", 3, "同账号窗口内来自多个源 IP，疑似账号共享或已被盗用"),
     "acct_multi_ua": ("账号多设备", 2, "同账号窗口内多个 User-Agent，疑似会话劫持或多处登录"),
-    "acct_auth_burst": ("账号认证爆发", 3, "同账号认证重定向次数超过阈值，疑似密码爆破"),
+    "acct_auth_burst": ("账号认证爆发", 3, "同账号认证重定向次数超过阈值，疑似密码爆破；任意路径下的 favicon.ico / robots.txt 自动请求不计"),
     "acct_cross_domain": ("账号跨域访问", 2, "同账号访问多个目标域，疑似越权横向"),
 }
 
@@ -377,6 +377,12 @@ SCAN_IGNORE_NAMES = frozenset({"favicon.ico", "robots.txt"})
 def _is_scan_ignored(path: str) -> bool:
     """URL 扫描的噪音路径：路径末段是 favicon.ico / robots.txt（任意目录）。"""
     return path.rsplit("/", 1)[-1] in SCAN_IGNORE_NAMES
+
+
+def _is_ignored_url(url: str) -> bool:
+    """日志里的原始 URL 是否属于噪音路径（先归一路径再按末段判断）。"""
+    path = url_probe.normalize_path(url)
+    return bool(path) and _is_scan_ignored(path)
 
 # ---- IPS 告警未阻断 / WAF 放行：判「铺开了多大」，不判「响了一声」----
 # 为什么要这样判（2026-12-12 实测反馈）：IPS / WAF 的「仅告警、未阻断」本身
@@ -1663,6 +1669,11 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
             # 「源 IP → 账号集合」供撞库判定；账号研判在 build_account_findings。
             if scan is not None:
                 scan["access"] += 1
+            if _is_ignored_url(url_value):
+                # 浏览器/爬虫自动请求的 favicon.ico / robots.txt 不是一次主动访问：
+                # 不进源 IP 的账号集合（否则同出口多人会被凑成「多账号」），
+                # 也不进账号规则（build_account_findings 同样跳过）。
+                continue
             stat = access_ip.get(ip)
             if stat is None:
                 stat = access_ip[ip] = {
@@ -1986,11 +1997,20 @@ def build_account_findings(items: list[dict[str, Any]], window_end: datetime,
     bucket: dict[str, AccountFinding] = {}
     total = 0
     anonymous = 0
+    ignored = 0
     for record in items:
         stream = str(record.get("_stream") or record.get("stream") or "").upper()
         if _nature_of_stream(stream, natures) != "access":
             continue
         total += 1
+        url_value = str(_first(record, FIELD_ALIASES["url"]) or "").strip()
+        if _is_ignored_url(url_value):
+            # favicon.ico / robots.txt 的自动请求不是一次主动访问：不计认证
+            # 重定向次数（acct_auth_burst）、域名 / IP / UA 与访问量，避免被
+            # 顶成「认证爆发」。仍计入 records（访问类日志总数），只另记
+            # ignored_records 供口径核对。
+            ignored += 1
+            continue
         account = str(_first(record, FIELD_ALIASES["username"]) or "").strip()
         if not account:
             anonymous += 1
@@ -2008,7 +2028,6 @@ def build_account_findings(items: list[dict[str, Any]], window_end: datetime,
         ua = str(_first(record, FIELD_ALIASES["ua_raw"]) or "").strip()
         if ua:
             finding.uas.add(ua[:200])
-        url_value = str(_first(record, FIELD_ALIASES["url"]) or "").strip()
         domain = str(_first(record, FIELD_ALIASES["domain"]) or "").strip().lower()
         if not domain and url_value:      # dst_domain 缺失时从 URL 派生
             domain = (urllib.parse.urlparse(url_value).hostname or "").lower()
@@ -2048,6 +2067,7 @@ def build_account_findings(items: list[dict[str, Any]], window_end: datetime,
         "records": total,
         "accounts": len(bucket),
         "anonymous_records": anonymous,
+        "ignored_records": ignored,
         "findings": len(findings),
     }
     return findings[:ACCOUNT_MAX_FINDINGS], stats

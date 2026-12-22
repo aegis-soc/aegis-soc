@@ -184,3 +184,45 @@ def test_existing_url_rules_still_fire_alongside(client):
     candidate = _scan([_rec(p) for p in paths])[IP]
     assert candidate.rule_counts["scan_dir_bruteforce"] == 6
     assert candidate.rule_counts["auth_redirect_scan"] == 6
+
+
+# ---------------------------------------------------------------- 账号维度噪音路径
+def _access(url: str, *, user: str = "emp-1", ip: str = IP,
+            rtype: str = "redirect_auth", domain: str = "app.example.com") -> dict:
+    return {"_stream": "ZTNA", "src_ip": ip, "username": user,
+            "url": url, "l7_app_request_type": rtype,
+            "dst_domain": domain, "severity": 2}
+
+
+def test_account_auth_burst_ignores_favicon_and_robots(client):
+    """同账号 58 次 redirect_auth 全是 /admin-app/favicon.ico 等噪音路径：不判认证爆发。"""
+    now = utcnow()
+    urls = ("/admin-app/favicon.ico",
+            "https://app.example.com/Admin-App/favicon.ico?ver=2",
+            "/admin-app/robots.txt")
+    items = [_access(urls[i % len(urls)]) for i in range(58)]
+    findings, stats = patrol.build_account_findings(items, now)
+    assert findings == []
+    assert stats["records"] == 58          # 访问类日志总数仍计
+    assert stats["ignored_records"] == 58  # 但全部标为噪音，不计账号统计
+    assert stats["accounts"] == 0
+
+    # 真实 redirect_auth 照常计入：58 条噪音 + 12 条真实 = 12 次，不是 70 次
+    mixed = items + [_access(f"/app/page{i}") for i in range(12)]
+    findings, stats = patrol.build_account_findings(mixed, now)
+    assert findings[0].rule_counts["acct_auth_burst"] == 12
+    assert findings[0].hits == 12
+    assert stats["ignored_records"] == 58
+
+
+def test_ip_multi_account_ignores_noise_paths(client):
+    """同出口 6 个账号各请求 favicon 不算撞库；5 个账号真实访问才算。"""
+    noise = [_access("/admin-app/favicon.ico", user=f"u{i}", rtype="access")
+             for i in range(6)]
+    candidates, _ = patrol.build_candidates(noise, utcnow())
+    assert candidates == []
+
+    mixed = noise + [_access("/app/index", user=f"u{i}", rtype="access")
+                     for i in range(5)]
+    candidates, _ = patrol.build_candidates(mixed, utcnow())
+    assert candidates[0].rule_counts["ip_multi_account"] == 5

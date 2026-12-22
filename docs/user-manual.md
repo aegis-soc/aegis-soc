@@ -272,6 +272,7 @@ stream_id 与现有零信任流相同。保存后，公网源 IP 持续产生 `r
 （`auth_redirect_scan`，规则说明里可见）进「可封禁」候选；命中敏感路径/载荷/高频等既有规则
 同样生效，可单 IP 一键封禁；私网源不会进候选。任意目录下的 `favicon.ico` / `robots.txt`（如 `/xx/favicon.ico`）
 作为噪音路径对所有 URL 扫描规则统一不计（认证重定向路径数、探测器归类、目录爆破、面板、WebShell、强特征与候选样本），
+账号维度也不计（`acct_auth_burst` 不计这些路径的认证重定向次数、`ip_multi_account` 不计这些路径带来的账号），
 但 query 里的攻击特征照常判定；`.js` / `.css` / `.png` 不排除。
 匿名访问（`anonymous_access`）不建议混入这条流，避免普通匿名访问触发高频误报。
 

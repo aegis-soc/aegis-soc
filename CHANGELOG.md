@@ -5,6 +5,15 @@
 ## [Unreleased]
 
 ### 修复
+- **账号认证爆发把 `favicon.ico` / `robots.txt` 自动请求算成认证尝试**：`/admin-app/favicon.ico`
+  这类噪音路径在 IP 侧 URL 扫描规则已忽略，但访问类账号规则 `acct_auth_burst` 仍按
+  `redirect_auth` 逐条计数，浏览器自动请求反复 302 即可把同账号顶成「认证爆发」（如 58 次）。
+  现 `build_account_findings` 与 `build_candidates` 的访问类分支统一用 `_is_ignored_url`
+  （先归一化再按路径末段匹配）跳过噪音路径：不计认证重定向/访问量/IP/UA/域名，
+  `ip_multi_account` 也不把它们计入账号集合；`account_stats` 新增 `ignored_records` 供口径核对
+  （`records` 仍为访问类日志总数，不影响告警类条数拆分）。回归
+  `tests/test_patrol_auth_redirect.py` 新增 2 项，文档同步 `docs/graylog-patrol.md` §4.1、
+  `docs/user-manual.md` §3.3、`docs/design.md`。
 - **全量搜索所有流「取回 0 / 命中 0」**：两个原因叠加——① MCP 工具级 `isError` 被
   `parse_tool_result` 当普通文本解析成空记录，参数越界/列被拒时全部流静默显示取回 0；
   ② 上一版整窗单次查询传 `limit=20000`、`range_seconds=7d`，超出真机服务端允许范围即
