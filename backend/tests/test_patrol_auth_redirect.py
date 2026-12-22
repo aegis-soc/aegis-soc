@@ -279,3 +279,23 @@ def test_non_redirect_alert_on_favicon_still_counts(client):
     candidate = _scan(items)[IP]
     assert candidate.hits == 55
     assert "high_freq" in candidate.rule_counts
+
+
+def test_noise_redirect_detected_by_preauth_stream_when_rtype_missing(client):
+    """日志没返回 request_type 列时，ztna+告警类认证前流仍按噪音重定向处理。"""
+    items = [{"_stream": "ZTNA-AUTH", "src_ip": IP, "severity": 3,
+              "url": "/admin-app/favicon.ico"} for _ in range(58)]
+    # 未传 preauth_streams：缺列无法确认认证重定向，按普通告警算高频（旧行为）
+    found = _scan(items)
+    assert found[IP].rule_counts.get("high_freq") is not None
+
+    scan = patrol.empty_scan_stat()
+    found = _scan(items, scan=scan,
+                  preauth_streams=patrol._preauth_stream_names([{
+                      "name": "ZTNA-AUTH", "source_code": "ztna",
+                      "log_nature": "alert"}]))
+    assert found == {}
+    assert scan["noise_redirect"] == 58 and scan["alert"] == 0
+    # 名字/类型不匹配的普通告警流不受影响
+    found = _scan(items, preauth_streams={"OTHER"})
+    assert "high_freq" in found[IP].rule_counts

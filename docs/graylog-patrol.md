@@ -322,8 +322,9 @@ JSON 覆盖全部 20 条 IP 规则 + 4 条账号规则：每条规则 `enabled` 
 也算）不计入任何 URL 规则——认证重定向路径数、探测器归类、目录爆破、数据库面板、WebShell、
 强特征与候选样本都不含它们。**认证重定向告警类流（如 ZTNA-AUTH）里的这类日志整条不算告警**：
 不计频次（`high_freq`）、跨流（`multi_stream`）、样本与跨窗留痕，也不进扫描量（移入
-`scan.noise_redirect` 单列，页面执行日志显示「忽略认证重定向噪音 N 条」）；非 `redirect_auth`
-的 WAF/IPS 告警（如对 favicon 的告警）照常计数。账号维度同样跳过：`acct_auth_burst` 不计
+`scan.noise_redirect` 单列，页面执行日志显示「忽略认证重定向噪音 N 条」）；日志未返回
+`request_type` 列时按「零信任（`source_code=ztna`）+ 告警类」认证前流兜底识别。非
+`redirect_auth` 的 WAF/IPS 告警（如对 favicon 的告警）照常计数。账号维度同样跳过：`acct_auth_burst` 不计
 这些路径的认证重定向次数、`ip_multi_account` 不计这些路径带来的账号，避免浏览器自动请求
 把账号顶成「认证爆发」；但 query 里的攻击特征仍照常归类/判载荷（如
 `/favicon.ico?s=/index/\think\app/invokefunction`），`redirect_auth` 噪音日志带攻击 query

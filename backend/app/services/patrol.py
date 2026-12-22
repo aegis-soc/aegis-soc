@@ -385,18 +385,38 @@ def _is_ignored_url(url: str) -> bool:
     return bool(path) and _is_scan_ignored(path)
 
 
-def _is_noise_redirect(record: dict[str, Any], url_value: str) -> bool:
+def _is_noise_redirect(record: dict[str, Any], url_value: str,
+                       preauth_streams: set[str] | None = None) -> bool:
     """告警类流里的认证重定向噪音日志（favicon.ico / robots.txt 自动请求）。
 
     零信任认证前流（ZTNA-AUTH 等）配置为告警类时，每条未认证请求都会产生一条
     ``redirect_auth`` 日志；浏览器的 favicon / 爬虫的 robots 自动请求重复下发
     就能把同一 IP 顶到 ``high_freq``（如 58 次），却没有任何攻击意义。
     这类记录不计入告警频次 / 跨流 / 样本 / 留痕，仅保留 query 攻击特征判定。
+
+    认证类型的判定：日志带 ``request_type`` 列时以值为准（``redirect_auth``）；
+    该列未被请求/缺失时，若记录来自「ztna + 告警类」认证前流，同样按认证重定向
+    处理——不能因为少取一列就把噪音全放回高频规则。
     """
     if not url_value or not _is_ignored_url(url_value):
         return False
-    return (str(_first(record, FIELD_ALIASES["request_type"]) or "").strip().lower()
-            == "redirect_auth")
+    rtype = str(_first(record, FIELD_ALIASES["request_type"]) or "").strip().lower()
+    if rtype:
+        return rtype == "redirect_auth"
+    if not preauth_streams:
+        return False
+    stream = str(record.get("_stream") or record.get("stream") or "").upper()
+    return stream in preauth_streams
+
+
+def _preauth_stream_names(streams: list[dict[str, Any]]) -> set[str]:
+    """「零信任 + 告警类」认证前流名单（与 patrol_settings._is_preauth_ztna 同口径）。"""
+    return {
+        str(s.get("name") or "").upper()
+        for s in streams or []
+        if str(s.get("source_code") or "").strip().lower() == "ztna"
+        and str(s.get("log_nature") or "").strip().lower() == "alert"
+    }
 
 # ---- IPS 告警未阻断 / WAF 放行：判「铺开了多大」，不判「响了一声」----
 # 为什么要这样判（2026-12-12 实测反馈）：IPS / WAF 的「仅告警、未阻断」本身
@@ -1559,6 +1579,7 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                      thresholds: dict[str, dict[str, int]] | None = None,
                      shape_diag: dict[str, Any] | None = None,
                      scan: dict[str, Any] | None = None,
+                     preauth_streams: set[str] | None = None,
                      ) -> tuple[list[Candidate], int]:
     """把「告警类」日志压成「IP -> 原因」；返回 (候选列表, 被忽略的非公网条数)。
 
@@ -1653,7 +1674,8 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         is_access = _nature_of_stream(stream, natures) == "access"
         # 认证重定向噪音：告警类流（如 ZTNA-AUTH）里 favicon.ico / robots.txt 的
         # 自动 302 请求。整条不计扫描量/频次/跨流/留痕，只保留 query 攻击特征。
-        noise_redirect = (not is_access) and _is_noise_redirect(record, url_value)
+        noise_redirect = (not is_access) and _is_noise_redirect(
+            record, url_value, preauth_streams)
         # CVE-2026-142748（NemesIIS）：单条即判的**漏洞利用**，必须在访问类分流
         # 之前判——零信任（访问类）里的利用请求同样要能进候选、能封。放在
         # is_access 之后 continue 的那边就永远扫不到访问类。
@@ -3620,7 +3642,8 @@ def _run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system
         candidates, ignored_non_public = build_candidates(
             records, end, action_maps=action_maps, ip_whitelist=ip_whitelist,
             verdict_cfg=verdict_cfg, proxy_stats=proxy_stats, stream_nature=natures,
-            ledger=ledger, thresholds=cfg.thresholds, shape_diag=shape_diag, scan=scan)
+            ledger=ledger, thresholds=cfg.thresholds, shape_diag=shape_diag, scan=scan,
+            preauth_streams=_preauth_stream_names(cfg.streams))
         # 访问类日志按账号研判（只提示，不产生 IP 封禁）
         account_findings, account_stats = build_account_findings(
             records, end, natures, thresholds=cfg.thresholds)
