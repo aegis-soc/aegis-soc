@@ -239,7 +239,7 @@ Graylog 原始列 → ① field_mapping(平台字段→厂商列, 页面可配)
 | slow_scan / slow_bruteforce / persistent_source | 跨窗慢速 | 24h 累计条数/轮次、1h REJECT 累计（`patrol_ip_round`） |
 | ip_multi_account | 同源多账号 | 一个源 IP 对 ≥ 5 个账号发起访问（访问类唯一 IP 侧信号） |
 
-账号维度（访问类，只提示不封 IP）：`acct_multi_ip` / `acct_multi_ua` / `acct_auth_burst` / `acct_cross_domain`；任意路径下的 `favicon.ico` / `robots.txt` 自动请求同样不参与账号统计（`acct_auth_burst` 不计认证重定向次数、`ip_multi_account` 不计账号集合）。
+账号维度（访问类，只提示不封 IP）：`acct_multi_ip` / `acct_multi_ua` / `acct_auth_burst` / `acct_cross_domain`；任意路径下的 `favicon.ico` / `robots.txt` 自动请求同样不参与账号统计（`acct_auth_burst` 不计认证重定向次数、`ip_multi_account` 不计账号集合）。告警类认证重定向流（如 ZTNA-AUTH）里这些噪音路径的 `redirect_auth` 日志整条不计频次/跨流/样本/跨窗留痕，扫描量单列 `scan.noise_redirect`；query 攻击特征照常判。
 
 **执行日志**：`patrol_run.steps`（JSON）按顺序记每一步（`{i, ms, phase, level, msg}`），
 `summary.rule_scan` 记每条规则的 `{scope, scanned, unit, hits, floor, floor_text, short, truncated}`，

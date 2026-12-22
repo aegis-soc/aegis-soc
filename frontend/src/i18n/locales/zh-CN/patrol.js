@@ -47,6 +47,7 @@ export default {
     empty: '本轮还没产生执行记录',
     chipRecords: '送入判定 {n} 条',
     chipSplit: '告警 {alert} / 访问 {access}',
+    chipNoise: '忽略认证重定向噪音 {n} 条',
     chipUrl: '带 URL 告警 {alert} / 访问 {access}',
     chipWindow: '窗口 {n} 分钟',
     chipLimit: '每流上限 {n} 条',

@@ -47,6 +47,7 @@ export default {
     empty: 'No execution record for this round yet',
     chipRecords: '{n} logs evaluated',
     chipSplit: 'alert {alert} / access {access}',
+    chipNoise: '{n} auth-redirect noise logs ignored',
     chipUrl: 'URL: alert {alert} / access {access}',
     chipWindow: 'window {n} min',
     chipLimit: 'per-stream cap {n}',

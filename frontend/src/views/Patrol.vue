@@ -1550,6 +1550,11 @@ const scanChips = computed(() => {
   chips.push(t('patrol.exec.chipSplit', {
     alert: (s.alert || 0).toLocaleString(), access: (s.access || 0).toLocaleString(),
   }))
+  // favicon.ico / robots.txt 自动 302：已从告警/URL 扫描量剔除，单列说明
+  // 「记录 N 条为何告警偏小」，避免误读成取数坏了。
+  if (s.noise_redirect) {
+    chips.push(t('patrol.exec.chipNoise', { n: s.noise_redirect.toLocaleString() }))
+  }
   // 带 URL 拆成告警/访问：URL 规则只吃告警类，访问类那部分（零信任全量日志）
   // 一条都没进过 URL 规则，混成一个数会让「扫 1,638 命中 0」误解为路径干净。
   chips.push(t('patrol.exec.chipUrl', {

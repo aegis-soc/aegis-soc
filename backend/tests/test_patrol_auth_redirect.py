@@ -226,3 +226,56 @@ def test_ip_multi_account_ignores_noise_paths(client):
                      for i in range(5)]
     candidates, _ = patrol.build_candidates(mixed, utcnow())
     assert candidates[0].rule_counts["ip_multi_account"] == 5
+
+
+# ---------------------------------------------------------------- 告警类认证重定向噪音
+def test_ztna_auth_noise_redirect_not_counted_as_high_freq(client):
+    """ZTNA-AUTH 配置为告警类：58 条 /admin-app/favicon.ico 自动 302 不触发高频/候选。
+
+    修复前这些记录虽然忽略 URL 路径，但仍计入 candidate.hits，同 IP 顶到
+    high_freq（≥50 条）就误报；现在整条不计频次、跨流、样本与跨窗留痕。
+    """
+    noise = [_rec("/admin-app/favicon.ico") for _ in range(58)]
+    assert _scan(noise) == {}
+
+    scan = patrol.empty_scan_stat()
+    assert _scan(noise, scan=scan) == {}
+    assert scan["records"] == 58
+    assert scan["alert"] == 0 and scan["with_url"] == 0   # 不进高频/URL 规则原料
+    assert scan["noise_redirect"] == 58                   # 单列供口径核对
+
+    # 混入 6 条真实 redirect_auth 路径：只按这 6 条计认证重定向扫描，
+    # hits 也只算 6 条（不是 64），样本/证据不含 favicon，也不触发 high_freq。
+    real = [_rec(f"/x8f2k{i}") for i in range(6)]
+    scan = patrol.empty_scan_stat()
+    candidate = _scan(noise + real, scan=scan)[IP]
+    assert candidate.rule_counts["auth_redirect_scan"] == 6
+    assert candidate.hits == 6
+    assert "high_freq" not in candidate.rule_counts
+    assert candidate.auth_redirect_paths == {f"/x8f2k{i}" for i in range(6)}
+    for rule in candidate.rules_payload():
+        assert all("favicon" not in e for e in rule["evidence"])
+    assert all("favicon" not in s for s in candidate.samples)
+    assert scan["alert"] == 6 and scan["noise_redirect"] == 58 and scan["auth_redirect"] == 6
+
+
+def test_ztna_auth_noise_redirect_with_attack_query_still_judged(client):
+    """噪音路径上的攻击 query 仍单条即判：强特征照常成候选，但不计高频条数。"""
+    items = [_rec("/admin-app/favicon.ico?s=/index/\\think\\app/invokefunction")
+             for _ in range(58)]
+    candidate = _scan(items)[IP]
+    assert candidate.rule_counts["scan_sensitive_file"] == 1
+    assert "high_freq" not in candidate.rule_counts
+    assert candidate.hits == 0
+    rule = next(r for r in candidate.rules_payload()
+                if r["key"] == "scan_sensitive_file")
+    assert any("favicon" in e for e in rule["evidence"])
+
+
+def test_non_redirect_alert_on_favicon_still_counts(client):
+    """WAF/IPS 对 favicon 的告警不是认证重定向噪音，照常计入高频。"""
+    items = [{"_stream": "WAF", "src_ip": IP, "action": "block", "severity": 3,
+              "url": "/admin/favicon.ico"} for _ in range(55)]
+    candidate = _scan(items)[IP]
+    assert candidate.hits == 55
+    assert "high_freq" in candidate.rule_counts

@@ -5,6 +5,15 @@
 ## [Unreleased]
 
 ### 修复
+- **告警类 ZTNA-AUTH 流的 favicon 自动 302 被算成高频访问**：ZTNA-AUTH 配置为告警类后，
+  认证前流里每次未认证请求都会产生 `redirect_auth` 日志；`/admin-app/favicon.ico` 被浏览器
+  重复请求 58 次，虽已忽略 URL 路径，仍计入 `candidate.hits`，触发 `high_freq`（≥50 条）
+  误报候选，样本全是 favicon。现 `_is_noise_redirect` 识别「噪音路径 + `redirect_auth`」的
+  告警类记录，整条不计频次/跨流/样本/跨窗留痕与 URL 路径规则（`scan.alert`/`with_url` 同步
+  剔除，新增 `scan.noise_redirect` 单列，执行日志显示「忽略认证重定向噪音 N 条」）；query
+  里的攻击特征/载荷仍单条判定；非 `redirect_auth` 的 WAF/IPS 告警照常计数。回归
+  `tests/test_patrol_auth_redirect.py` 新增 3 项，前端 `vite build` 通过，文档同步
+  `docs/graylog-patrol.md` §4、`docs/user-manual.md` §3.3、`docs/design.md`。
 - **账号认证爆发把 `favicon.ico` / `robots.txt` 自动请求算成认证尝试**：`/admin-app/favicon.ico`
   这类噪音路径在 IP 侧 URL 扫描规则已忽略，但访问类账号规则 `acct_auth_burst` 仍按
   `redirect_auth` 逐条计数，浏览器自动请求反复 302 即可把同账号顶成「认证爆发」（如 58 次）。

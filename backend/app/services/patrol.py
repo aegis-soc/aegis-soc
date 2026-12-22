@@ -384,6 +384,20 @@ def _is_ignored_url(url: str) -> bool:
     path = url_probe.normalize_path(url)
     return bool(path) and _is_scan_ignored(path)
 
+
+def _is_noise_redirect(record: dict[str, Any], url_value: str) -> bool:
+    """告警类流里的认证重定向噪音日志（favicon.ico / robots.txt 自动请求）。
+
+    零信任认证前流（ZTNA-AUTH 等）配置为告警类时，每条未认证请求都会产生一条
+    ``redirect_auth`` 日志；浏览器的 favicon / 爬虫的 robots 自动请求重复下发
+    就能把同一 IP 顶到 ``high_freq``（如 58 次），却没有任何攻击意义。
+    这类记录不计入告警频次 / 跨流 / 样本 / 留痕，仅保留 query 攻击特征判定。
+    """
+    if not url_value or not _is_ignored_url(url_value):
+        return False
+    return (str(_first(record, FIELD_ALIASES["request_type"]) or "").strip().lower()
+            == "redirect_auth")
+
 # ---- IPS 告警未阻断 / WAF 放行：判「铺开了多大」，不判「响了一声」----
 # 为什么要这样判（2026-12-12 实测反馈）：IPS / WAF 的「仅告警、未阻断」本身
 # 就是误报密集区——特征库里一条过期签名、设备策略放宽一次、HTTP 正文里恰好
@@ -606,6 +620,9 @@ def empty_scan_stat() -> dict[str, Any]:
         "with_url_alert": 0,  # 其中告警类：URL 规则真正的原料
         # redirect_auth 告警日志条数（已排除忽略的静态路径）：认证重定向扫描的原料
         "auth_redirect": 0,
+        # 被忽略的认证重定向噪音日志（favicon.ico / robots.txt 自动 302）：
+        # 不计入 alert / 高频 / 跨流，单列供核对「记录 N 条为何告警是 0」
+        "noise_redirect": 0,
         "streams": {},     # 按流分：IPS / WAF / ZTNA / NTA ...
         "skipped": {"no_ip": 0, "proxy": 0, "non_public": 0, "whitelist": 0},
         # 口径自证：窗口多长、每流上限多少、哪些流被打断——「为何只扫了 3 条」
@@ -1634,6 +1651,9 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         # 里的探针（?s=/index/\think\app）既进不了类别，也留不下证据。
         full_url = url_payload.join_url(url_value, query_value)
         is_access = _nature_of_stream(stream, natures) == "access"
+        # 认证重定向噪音：告警类流（如 ZTNA-AUTH）里 favicon.ico / robots.txt 的
+        # 自动 302 请求。整条不计扫描量/频次/跨流/留痕，只保留 query 攻击特征。
+        noise_redirect = (not is_access) and _is_noise_redirect(record, url_value)
         # CVE-2026-142748（NemesIIS）：单条即判的**漏洞利用**，必须在访问类分流
         # 之前判——零信任（访问类）里的利用请求同样要能进候选、能封。放在
         # is_access 之后 continue 的那边就永远扫不到访问类。
@@ -1656,7 +1676,7 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                 if len(candidate.exploit_hits) < 10 and all(
                         h.label != hit.label for h in candidate.exploit_hits):
                     candidate.exploit_hits.append(hit)
-        if scan is not None and (url_value or query_value):
+        if scan is not None and (url_value or query_value) and not noise_redirect:
             scan["with_url"] += 1
             # 访问类带 URL 不等于「URL 规则扫过」——它们在下面立刻 continue，
             # 一条都不会进入扫描/载荷判定。混在一起计会把 ZTNA 的全量访问日志
@@ -1691,6 +1711,29 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                 stat["accounts"].add(account)
             continue
 
+        # 认证重定向噪音日志：告警类流（如 ZTNA-AUTH）里 favicon.ico / robots.txt
+        # 的自动 302 请求不是攻击事件——不计频次（high_freq）、跨流、样本与跨窗
+        # 留痕，也不参与 URL 路径规则；只保留 query 里的攻击特征/载荷单条判定。
+        if noise_redirect:
+            if scan is not None:
+                scan["noise_redirect"] += 1
+            path = url_probe.normalize_path(url_value)
+            qcats = url_probe.classify_query(full_url)
+            strong = url_probe.strong_path(path, full_url)
+            noise_payload = url_payload.scan(url_value, query_value)
+            if qcats or strong or noise_payload:
+                candidate = bucket.get(ip)
+                if candidate is None:
+                    candidate = Candidate(ip=ip, first_seen=seen_at, last_seen=seen_at)
+                    bucket[ip] = candidate
+                candidate.scan_categories.update(qcats)
+                if strong:
+                    candidate.scan_strong.add(strong)
+                for hit in noise_payload:
+                    if len(candidate.payload_hits) < 10 and all(
+                            h.label != hit.label for h in candidate.payload_hits):
+                        candidate.payload_hits.append(hit)
+            continue
         if scan is not None:
             scan["alert"] += 1
         candidate = bucket.get(ip)
