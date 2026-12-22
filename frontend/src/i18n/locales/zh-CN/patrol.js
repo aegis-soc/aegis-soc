@@ -229,7 +229,7 @@ export default {
         domains: '域名数',
         urls: '不同 URL 数',
         hits: '窗口条数',
-        streams: '日志流数',
+        streams: '告警类流数',
         categories: '探测器类别数',
         paths: '不同路径数',
         panels: '数据库面板数',

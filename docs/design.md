@@ -227,7 +227,7 @@ Graylog 原始列 → ① field_mapping(平台字段→厂商列, 页面可配)
 | bruteforce_login | 登录爆破 | 同 IP 登录页 REJECT ≥ 10；证据同上，列登录页 URL 与目标 |
 | waf_spoofed | WAF 伪造源 IP | XFF 链尾 ≠ 直连 L3 |
 | high_freq | 高频访问 | 同 IP 日志条数 ≥ 50 |
-| multi_stream | 跨流命中 | 同 IP 出现在 ≥ 2 条告警类流 |
+| multi_stream | 跨流命中 | 同 IP 出现在 ≥ 2 条告警类流（只统计 `log_nature=alert` 的流，访问类流不计） |
 | intel_hit | 情报命中 | 情报标签/威胁分 ≥ 60 |
 | scan_sensitive_file | 敏感文件探测 | `.env` / `.git/config` / 整站备份包，单条即判 |
 | scan_multi_vector | 多向量扫描 | ≥ 3 类且含配置/备份类 |

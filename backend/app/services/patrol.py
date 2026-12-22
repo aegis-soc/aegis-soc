@@ -253,7 +253,7 @@ RULES: dict[str, tuple[str, int, str]] = {
     "bruteforce_login": ("登录爆破", 3, "同一 IP 高频访问登录页被 WAF 拒绝"),
     "waf_spoofed": ("WAF 伪造源 IP", 2, "XForwardedFor 与来源 IP 不一致，疑似伪造"),
     "high_freq": ("高频访问", 2, "窗口内同源日志条数超过阈值"),
-    "multi_stream": ("跨流命中", 2, "同一 IP 同时出现在两条以上日志流"),
+    "multi_stream": ("跨流命中", 2, "同一 IP 同时出现在两条以上告警类流（访问类流不计）"),
     "intel_hit": ("情报命中", 4, "日志字段显示威胁情报 / 网监清单命中"),
     # URL 扫描特征（IPS/WAF/态感都有 url 字段）。三条规则判的都是「形状」，
     # 不是单条路径——正常管理员会访问 /admin，运维会看 /phpinfo.php，单条命中
@@ -559,7 +559,7 @@ def _rule_threshold_text(key: str,
     if key == "high_freq":
         return f"窗口内 ≥{_rule_dim(key, 'hits', thresholds)} 条"
     if key == "multi_stream":
-        return f"同 IP 出现在 ≥{_rule_dim(key, 'streams', thresholds)} 条日志流"
+        return f"同 IP 出现在 ≥{_rule_dim(key, 'streams', thresholds)} 条告警类流"
     if key == "scan_multi_vector":
         return f"≥{_rule_dim(key, 'categories', thresholds)} 类且含配置/备份类"
     if key == "scan_dir_bruteforce":
@@ -722,7 +722,7 @@ def _rule_floor(key: str, thresholds: dict[str, dict[str, int]] | None = None
         "waf_reject": ("hits", "同源 ≥{n} 次 REJECT"),
         "bruteforce_login": ("hits", "同源登录页 REJECT ≥{n} 次"),
         "high_freq": ("hits", "同源 ≥{n} 条"),
-        "multi_stream": ("streams", "同 IP 跨 ≥{n} 条流"),
+        "multi_stream": ("streams", "同 IP 跨 ≥{n} 条告警类流"),
         "scan_multi_vector": ("categories", "≥{n} 类探测器"),
         "scan_dir_bruteforce": ("paths", "同类 ≥{n} 条不同路径"),
         "scan_db_panel": ("panels", "≥{n} 个面板产品"),
@@ -1130,6 +1130,10 @@ class Candidate:
     ip: str
     hits: int = 0           # 窗口内「告警类」日志条数（访问类不计数，见 AccountFinding）
     streams: set[str] = field(default_factory=set)
+    # 只记「告警类」流名（按 log_nature 判定）：跨流命中 multi_stream 只能用
+    # 告警类流计数。访问类流（零信任 ZTNA 主流）与告警类认证前流 ZTNA-AUTH
+    # 同源，若把访问类流也算进来，两条流凑数就会误报跨流。
+    alert_streams: set[str] = field(default_factory=set)
     rule_counts: dict[str, int] = field(default_factory=dict)
     waf_rejects: int = 0     # WAF REJECT 计数
     brute_logins: int = 0    # 登录页 REJECT 计数
@@ -1769,6 +1773,7 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         candidate.last_seen = max(candidate.last_seen or seen_at, seen_at)
         if stream:
             candidate.streams.add(stream)
+            candidate.alert_streams.add(stream)
         if rule_name and len(candidate.samples) < 3 and rule_name not in candidate.samples:
             candidate.samples.append(rule_name[:80])
 
@@ -1884,9 +1889,9 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
             candidate.add_rule("high_freq")
             candidate.note("high_freq", f"窗口内 {candidate.hits} 条 / 流 {','.join(sorted(candidate.streams))}")
         if (_rule_enabled("multi_stream", thresholds)
-                and len(candidate.streams) >= _rule_dim("multi_stream", "streams", thresholds)):
+                and len(candidate.alert_streams) >= _rule_dim("multi_stream", "streams", thresholds)):
             candidate.add_rule("multi_stream")
-            candidate.note("multi_stream", " / ".join(sorted(candidate.streams)))
+            candidate.note("multi_stream", " / ".join(sorted(candidate.alert_streams)))
         # 计数型规则：达阈值才升级，计数值写进 rule_counts 供告警详情展示
         if (_rule_enabled("waf_reject", thresholds)
                 and candidate.waf_rejects >= _rule_dim("waf_reject", "hits", thresholds)):

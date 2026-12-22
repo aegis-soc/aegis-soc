@@ -98,8 +98,9 @@ Graylog 的 Event Definition 是"已知模式"的匹配，写得再全也会漏�
    候选表出现「可封禁」，可复用现有单 IP 一键封禁。
 
 注意：告警类流不进入账号研判（`build_account_findings` 只处理访问类），巡检摘要里它的命中归
-告警类；若同时收 `anonymous_access`，普通匿名访问也会计入告警扫描/高频，建议只取
-`redirect_auth`（或另建一条低额度流单独统计）。
+告警类；跨流命中 `multi_stream` 只统计告警类流（`Candidate.alert_streams`），访问类主流
+`ZTNA` 与 `ZTNA-AUTH` 同源不算两条流；若同时收 `anonymous_access`，普通匿名访问也会计入
+告警扫描/高频，建议只取 `redirect_auth`（或另建一条低额度流单独统计）。
 
 ## 3. 处理流程
 
@@ -227,7 +228,7 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 | `bruteforce_login` | 登录爆破 | 同 IP 登录页 REJECT ≥ 10 次/窗口；证据同 `waf_reject`，列登录页 URL 与目标 | 3 |
 | `waf_spoofed` | WAF 伪造源 IP | XFF 链尾与直连 L3 不一致 | 2 |
 | `high_freq` | 高频访问 | **告警类**同源 ≥ 50 条/窗口 | 2 |
-| `multi_stream` | 跨流命中 | 同一 IP 出现在 ≥ 2 条**告警类**流 | 2 |
+| `multi_stream` | 跨流命中 | 同一 IP 出现在 ≥ 2 条**告警类**流（按 `log_nature` 判定，访问类流不计；同源 `ZTNA` 主流与 `ZTNA-AUTH` 不构成跨流） | 2 |
 | `ip_multi_account` | 同源多账号 | 一个源 IP 对 ≥ 5 个账号发起访问（撞库/账号喷洒） | 4 |
 | `intel_hit` | 情报命中 | `tags` 含 intel/netpolice/malicious 或 `ti_score ≥ 60` | 4 |
 | `scan_sensitive_file` | 敏感文件探测 | 请求 `.env` / `.git/config` / 整站备份包等正常业务不会访问的路径 | 4 |

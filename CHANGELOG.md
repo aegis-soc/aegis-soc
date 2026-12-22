@@ -5,6 +5,13 @@
 ## [Unreleased]
 
 ### 修复
+- **跨流命中 `multi_stream` 把同源访问类流也算进去**：判定原用 `candidate.streams`，
+  其中会混入访问类流（如零信任 ZTNA 主流经 `nemesiis_exploit` 单条命中或
+  `ip_multi_account` 合并带入），与告警类 `ZTNA-AUTH` 凑成 2 条流即误报跨流。现新增
+  `Candidate.alert_streams` 只收集告警类流，`multi_stream` 按它计数（访问类流仅保留在
+  展示用 `streams`）；规则说明与前端维度文案同步为「告警类流」。回归
+  `tests/test_patrol_auth_redirect.py` 新增 1 项（ZTNA 访问类 + ZTNA-AUTH 告警类不判跨流，
+  再加 WAF 告警类才命中），`tests/test_patrol*.py` 309 passed。
 - **告警类 ZTNA-AUTH 流的 favicon 自动 302 被算成高频访问**：ZTNA-AUTH 配置为告警类后，
   认证前流里每次未认证请求都会产生 `redirect_auth` 日志；`/admin-app/favicon.ico` 被浏览器
   重复请求 58 次，虽已忽略 URL 路径，仍计入 `candidate.hits`，触发 `high_freq`（≥50 条）

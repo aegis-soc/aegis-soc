@@ -299,3 +299,26 @@ def test_noise_redirect_detected_by_preauth_stream_when_rtype_missing(client):
     # 名字/类型不匹配的普通告警流不受影响
     found = _scan(items, preauth_streams={"OTHER"})
     assert "high_freq" in found[IP].rule_counts
+
+
+def test_multi_stream_only_counts_alert_streams(client):
+    """同源访问类 ZTNA + 告警类 ZTNA-AUTH 不算跨流；要两条告警类流才算。"""
+    # 访问类 ZTNA：同 IP 访问 5 个账号 → ip_multi_account，candidate.streams 会带入 ZTNA
+    items = [_rec("/app/page", stream="ZTNA", rtype="access",
+                  username=f"emp-{i}", severity=2) for i in range(5)]
+    # 告警类 ZTNA-AUTH：6 个不同 redirect_auth 路径 → auth_redirect_scan
+    items += [_rec(f"/scan{i}", stream="ZTNA-AUTH") for i in range(6)]
+    natures = {"ZTNA": "access", "ZTNA-AUTH": "alert", "WAF": "alert"}
+    cand = _scan(items, stream_nature=natures)[IP]
+    assert cand.rule_counts["auth_redirect_scan"] == 6
+    assert cand.streams == {"ZTNA", "ZTNA-AUTH"}     # 展示仍保留来源流
+    assert cand.alert_streams == {"ZTNA-AUTH"}       # 跨流只认告警类流
+    assert "multi_stream" not in cand.rule_counts
+
+    # 加上 WAF 告警类日志后有两个独立告警类流，才命中跨流
+    items.append(_rec("/waf/x", stream="WAF", rtype="", severity=3))
+    cand = _scan(items, stream_nature=natures)[IP]
+    assert cand.alert_streams == {"ZTNA-AUTH", "WAF"}
+    assert "multi_stream" in cand.rule_counts
+    rule = next(r for r in cand.rules_payload() if r["key"] == "multi_stream")
+    assert any("ZTNA-AUTH" in e and "WAF" in e for e in rule["evidence"])

@@ -229,7 +229,7 @@ export default {
         domains: 'Domains',
         urls: 'Distinct URLs',
         hits: 'Logs / window',
-        streams: 'Log streams',
+        streams: 'Alert streams',
         categories: 'Probe categories',
         paths: 'Distinct paths',
         panels: 'DB panels',
