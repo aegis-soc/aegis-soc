@@ -270,8 +270,9 @@
 必填字段填 `ts / src_ip / url / l7_app_request_type / dst_domain`（不要放 `username` 等身份列）→
 stream_id 与现有零信任流相同。保存后，公网源 IP 持续产生 `redirect_auth` 且不同 URL 路径 ≥6 时，巡检命中**认证重定向扫描**
 （`auth_redirect_scan`，规则说明里可见）进「可封禁」候选；命中敏感路径/载荷/高频等既有规则
-同样生效，可单 IP 一键封禁；私网源不会进候选。该规则忽略任意目录下的 `favicon.ico` / `robots.txt`（如 `/xx/favicon.ico`），
-不排除 `.js` / `.css` / `.png`（AI 扫描器会扫 js 文件）。
+同样生效，可单 IP 一键封禁；私网源不会进候选。任意目录下的 `favicon.ico` / `robots.txt`（如 `/xx/favicon.ico`）
+作为噪音路径对所有 URL 扫描规则统一不计（认证重定向路径数、探测器归类、目录爆破、面板、WebShell、强特征与候选样本），
+但 query 里的攻击特征照常判定；`.js` / `.css` / `.png` 不排除。
 匿名访问（`anonymous_access`）不建议混入这条流，避免普通匿名访问触发高频误报。
 
 ### 3.4 恶意域名清单（只备查）

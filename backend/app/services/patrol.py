@@ -364,17 +364,19 @@ SCAN_DB_PANELS_MIN = 2     # 不同数据库面板产品数（同一产品的子
 # 请求的原始路径；同一公网源 IP 窗口内请求多个不同路径 = 未认证下的路径爆破/
 # 扫描。现有 URL 规则都要求路径落入已知类别或强特征库，随机路径永远分类不到，
 # 必须有一条只看「路径多样性」的规则承接（2026-12-20 用户确认）。
-# 误报控制：只计入 redirect_auth 告警类日志，忽略浏览器/爬虫自动请求的
-# favicon.ico / robots.txt——按路径末段匹配，**不限根目录**（/xx/favicon.ico、
-# /static/robots.txt 这类子路径下同名文件同样忽略）；**不排除** .js / .css / .png
-# ——当前 AI 扫描器会主动抓取并扫描 js 文件，排除掉会漏掉这类扫描。
+# 误报控制：浏览器/爬虫自动请求的 favicon.ico / robots.txt 是噪音路径——
+# 按路径末段匹配，**不限根目录**（/xx/favicon.ico、/static/robots.txt 这类
+# 子路径下同名文件同样忽略）。所有 URL 扫描规则统一不计它们：认证重定向路径数、
+# 探测器类别、目录爆破路径、数据库面板、WebShell、强特征与候选样本。
+# 仍**不排除** .js / .css / .png——当前 AI 扫描器会主动抓取并扫描 js 文件，
+# 排除掉会漏掉这类扫描；query 里的攻击特征也不受忽略影响（照常归类/判载荷）。
 AUTH_REDIRECT_PATHS_MIN = 6
-AUTH_REDIRECT_IGNORE_NAMES = frozenset({"favicon.ico", "robots.txt"})
+SCAN_IGNORE_NAMES = frozenset({"favicon.ico", "robots.txt"})
 
 
-def _is_auth_redirect_ignored(path: str) -> bool:
-    """认证重定向扫描的忽略项：路径末段是 favicon.ico / robots.txt（任意目录）。"""
-    return path.rsplit("/", 1)[-1] in AUTH_REDIRECT_IGNORE_NAMES
+def _is_scan_ignored(path: str) -> bool:
+    """URL 扫描的噪音路径：路径末段是 favicon.ico / robots.txt（任意目录）。"""
+    return path.rsplit("/", 1)[-1] in SCAN_IGNORE_NAMES
 
 # ---- IPS 告警未阻断 / WAF 放行：判「铺开了多大」，不判「响了一声」----
 # 为什么要这样判（2026-12-12 实测反馈）：IPS / WAF 的「仅告警、未阻断」本身
@@ -1733,29 +1735,40 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         # 单条 /admin 不能判）。访问类流在上面的分支已 continue，不会走到这里。
         if url_value:
             path = url_probe.normalize_path(url_value)
-            # 认证重定向扫描：只认 redirect_auth 告警类日志；忽略任意目录下的
-            # favicon.ico / robots.txt，不排除 js/css/png（AI 扫描器会主动扫 js 文件）。
-            if (path and not _is_auth_redirect_ignored(path)
+            ignored = _is_scan_ignored(path)
+            # 认证重定向扫描：只认 redirect_auth 告警类日志；噪音路径不计路径数，
+            # 不排除 js/css/png（AI 扫描器会主动扫 js 文件）。
+            if (path and not ignored
                     and str(_first(record, FIELD_ALIASES["request_type"]) or ""
                             ).strip().lower() == "redirect_auth"):
                 candidate.auth_redirect_paths.add(path)
                 if scan is not None:
                     scan["auth_redirect"] += 1
-            # 归类吃拼好的串：RCE 探针的参数（?s=/index/\think\app）在 query 里，
-            # 只给路径时这条长年被漏；classify_url 自己会把 path 与 query 分开算。
-            for category in url_probe.classify_url(full_url):
-                candidate.scan_categories.add(category)
-                candidate.scan_paths.setdefault(category, set()).add(path)
-            panel = url_probe.db_panel_of(path)
-            if panel:
-                candidate.scan_db_panels.add(panel)
-            shell = url_probe.webshell_of(path)
-            if shell:
-                candidate.webshell_paths.add(shell)
-                candidate.note("webshell_access", f"{shell} · {path}")
-            strong = url_probe.strong_path(path, full_url)
-            if strong:
-                candidate.scan_strong.add(strong)
+            if ignored:
+                # 噪音路径（任意目录的 favicon.ico / robots.txt）：不归类、不记路径，
+                # 否则 /admin/favicon.ico 会被归进 admin 类、计入目录爆破与候选样本，
+                # 把浏览器/爬虫自动请求算成扫描；但 query 里的攻击特征仍要抓。
+                for category in url_probe.classify_query(full_url):
+                    candidate.scan_categories.add(category)
+                strong = url_probe.strong_path(path, full_url)
+                if strong:
+                    candidate.scan_strong.add(strong)
+            else:
+                # 归类吃拼好的串：RCE 探针的参数（?s=/index/\think\app）在 query 里，
+                # 只给路径时这条长年被漏；classify_url 自己会把 path 与 query 分开算。
+                for category in url_probe.classify_url(full_url):
+                    candidate.scan_categories.add(category)
+                    candidate.scan_paths.setdefault(category, set()).add(path)
+                panel = url_probe.db_panel_of(path)
+                if panel:
+                    candidate.scan_db_panels.add(panel)
+                shell = url_probe.webshell_of(path)
+                if shell:
+                    candidate.webshell_paths.add(shell)
+                    candidate.note("webshell_access", f"{shell} · {path}")
+                strong = url_probe.strong_path(path, full_url)
+                if strong:
+                    candidate.scan_strong.add(strong)
         # 载荷特征：与上面的「形状」判定相反——**单条即事件**。
         # 只对告警类流跑（访问类已在上面 continue），只读 URL/query，不改其他判定。
         for hit in url_payload.scan(url_value, query_value):

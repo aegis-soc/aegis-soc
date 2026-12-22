@@ -87,6 +87,23 @@ def test_nested_favicon_and_robots_are_ignored(client):
     assert candidate.rule_counts["auth_redirect_scan"] == 6
 
 
+def test_noise_paths_excluded_from_other_url_rules_and_samples(client):
+    """噪音路径不只从 auth_redirect_scan 去掉：其它 URL 规则计数/证据/样本也不含。"""
+    paths = [f"/admin/panel{i}" for i in range(6)]
+    items = ([_rec(p) for p in paths]
+             + [_rec("/admin/favicon.ico"), _rec("/admin/robots.txt")])
+    candidate = _scan(items)[IP]
+    assert candidate.rule_counts["auth_redirect_scan"] == 6
+    assert candidate.rule_counts["scan_dir_bruteforce"] == 6   # 不是 8
+    assert candidate.auth_redirect_paths == set(paths)
+    assert candidate.scan_paths == {"admin": set(paths)}
+    assert candidate.scan_categories == {"admin"}
+    for noise in ("/admin/favicon.ico", "/admin/robots.txt"):
+        assert all(noise not in s for s in candidate.samples)
+        for rule in candidate.rules_payload():
+            assert all(noise not in e for e in rule["evidence"])
+
+
 def test_js_css_png_are_counted(client):
     """AI 扫描器会主动扫 js 文件：.js / .css / .png 不能排除，仍计入不同路径。"""
     paths = ["/app.js", "/style.css", "/logo.png", "/main.js", "/x.css", "/y.png"]

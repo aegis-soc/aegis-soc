@@ -163,3 +163,28 @@ def test_normal_api_and_zip_download_are_not_scans(client):
     assert _scan(client, [_rec("/download/report.zip")]) == {}
     assert _scan(client, [_rec("/robots.txt")]) == {}
 
+
+def test_nested_favicon_and_robots_are_ignored_by_scan_rules(client):
+    """任意目录的 favicon.ico / robots.txt 是噪音路径：不归类、不计目录爆破/样本。"""
+    items = [_rec("/admin/panel0"), _rec("/admin/panel1"), _rec("/admin/panel2"),
+             _rec("/admin/panel3"), _rec("/admin/panel4"), _rec("/admin/panel5"),
+             _rec("/admin/favicon.ico"), _rec("/admin/robots.txt")]
+    candidate = _scan(client, items)[IP]
+    assert candidate.rule_counts["scan_dir_bruteforce"] == 6   # 噪音两条不计
+    assert candidate.scan_paths == {"admin": {
+        f"/admin/panel{i}" for i in range(6)}}
+    for noise in ("/admin/favicon.ico", "/admin/robots.txt"):
+        assert all(noise not in s for s in candidate.samples)
+    # 只有噪音路径时根本不进候选
+    assert _scan(client, [_rec("/admin/favicon.ico"), _rec("/admin/robots.txt")]) == {}
+
+
+def test_noise_path_with_attack_query_is_still_judged(client):
+    """favicon.ico / robots.txt 只是路径噪音：query 里的强特征仍单条即判。"""
+    candidate = _scan(client, [
+        _rec("/favicon.ico?s=/index/\\think\\app/invokefunction")])[IP]
+    assert candidate.rule_counts["scan_sensitive_file"] == 1
+    assert any("favicon.ico" in e for e in
+               next(r for r in candidate.rules_payload()
+                    if r["key"] == "scan_sensitive_file")["evidence"])
+

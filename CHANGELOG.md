@@ -5,6 +5,14 @@
 ## [Unreleased]
 
 ### 修复
+- **favicon / robots 噪音路径对全部 URL 规则生效**：`c7fb0ba` 只从 `auth_redirect_scan`
+  的路径计数里排除了 `favicon.ico` / `robots.txt`，但 `/admin/favicon.ico` 这类任意目录下
+  的同名文件仍会被 `classify_url` 归进 `admin` 类，继续计入 `scan_dir_bruteforce`
+  （目录爆破计数与证据）并出现在候选样本里，甚至顶高 `scan_multi_vector` 类别数。现统一为
+  `patrol.SCAN_IGNORE_NAMES`（按路径末段匹配，不限目录）：噪音路径不归类、不记路径、
+  不计面板/WebShell/强特征与样本；query 里的攻击特征仍照常归类与判定
+  （如 `/favicon.ico?s=/index/\think\app/invokefunction`）。回归
+  `tests/test_patrol_auth_redirect.py`、`tests/test_patrol_scan.py`。
 - **首页 / 巡检 timeout（LBA 采集状态全表扫描）**：`lba_collector.collect_status` 原先用一条
   `SELECT MAX(bucket), MAX(last_active)` 取数据水位，两列分属不同索引导致 MySQL 无法各走索引，
   在真机 6.8GB 的 `lba_user_hourly` 上单次全表扫描 8.5s；而首页 `/dashboard` 每次 30s 缓存重建

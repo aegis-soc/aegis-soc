@@ -88,8 +88,7 @@ Graylog 的 Event Definition 是"已知模式"的匹配，写得再全也会漏�
 1. 源 IP 先过 `ip_verdict` 与 `validate_ioc`：**公网源 IP 才进候选**，私网/代理源、白名单跳过；
 2. 每条日志按源 IP 计数并做 URL 扫描归类：
    - `auth_redirect_scan`：**认证重定向扫描**——`redirect_auth` 且不同 URL 路径 ≥6
-     （不要求路径落入已知类别，随机路径也抓；忽略任意目录下的 `favicon.ico` / `robots.txt`（如 `/xx/favicon.ico`），
-     不排除 `.js` / `.css` / `.png`（AI 扫描器会主动扫 js 文件））；
+     （不要求路径落入已知类别，随机路径也抓；噪音路径见下文统一说明）；
    - `scan_sensitive_file`：单条命中（`.env` / `.git` / 备份包 / 后台面板 / webshell 等）；
    - `scan_dir_bruteforce`：同一类别 ≥6 个不同路径；
    - `scan_multi_vector`：≥3 类且含配置/备份类；
@@ -234,7 +233,7 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 | `scan_sensitive_file` | 敏感文件探测 | 请求 `.env` / `.git/config` / 整站备份包等正常业务不会访问的路径 | 4 |
 | `scan_multi_vector` | 多向量扫描 | 同 IP 命中 ≥ 3 个探测器类别，且含配置或备份类 | 4 |
 | `scan_dir_bruteforce` | 目录爆破 | 同一源 IP 对同一类别探测大量不同路径 | 4 |
-| `auth_redirect_scan` | 认证重定向扫描 | 告警类 `redirect_auth` 日志同一公网源 IP 的不同 URL 路径 ≥ 6（不要求归类；忽略任意路径下的 `favicon.ico` / `robots.txt`，不排除 `.js` / `.css` / `.png`） | 4 |
+| `auth_redirect_scan` | 认证重定向扫描 | 告警类 `redirect_auth` 日志同一公网源 IP 的不同 URL 路径 ≥ 6（不要求归类；任意路径下的 `favicon.ico` / `robots.txt` 对所有 URL 扫描规则统一不计，不排除 `.js` / `.css` / `.png`） | 4 |
 | `web_attack_payload` | URL 攻击载荷 | 参数里出现 SQL 注入 / XSS / 命令执行等载荷特征，**单条即判** | 5 |
 | `webshell_access` | WebShell 访问 | 请求已知后门文件名（`shell.php` / `cmd.jsp` / `c99.php` / 根目录 `1.php`…），**单条即判** | 5 |
 | `nemesiis_exploit` | NemesIIS 漏洞利用（CVE-2026-142748） | URL 路径带 WinSxS 载具页 / VB 注入标记 / 三点穿越 / 反斜杠穿越，**单条即判**，WAF / IPS / 零信任三流共用 | 5 |
@@ -317,8 +316,13 @@ JSON 覆盖全部 20 条 IP 规则 + 4 条账号规则：每条规则 `enabled` 
 另有一条独立于 `url_probe` 分类库的**认证重定向扫描** `auth_redirect_scan`：只针对告警类
 `redirect_auth` 日志（如 `ZTNA-AUTH` 流），同一公网源 IP 窗口内请求的不同 URL 路径
 ≥ 6 即命中——未认证会话下反复被 302 到认证页且路径分散 = 路径爆破/扫描，随机路径
-（`/x8f2k1`…）也抓，不要求落进上面的类别。只忽略任意目录下的 `favicon.ico` / `robots.txt`（按路径末段匹配，`/xx/favicon.ico` 也算），
-**不排除** `.js` / `.css` / `.png`（AI 扫描器会主动抓取并扫描 js 文件）。
+（`/x8f2k1`…）也抓，不要求落进上面的类别。
+
+**噪音路径统一忽略**：任意目录下的 `favicon.ico` / `robots.txt`（按路径末段匹配，`/xx/favicon.ico`
+也算）不计入任何 URL 规则——认证重定向路径数、探测器归类、目录爆破、数据库面板、WebShell、
+强特征与候选样本都不含它们；但 query 里的攻击特征仍照常归类/判载荷（如
+`/favicon.ico?s=/index/\think\app/invokefunction`）。仍**不排除** `.js` / `.css` / `.png`
+（AI 扫描器会主动抓取并扫描 js 文件）。
 
 路径先归一化（去 query / fragment / 主机名、折叠重复斜杠、转小写、去尾斜杠），
 避免扫描器混用大小写或带 query 时把同一路径算成多个、虚构出路径多样性。

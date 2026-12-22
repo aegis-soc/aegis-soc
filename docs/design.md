@@ -233,7 +233,7 @@ Graylog 原始列 → ① field_mapping(平台字段→厂商列, 页面可配)
 | scan_multi_vector | 多向量扫描 | ≥ 3 类且含配置/备份类 |
 | scan_dir_bruteforce | 目录爆破 | 同类 ≥ 6 条不同路径 |
 | scan_db_panel | 数据库面板扫描 | ≥ 2 个不同面板产品 |
-| auth_redirect_scan | 认证重定向扫描 | 告警类 `redirect_auth`（如 `ZTNA-AUTH`）同源不同 URL 路径 ≥ 6，不要求归类；忽略任意路径下的 `favicon.ico` / `robots.txt`（如 `/xx/favicon.ico`），不排除 `.js` / `.css` / `.png` |
+| auth_redirect_scan | 认证重定向扫描 | 告警类 `redirect_auth`（如 `ZTNA-AUTH`）同源不同 URL 路径 ≥ 6，不要求归类；任意路径下的 `favicon.ico` / `robots.txt` 对所有 URL 扫描规则统一不计（不进入类别、目录爆破、面板、WebShell、强特征与样本，仅 query 攻击特征照常判），不排除 `.js` / `.css` / `.png` |
 | web_attack_payload | URL 攻击载荷 | 参数含 sqli/xss/rce 载荷特征，**单条即判**（`url_payload.py`） |
 | webshell_access | WebShell 访问 | 请求已知后门文件名（`url_probe.webshell_of`），**单条即判**；泛名只认站点根 |
 | slow_scan / slow_bruteforce / persistent_source | 跨窗慢速 | 24h 累计条数/轮次、1h REJECT 累计（`patrol_ip_round`） |
