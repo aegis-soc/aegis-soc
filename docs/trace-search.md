@@ -89,16 +89,29 @@
 
 - 范围为实时层窗口：`all` 与自定义超 30 天时只查近 30 天，并在 `window.live_capped`
   与任务 `capped` 标记。仅查已启用且 `stream_id` 非空的日志流（停用/空 stream_id 跳过；
-  一条可用流都没有时任务直接 `failed` 并给出原因）。
+  一条可用流都没有时任务直接 `failed` 并给出原因）。同一 Graylog `stream_id` 只查一次：
+  同源多流（如零信任主流 + 共用 stream_id 的 `ZTNA-AUTH`）若已有无附加 `query` 的
+  通配配置则跳过其子流，避免同一批日志按两个标签重复计入；没有通配配置时按
+  `(stream_id, query)` 去重、不同子集查询各自保留。
 - 查询拼装：按流 `field_mapping` 映射后的真实列名优先，再补平台别名；
   IP 用 `列:"值"` 多项 OR + 全文 `"值"`；域名转小写、转义引号，字段等值 + 含 url/domain/
-  host 的列通配 `列:*值*` + `message:*值*`。
+  host 的列通配 `列:*值*` + `message:*值*`。流配置自带的 `query`（如 ZTNA-AUTH 的
+  `l7_app_request_type:redirect_auth`）以 `(base) AND (...)` 与检索条件组合，不能丢掉。
 - 请求列：在 `patrol._request_fields` 基础上按 32 列预算补 `src_ip/dst_ip/url/dst_domain/
   action/username/rule` 的映射列；带 `fields` 被 MCP 拒绝时自动退回不指定列重试一次。
-- 取数 `collect_stream_records`：初始切片（≤4h 1 片；≤24h 每 4h；≤7d 按天；更长每 3 天），
-  从新到旧；单片打满 5000 条就二分该片并把**较新一半排在前面**，直到最小分片 60 秒；
-  单流累计 20000 条 / 单任务调用 80 次 / 达 60 秒粒度仍打满 → 标记 `truncated`；
-  单次调用异常保留已取记录并带出错误；每片边界检查取消标记。
+- 取数按 MCP 工具 `inputSchema` 的时间参数形态分两种：
+  - **声明了 `from`/`to`（绝对时间）**：`collect_stream_records` 切片取数——初始切片
+    （≤4h 1 片；≤24h 每 4h；≤7d 按天；更长每 3 天），从新到旧；单片打满 5000 条就二分
+    该片并把**较新一半排在前面**，直到最小分片 60 秒；单流累计 20000 条 / 单任务调用
+    80 次 / 达 60 秒粒度仍打满 → 标记 `truncated`；单次调用异常保留已取记录并带出错误；
+    每片边界检查取消标记。
+  - **只声明 `range_seconds`（Graylog 7.1 原生形态，无 from/to）**：每次调用只能表达
+    「最近 N 秒」，无法定位历史时间片——若仍按切片循环，7d 的 7 片都会变成「最近 24h」，
+    同一批近期命中被重复 7 次且更早日志永远取不到。因此改为**整窗单次查询**
+    （`range_seconds=整窗秒数`，`limit` 取 `LIVE_MAX_PER_STREAM=20000` 与 schema
+    `maximum` 的较小值）；返回数达到 limit 即标记 `truncated`。
+  - 两种模式都会按 Graylog 全局消息 ID（`_id` / `gl2_message_id` / `graylog_msg_id`）
+    去重；无 ID 的记录原样保留，不按内容误删真重复日志。
 - 并发与生命周期：`threading.Thread` + `ThreadPoolExecutor(max_workers=min(4, 流数))`，
   每流独立错误隔离；进度与结果存缓存 `trace:job:{id}`（TTL 3600 秒），取消标记
   `trace:cancel:{id}`；任务 `/trace/jobs/{id}` 轮询，`POST /trace/jobs/{id}/cancel`

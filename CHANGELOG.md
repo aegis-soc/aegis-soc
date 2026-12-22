@@ -5,6 +5,17 @@
 ## [Unreleased]
 
 ### 修复
+- **全局搜索全量模式同一日志重复 7 次（Graylog `range_seconds` 被当切片用）**：真机
+  Graylog 7.1 MCP `search_messages` 只声明 `range_seconds`（过去 N 秒）而无 `from`/`to`，
+  但 `collect_stream_records` 仍按时间切片循环，`map_arguments` 把每片时长填进
+  `range_seconds` —— 每片都实际查「最近 N 秒」：默认 7d 切 7 片（每片 1 天）时，最近 24h
+  的命中被同一流重复返回 7 次（7 条同一时间），更早的日志则永远取不到。现按 schema
+  区分：声明 `from`/`to` 才切片；只有 `range_seconds` 时**整窗单次查询**（limit 取
+  `LIVE_MAX_PER_STREAM` 与 schema `maximum` 较小值，达上限标 `truncated`）。同时：
+  查询拼装补上数据源自带 `query`（`(base) AND (...)`）；同一 `stream_id` 的通配流已覆盖时
+  跳过共用该 id 的子流（避免零信任主流 + `ZTNA-AUTH` 重复计入）；两种模式都按 Graylog
+  消息 ID（`_id`/`gl2_message_id`/`graylog_msg_id`）去重（无 ID 不按内容误删）。回归
+  `tests/test_trace_search.py`，文档同步 `docs/trace-search.md` §4、`docs/user-manual.md` §3.5。
 - **favicon / robots 噪音路径对全部 URL 规则生效**：`c7fb0ba` 只从 `auth_redirect_scan`
   的路径计数里排除了 `favicon.ico` / `robots.txt`，但 `/admin/favicon.ico` 这类任意目录下
   的同名文件仍会被 `classify_url` 归进 `admin` 类，继续计入 `scan_dir_bruteforce`

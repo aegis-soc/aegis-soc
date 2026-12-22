@@ -1284,7 +1284,12 @@ def _escape_lucene(value: str) -> str:
 
 
 def build_live_query(kind: str, value: str, stream: dict[str, Any]) -> str:
-    """按流拼查询：字段等值 OR 全文；域名额外加列通配（子域 / URL 包含）。"""
+    """按流拼查询：字段等值 OR 全文；域名额外加列通配（子域 / URL 包含）。
+
+    流配置自带的 ``query``（如 ZTNA-AUTH 的 ``l7_app_request_type:redirect_auth``）
+    是这条数据源的 Graylog 取数范围：拼查询时必须一起带上，否则检索的是共用
+    stream_id 的整条 Graylog 流，会把认证前流的子集之外日志也算进该流。
+    """
     fields = [f for f in graylog_fields_for(stream, kind) if f != "message"][:8]
     text = _escape_lucene(value.lower() if kind == "domain" else value)
     parts = [f'{f}:"{text}"' for f in fields]
@@ -1296,9 +1301,9 @@ def build_live_query(kind: str, value: str, stream: dict[str, Any]) -> str:
         parts.append(f"message:*{text}*")
     else:
         parts.append(f'"{text}"')
-    if len(parts) == 1:
-        return parts[0]
-    return "(" + " OR ".join(parts) + ")"
+    query = parts[0] if len(parts) == 1 else "(" + " OR ".join(parts) + ")"
+    base = str(stream.get("query") or "").strip()
+    return f"({base}) AND {query}" if base else query
 
 
 def build_live_query_display(stream: dict[str, Any], kind: str, value: str) -> str:
@@ -1723,11 +1728,37 @@ def _live_streams(cfg: Any) -> list[dict[str, Any]]:
             if s.get("enabled") is not False and str(s.get("stream_id") or "").strip()]
 
 
+def _unique_live_streams(streams: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """同一 Graylog ``stream_id`` 的实时检索只查一次。
+
+    同源多流（如零信任主流 + 共用 stream_id 的 ``ZTNA-AUTH``）在配置里是两条数据源，
+    但指向同一条 Graylog 流；主流没有附加 ``query`` 时已覆盖整条流，再查子流只会把
+    同一批日志按两个标签重复计入（实时命中、时间线、样例都翻倍）。因此：
+    - 同 stream_id 存在无附加 query 的「通配」配置 → 只查它，跳过同 stream_id 的子流；
+    - 没有通配配置时按 ``(stream_id, query)`` 去重，不同子集查询各自保留。
+    """
+    broad_ids = {str(s.get("stream_id") or "").strip()
+                 for s in streams if not str(s.get("query") or "").strip()}
+    picked: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for s in streams:
+        sid = str(s.get("stream_id") or "").strip()
+        base = str(s.get("query") or "").strip()
+        if base and sid in broad_ids:
+            continue
+        key = (sid, base)
+        if key in seen:
+            continue
+        seen.add(key)
+        picked.append(s)
+    return picked
+
+
 def create_live_job(info: dict[str, Any], win: dict[str, Any], cfg: Any) -> dict[str, Any]:
     """创建全量搜索的 Graylog 实时任务（异步线程执行，状态放缓存）。"""
     now = utcnow()
     job_id = uuid.uuid4().hex[:16]
-    streams = _live_streams(cfg)
+    streams = _unique_live_streams(_live_streams(cfg))
     live_start = win.get("live_start") or (win["end"] - timedelta(days=LIVE_MAX_DAYS))
     live_end = win.get("live_end") or win["end"]
     job: dict[str, Any] = {
@@ -1794,6 +1825,59 @@ def _update_progress(job_id: str, idx: int, **fields: Any) -> None:
     _mutate_job(job_id, mutate)
 
 
+def _schema_time_mode(schema: dict[str, Any] | None) -> str:
+    """MCP 检索工具支持的时间参数形态。
+
+    - ``absolute``：声明了 from/to（含别名），可以按历史时间片二分取数；
+    - ``relative``：只声明 range_seconds / range 之类的「过去 N 秒」，每次调用都相对
+      当前时间、无法定位历史窗口——只能整窗查一次（再切片时每片时长都变成「最近
+      N 秒」，7d 切成 7 片会把最近 24h 的命中重复 7 次，而更早日志永远取不到）；
+    - ``unknown``：没拿到 schema，沿用旧的切片 + from/to 兜底。
+    """
+    props = (schema or {}).get("properties")
+    if not isinstance(props, dict) or not props:
+        return "unknown"
+    if (any(name in props for name in patrol.ARG_ALIASES["from"])
+            and any(name in props for name in patrol.ARG_ALIASES["to"])):
+        return "absolute"
+    if any(name in props for name in patrol.ARG_ALIASES["range"]):
+        return "relative"
+    return "unknown"
+
+
+def _schema_limit_cap(schema: dict[str, Any] | None, default: int) -> int:
+    """schema 对 limit 声明的 maximum（没声明就按平台单流上限）。"""
+    props = (schema or {}).get("properties")
+    if not isinstance(props, dict):
+        return default
+    name = next((n for n in patrol.ARG_ALIASES["limit"] if n in props), None)
+    declared = props.get(name) if name else None
+    if isinstance(declared, dict):
+        maximum = declared.get("maximum")
+        if isinstance(maximum, (int, float)) and maximum >= 1:
+            return max(1, min(int(default), int(maximum)))
+    return default
+
+
+# 只认 Graylog 全局唯一的消息主键；不要用裸 ``id``（可能是业务列，重复会误删真日志）
+_GRAYLOG_ID_FIELDS = ("_id", "gl2_message_id", "graylog_msg_id")
+
+
+def _dedupe_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """按 Graylog 消息 ID 去重；无 ID 的记录原样保留。"""
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for rec in records:
+        if isinstance(rec, dict):
+            mid = patrol._first(rec, _GRAYLOG_ID_FIELDS)
+            if mid:
+                if mid in seen:
+                    continue
+                seen.add(mid)
+        out.append(rec)
+    return out
+
+
 def _stream_partial(info: dict[str, Any], stream: dict[str, Any], cfg: Any,
                     live_start: datetime, live_end: datetime,
                     job_id: str = "", idx: int = -1) -> dict[str, Any]:
@@ -1824,11 +1908,30 @@ def _stream_partial(info: dict[str, Any], stream: dict[str, Any], cfg: Any,
                                  fetched=_safe_int(p.get("fetched")))
 
         cancel = (lambda: _cancel_flag(job_id)) if job_id else None
-        collected = collect_stream_records(
-            fetch_fn, live_start, live_end, cancel_check=cancel, on_progress=on_progress,
-        )
-        raw = collected["records"]
-        base["fetched"] = collected["fetched"]
+        if _schema_time_mode(schema) == "relative":
+            # 真机 Graylog 7.1 MCP search_messages 只声明 range_seconds：切片拿不到
+            # 历史窗口，只会把最近的命中按片数重复并漏掉更早日志，改为整窗单次查询。
+            limit = _schema_limit_cap(schema, LIVE_MAX_PER_STREAM)
+            collected = {"records": [], "fetched": 0, "truncated": False,
+                         "calls": 1, "error": "", "cancelled": False}
+            try:
+                got = list(fetch_fn(live_start, live_end, limit) or [])
+            except Exception as exc:  # noqa: BLE001 - 与 collect_stream_records 口径一致
+                collected["error"] = str(exc)[:300] or exc.__class__.__name__
+            else:
+                records = got[:LIVE_MAX_PER_STREAM]
+                collected["records"] = records
+                collected["fetched"] = len(records)
+                collected["truncated"] = bool(got) and (
+                    len(got) >= limit or len(got) > len(records))
+            if job_id and idx >= 0:
+                _update_progress(job_id, idx, calls=1, fetched=collected["fetched"])
+        else:
+            collected = collect_stream_records(
+                fetch_fn, live_start, live_end, cancel_check=cancel, on_progress=on_progress,
+            )
+        raw = _dedupe_records(collected["records"])
+        base["fetched"] = len(raw)
         base["truncated"] = bool(collected["truncated"])
         if collected["error"]:
             base["error"] = collected["error"]

@@ -1059,6 +1059,87 @@ def test_full_mode_search_uses_saved_config_and_caps_window(client, auth_headers
     assert all(s["status"] == "empty" for s in result["streams"])
 
 
+# ---------------------------------------------------------------- 实时取数时间形态（Graylog 7.1 range_seconds）
+def test_relative_range_tool_queries_whole_window_once(client, monkeypatch):
+    """只声明 range_seconds 的工具：7d 不能切 7 片，否则最近命中重复 7 次。"""
+    info = trace_search.normalize_query(TARGET_IP)
+    stream = {"label": "零信任接入", "name": "ZTNA", "stream_id": "sid-ztna",
+              "source_code": "ztna", "field_mapping": {}, "query": ""}
+    end = datetime(2026, 12, 22, 10, 0, 0)
+    start = end - timedelta(days=7)
+    schema = {"properties": {
+        "streams": {"type": "array"}, "query": {"type": "string"},
+        "range_seconds": {"type": "integer"}, "limit": {"type": "integer"},
+        "fields": {"type": "array"},
+    }}
+
+    class RelClient:
+        def tool_schema(self, name):
+            return schema
+
+    calls: list[dict] = []
+
+    def fake_mcp(cl, cfg, sch, st, query, s, e, limit, fields):
+        calls.append({"s": s, "e": e, "limit": limit})
+        return [
+            {"_id": "m1", "timestamp": "2026-12-22T09:00:00Z",
+             "src_ip": TARGET_IP, "action": "block"},
+            {"_id": "m2", "timestamp": "2026-12-22T09:00:00Z",
+             "src_ip": TARGET_IP, "action": "block"},
+        ]
+
+    monkeypatch.setattr(patrol, "build_client", lambda cfg=None, db=None: RelClient())
+    monkeypatch.setattr(trace_search, "_mcp_search", fake_mcp)
+    res = trace_search._stream_partial(
+        info, stream, SimpleNamespace(tool="search_messages"), start, end)
+    assert len(calls) == 1                       # 整窗只查一次
+    assert calls[0]["s"] == start and calls[0]["e"] == end
+    assert calls[0]["limit"] == trace_search.LIVE_MAX_PER_STREAM
+    assert res["status"] == "ok" and res["matched"] == 2 and res["fetched"] == 2
+    assert res["partial"]["matched"] == 2
+
+    # map_arguments 实际发出的是 range_seconds=整窗秒数，且不带 from/to
+    args = patrol.map_arguments(schema, stream_id="sid-ztna", query="x",
+                                start=start, end=end, limit=100, fields=["timestamp"])
+    assert args["range_seconds"] == 7 * 86400 and "from" not in args
+
+
+def test_dedupe_records_only_by_graylog_message_id():
+    """按 Graylog 全局消息 ID 去重；无 ID 的记录原样保留，不按内容误删。"""
+    recs = [{"_id": "a", "src_ip": "1.1.1.1"}, {"_id": "a", "src_ip": "1.1.1.1"},
+            {"src_ip": "1.1.1.1"}, {"src_ip": "1.1.1.1"},
+            {"gl2_message_id": "b"}, {"gl2_message_id": "b"}]
+    out = trace_search._dedupe_records(recs)
+    assert len(out) == 4
+
+
+def test_unique_live_streams_collapses_shared_stream_id():
+    """同 stream_id 已配通配流时子流不再重复查；无通配流时不同附加 query 都保留。"""
+    streams = [
+        {"label": "零信任接入", "stream_id": "s1", "query": "", "enabled": True},
+        {"label": "零信任接入-认证前", "stream_id": "s1",
+         "query": "l7_app_request_type:redirect_auth", "enabled": True},
+        {"label": "零信任-匿名", "stream_id": "s1",
+         "query": "l7_app_request_type:anonymous_access", "enabled": True},
+        {"label": "WAF", "stream_id": "s2", "query": "", "enabled": True},
+    ]
+    assert [s["label"] for s in trace_search._unique_live_streams(streams)] == [
+        "零信任接入", "WAF"]
+    picked = trace_search._unique_live_streams(
+        streams[1:3] + [dict(streams[1], label="重复")])
+    assert [s["label"] for s in picked] == ["零信任接入-认证前", "零信任-匿名"]
+
+
+def test_build_live_query_combines_stream_base_query():
+    stream = {"label": "零信任认证前", "query": "l7_app_request_type:redirect_auth",
+              "field_mapping": {}}
+    query = trace_search.build_live_query("ip", TARGET_IP, stream)
+    assert query.startswith("(l7_app_request_type:redirect_auth) AND (")
+    assert TARGET_IP in query
+    plain = trace_search.build_live_query("ip", TARGET_IP, {"field_mapping": {}})
+    assert not plain.startswith("(") or "redirect_auth" not in plain
+
+
 # ---------------------------------------------------------------- 诊断辅助
 def test_diag_fields_and_config_info(client, auth_headers):
     _seed_patrol_streams()
