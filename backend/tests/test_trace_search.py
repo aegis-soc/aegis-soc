@@ -1113,8 +1113,8 @@ def test_dedupe_records_only_by_graylog_message_id():
     assert len(out) == 4
 
 
-def test_unique_live_streams_collapses_shared_stream_id():
-    """同 stream_id 已配通配流时子流不再重复查；无通配流时不同附加 query 都保留。"""
+def test_unique_live_streams_keeps_child_and_excludes_from_broad():
+    """同 stream_id 的通配流与子流都保留：子流独立统计，通配流查询排除子流避免重复。"""
     streams = [
         {"label": "零信任接入", "stream_id": "s1", "query": "", "enabled": True},
         {"label": "零信任接入-认证前", "stream_id": "s1",
@@ -1123,11 +1123,66 @@ def test_unique_live_streams_collapses_shared_stream_id():
          "query": "l7_app_request_type:anonymous_access", "enabled": True},
         {"label": "WAF", "stream_id": "s2", "query": "", "enabled": True},
     ]
-    assert [s["label"] for s in trace_search._unique_live_streams(streams)] == [
-        "零信任接入", "WAF"]
-    picked = trace_search._unique_live_streams(
+    picked = trace_search._unique_live_streams(streams)
+    assert [s["label"] for s in picked] == [
+        "零信任接入", "零信任接入-认证前", "零信任-匿名", "WAF"]
+    assert picked[0]["exclude_queries"] == [
+        "l7_app_request_type:redirect_auth", "l7_app_request_type:anonymous_access"]
+    assert "exclude_queries" not in picked[1] and "exclude_queries" not in picked[3]
+    broad_query = trace_search.build_live_query("ip", TARGET_IP, picked[0])
+    assert "AND NOT (l7_app_request_type:redirect_auth)" in broad_query
+    assert "AND NOT (l7_app_request_type:anonymous_access)" in broad_query
+    child_query = trace_search.build_live_query("ip", TARGET_IP, picked[1])
+    assert child_query.startswith("(l7_app_request_type:redirect_auth) AND (")
+    assert "NOT" not in child_query
+    # 完全相同的 (stream_id, query) 重复配置只保留一条
+    dup = trace_search._unique_live_streams(
         streams[1:3] + [dict(streams[1], label="重复")])
-    assert [s["label"] for s in picked] == ["零信任接入-认证前", "零信任-匿名"]
+    assert [s["label"] for s in dup] == ["零信任接入-认证前", "零信任-匿名"]
+    # 子流都未启用（不在 streams 里）时通配流不排除任何条件
+    only_broad = trace_search._unique_live_streams([streams[0], streams[3]])
+    assert "exclude_queries" not in only_broad[0]
+
+
+def test_shared_stream_id_child_stream_reported_independently(monkeypatch):
+    """共用 stream_id 的两条流各自查询、独立返回命中；通配流查询带排除、子流带自身条件。"""
+    info = trace_search.normalize_query(TARGET_IP)
+    broad = {"label": "零信任接入", "name": "ZTNA", "stream_id": "sid-ztna",
+             "source_code": "ztna", "field_mapping": {}, "query": ""}
+    child = {"label": "零信任接入-认证前", "name": "ZTNA-AUTH", "stream_id": "sid-ztna",
+             "source_code": "ztna", "field_mapping": {},
+             "query": "l7_app_request_type:redirect_auth"}
+    streams = trace_search._unique_live_streams([broad, child])
+    start = datetime(2026, 12, 15, 10, 0, 0)
+    end = datetime(2026, 12, 22, 10, 0, 0)
+    schema = {"properties": {
+        "streams": {"type": "array"}, "query": {"type": "string"},
+        "range_seconds": {"type": "integer"}, "limit": {"type": "integer"},
+        "fields": {"type": "array"},
+    }}
+
+    class RelClient:
+        def tool_schema(self, name):
+            return schema
+
+    queries: list[str] = []
+
+    def fake_mcp(cl, cfg, sch, st, query, s, e, limit, fields):
+        queries.append(query)
+        ts = "2026-12-22T09:00:00Z" if "redirect_auth" in query and "NOT" not in query \
+            else "2026-12-22T08:00:00Z"
+        return [{"_id": f"id-{len(queries)}", "timestamp": ts,
+                 "src_ip": TARGET_IP, "action": "block"}]
+
+    monkeypatch.setattr(patrol, "build_client", lambda cfg=None, db=None: RelClient())
+    monkeypatch.setattr(trace_search, "_mcp_search", fake_mcp)
+    cfg = SimpleNamespace(tool="search_messages")
+    results = [trace_search._stream_partial(info, s, cfg, start, end) for s in streams]
+    assert len(queries) == 2
+    assert "AND NOT (l7_app_request_type:redirect_auth)" in queries[0]
+    assert queries[1].startswith("(l7_app_request_type:redirect_auth) AND (")
+    assert [r["matched"] for r in results] == [1, 1]
+    assert results[1]["name"] == "零信任接入-认证前" and results[1]["status"] == "ok"
 
 
 def test_build_live_query_combines_stream_base_query():

@@ -89,14 +89,17 @@
 
 - 范围为实时层窗口：`all` 与自定义超 30 天时只查近 30 天，并在 `window.live_capped`
   与任务 `capped` 标记。仅查已启用且 `stream_id` 非空的日志流（停用/空 stream_id 跳过；
-  一条可用流都没有时任务直接 `failed` 并给出原因）。同一 Graylog `stream_id` 只查一次：
-  同源多流（如零信任主流 + 共用 stream_id 的 `ZTNA-AUTH`）若已有无附加 `query` 的
-  通配配置则跳过其子流，避免同一批日志按两个标签重复计入；没有通配配置时按
-  `(stream_id, query)` 去重、不同子集查询各自保留。
+  一条可用流都没有时任务直接 `failed` 并给出原因）。同一 Graylog `stream_id` 下的多条流**
+  都会保留并各自显示统计**（不能因主流是通配就跳过子流，否则 `ZTNA-AUTH` 整条流会在页面上
+  消失）；重复的完全相同 `(stream_id, query)` 配置只查一次。为避免同源多流把同一批日志按两个
+  标签重复计入，存在带附加 `query` 的子流时，无附加 query 的通配流查询追加
+  `AND NOT (子流 query)`，二者查询互斥、各自独立统计。（两个子流 query 彼此重叠时仍可能重复，
+  配置子流条件应尽量互斥，如 `redirect_auth` 与 `anonymous_access`。）
 - 查询拼装：按流 `field_mapping` 映射后的真实列名优先，再补平台别名；
   IP 用 `列:"值"` 多项 OR + 全文 `"值"`；域名转小写、转义引号，字段等值 + 含 url/domain/
   host 的列通配 `列:*值*` + `message:*值*`。流配置自带的 `query`（如 ZTNA-AUTH 的
-  `l7_app_request_type:redirect_auth`）以 `(base) AND (...)` 与检索条件组合，不能丢掉。
+  `l7_app_request_type:redirect_auth`）以 `(base) AND (...)` 与检索条件组合，不能丢掉；
+  通配流再追加该 stream_id 下子流 query 的 `AND NOT (...)` 排除。
 - 请求列：在 `patrol._request_fields` 基础上按 32 列预算补 `src_ip/dst_ip/url/dst_domain/
   action/username/rule` 的映射列；带 `fields` 被 MCP 拒绝时自动退回不指定列重试一次。
 - 取数按 MCP 工具 `inputSchema` 的时间参数形态分两种：

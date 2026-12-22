@@ -5,6 +5,13 @@
 ## [Unreleased]
 
 ### 修复
+- **全局搜索同源多流（共用 `stream_id`）的子流不再消失**：上一版对共用 `stream_id` 的流
+  只要存在无附加 `query` 的通配流就跳过子流，导致零信任主流 + `ZTNA-AUTH` 时页面上的
+  `ZTNA-AUTH` 流整体消失（其日志被并入主流标签）。现改为**所有流都保留并独立统计**：
+  完全相同的 `(stream_id, query)` 只查一次；存在带 `query` 的子流时，给通配流查询追加
+  `AND NOT (子流 query)`，通配流与子流查询互斥、同一批日志不重复计入，`ZTNA-AUTH`
+  恢复为独立的流统计（如仅它命中的 2 条单独显示）。回归 `tests/test_trace_search.py`，
+  文档同步 `docs/trace-search.md` §4。
 - **全局搜索全量模式同一日志重复 7 次（Graylog `range_seconds` 被当切片用）**：真机
   Graylog 7.1 MCP `search_messages` 只声明 `range_seconds`（过去 N 秒）而无 `from`/`to`，
   但 `collect_stream_records` 仍按时间切片循环，`map_arguments` 把每片时长填进
@@ -12,8 +19,9 @@
   的命中被同一流重复返回 7 次（7 条同一时间），更早的日志则永远取不到。现按 schema
   区分：声明 `from`/`to` 才切片；只有 `range_seconds` 时**整窗单次查询**（limit 取
   `LIVE_MAX_PER_STREAM` 与 schema `maximum` 较小值，达上限标 `truncated`）。同时：
-  查询拼装补上数据源自带 `query`（`(base) AND (...)`）；同一 `stream_id` 的通配流已覆盖时
-  跳过共用该 id 的子流（避免零信任主流 + `ZTNA-AUTH` 重复计入）；两种模式都按 Graylog
+  查询拼装补上数据源自带 `query`（`(base) AND (...)`）；同一 `stream_id` 用查询排除
+  避免通配流与子流重复计入（详见上一条，初版为跳过子流，已改为互斥查询并保留子流统计）；
+  两种模式都按 Graylog
   消息 ID（`_id`/`gl2_message_id`/`graylog_msg_id`）去重（无 ID 不按内容误删）。回归
   `tests/test_trace_search.py`，文档同步 `docs/trace-search.md` §4、`docs/user-manual.md` §3.5。
 - **favicon / robots 噪音路径对全部 URL 规则生效**：`c7fb0ba` 只从 `auth_redirect_scan`

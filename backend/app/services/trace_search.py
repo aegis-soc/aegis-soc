@@ -1289,6 +1289,8 @@ def build_live_query(kind: str, value: str, stream: dict[str, Any]) -> str:
     流配置自带的 ``query``（如 ZTNA-AUTH 的 ``l7_app_request_type:redirect_auth``）
     是这条数据源的 Graylog 取数范围：拼查询时必须一起带上，否则检索的是共用
     stream_id 的整条 Graylog 流，会把认证前流的子集之外日志也算进该流。
+    同 stream_id 的通配流另带运行期注入的 ``exclude_queries``（子流 query 列表），
+    追加 ``AND NOT (...)`` 排除子流子集：通配流与子流各自独立统计、互斥不重复。
     """
     fields = [f for f in graylog_fields_for(stream, kind) if f != "message"][:8]
     text = _escape_lucene(value.lower() if kind == "domain" else value)
@@ -1303,7 +1305,12 @@ def build_live_query(kind: str, value: str, stream: dict[str, Any]) -> str:
         parts.append(f'"{text}"')
     query = parts[0] if len(parts) == 1 else "(" + " OR ".join(parts) + ")"
     base = str(stream.get("query") or "").strip()
-    return f"({base}) AND {query}" if base else query
+    combined = f"({base}) AND {query}" if base else query
+    for extra in stream.get("exclude_queries") or []:
+        extra = str(extra or "").strip()
+        if extra:
+            combined = f"{combined} AND NOT ({extra})"
+    return combined
 
 
 def build_live_query_display(stream: dict[str, Any], kind: str, value: str) -> str:
@@ -1729,28 +1736,34 @@ def _live_streams(cfg: Any) -> list[dict[str, Any]]:
 
 
 def _unique_live_streams(streams: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """同一 Graylog ``stream_id`` 的实时检索只查一次。
+    """同一 Graylog ``stream_id`` 的多条流都保留，用查询排除避免同一日志重复计入。
 
-    同源多流（如零信任主流 + 共用 stream_id 的 ``ZTNA-AUTH``）在配置里是两条数据源，
-    但指向同一条 Graylog 流；主流没有附加 ``query`` 时已覆盖整条流，再查子流只会把
-    同一批日志按两个标签重复计入（实时命中、时间线、样例都翻倍）。因此：
-    - 同 stream_id 存在无附加 query 的「通配」配置 → 只查它，跳过同 stream_id 的子流；
-    - 没有通配配置时按 ``(stream_id, query)`` 去重，不同子集查询各自保留。
+    同源多流（如零信任主流 + 共用 stream_id 的 ``ZTNA-AUTH``）在配置里是两条数据源：
+    两条都要各自查、各自显示统计——不能因主流是通配就跳过子流（那样页面上
+    ``ZTNA-AUTH`` 整条流消失），也不能两条都按通配查（同一批日志按两个标签重复计入）。
+    因此：
+    - 完全相同的 ``(stream_id, query)`` 只查一次；
+    - 同一 stream_id 存在带附加 ``query`` 的子流时，给无附加 query 的通配流注入
+      ``exclude_queries``，查询追加 ``AND NOT (子流 query)``，与子流互斥。
     """
-    broad_ids = {str(s.get("stream_id") or "").strip()
-                 for s in streams if not str(s.get("query") or "").strip()}
     picked: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     for s in streams:
         sid = str(s.get("stream_id") or "").strip()
         base = str(s.get("query") or "").strip()
-        if base and sid in broad_ids:
+        if not sid or (sid, base) in seen:
             continue
-        key = (sid, base)
-        if key in seen:
-            continue
-        seen.add(key)
-        picked.append(s)
+        seen.add((sid, base))
+        picked.append(dict(s))
+    children: dict[str, list[str]] = {}
+    for s in picked:
+        base = str(s.get("query") or "").strip()
+        if base:
+            children.setdefault(str(s.get("stream_id") or "").strip(), []).append(base)
+    for s in picked:
+        sid = str(s.get("stream_id") or "").strip()
+        if not str(s.get("query") or "").strip() and children.get(sid):
+            s["exclude_queries"] = list(children[sid])
     return picked
 
 
