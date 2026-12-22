@@ -257,11 +257,15 @@ IPS 的 `observe` / `audit`、WAF 的 `pass` / `observe` 本来就会落在误�
 | 目标域名数 | `domains = 3` | 多站点探测 / 爬取 |
 | 本窗口条数 | `hits = 8` | 高频持续打（单点但很凶） |
 
-阈值在**「日志巡检 → 巡检设置 → 判定阈值」**里调（`patrol_setting.thresholds`，
-JSON 存两条规则各四个维度），`DEFAULT_THRESHOLDS`（`patrol_settings.py`）只是出厂默认。
+阈值在**「日志巡检 → 巡检设置 → 规则开关与阈值」**里调（`patrol_setting.thresholds`，
+JSON 覆盖全部 20 条 IP 规则 + 4 条账号规则：每条规则 `enabled` 独立开关 + 可调维度，
+形状两条即 `targets/ports/domains/hits|urls`；`DEFAULT_RULE_POLICY` / `DEFAULT_THRESHOLDS`
+（`patrol_settings.py`）只是出厂默认，与 `patrol.py` 常量一致）。关闭某条规则只停该条
+（不产生候选、不计账号异常、不参与跨窗补建），规则相互独立。旧配置只有形状两条时读取自动
+补全其余规则为启用 + 默认阈值，无需迁移。
 不同环境的资产密度差别很大：只开 443 的 DMZ 网关，源打 4 个端口就已经是扫描；多站点
 托管区里 3 个目标域名可能只是正常巡检。调完刷新即生效（下一轮巡检按新值判定），
-`GET /patrols/rules` 与规则说明弹层里的数字同步跟着变。
+`GET /patrols/rules` 与规则说明弹层里的数字、启停状态同步跟着变。
 
 四个维度都取自设备字段：`dst_ip` / `dst_port` / `dst_domain`（别名池按
 `FIELD_ALIASES["dst_ip" / "dst_port" / "domain"]` 匹配）。**设备不给这些列就判不出来**——
@@ -504,6 +508,10 @@ IIS + classic ASP.NET 的未授权 RCE（CVSS 9.8，2026-12 已公开 PoC、列�
 `rounds_24h`（出现过几轮）是比总条数更有判别力的形状特征：每轮 4 条但连续 96
 轮都在（`persist_ratio = 0.33`），与一次性 200 条爆发是两种完全不同的攻击。
 满值 288（24h ÷ 5min），页面展示为「N 轮 · P%」。
+
+三条跨窗规则同样在「巡检设置 → 规则开关与阈值」里各自独立启停与调阈值：关闭
+`slow_scan` 只停用这一条（不再叠加、不再因它补建候选），`slow_bruteforce` 与
+`persistent_source` 仍按各自阈值判定；执行日志中停用规则标「已停用」。
 
 ### 不重复计数
 

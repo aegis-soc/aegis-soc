@@ -606,9 +606,11 @@ class PatrolConfigIn(BaseModel):
     # 通知：{enabled, feishu_url, min_would_block, max_items}。webhook 留空/掩码
     # 表示不修改，clear_feishu=True 才清空（与 token 同一套约定）。
     notify: dict[str, Any] | None = None
-    # 形状阈值：{规则key: {targets, ports, domains, hits}}。IPS 未阻断 / WAF 放行
-    # 两条规则共用同组维度；不传保持原值，按键合并（只提交一条规则也成立）。
-    thresholds: dict[str, dict[str, int]] | None = None
+    # 规则策略：{规则key: {enabled: 0/1, 维度: 数值}}。覆盖全部 IP/账号规则：
+    # enabled 为该规则独立开关（0=停用），其余维度为可调阈值（IPS/WAF 形状规则
+    # 为 targets/ports/domains/hits|urls，其余见 patrol_settings.DEFAULT_RULE_POLICY）。
+    # 不传保持原值，按规则深合并（只提交一条规则也成立，未提交维度保留原值）。
+    thresholds: dict[str, dict[str, int | bool]] | None = None
     clear_feishu: bool | None = None
 
 

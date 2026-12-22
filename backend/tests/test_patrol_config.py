@@ -275,9 +275,14 @@ def test_thresholds_default_partial_and_clamped(client):
     with SessionLocal() as db:
         cfg = patrol_settings.load(db, base=settings)
         assert cfg.thresholds["ips_observed"] == {
-            "targets": 3, "ports": 4, "domains": 3, "hits": 8}
+            "enabled": 1, "targets": 3, "ports": 4, "domains": 3, "hits": 8}
         assert cfg.thresholds["waf_observed"] == {
-            "targets": 3, "ports": 4, "domains": 3, "urls": 3}
+            "enabled": 1, "targets": 3, "ports": 4, "domains": 3, "urls": 3}
+        # 全部规则都有独立开关与默认值（不只形状两条）
+        assert cfg.thresholds["slow_scan"] == {
+            "enabled": 1, "hits": 200, "rounds": 24}
+        assert cfg.thresholds["acct_cross_domain"]["enabled"] == 1
+        assert set(cfg.thresholds) == set(patrol.RULES) | set(patrol.ACCOUNT_RULES)
 
         saved = patrol_settings.save(db, {
             "thresholds": {"ips_observed": {"targets": 5, "hits": 20}},
@@ -301,7 +306,7 @@ def test_thresholds_default_partial_and_clamped(client):
         monkeypatch_row = {"thresholds": {"waf_observed": {"hits": 9}}}
         assert patrol_settings._thresholds(
             monkeypatch_row["thresholds"])["waf_observed"] == {
-                "targets": 3, "ports": 4, "domains": 3, "urls": 3}
+                "enabled": 1, "targets": 3, "ports": 4, "domains": 3, "urls": 3}
         assert legacy.thresholds["waf_observed"]["urls"] == 3
 
 

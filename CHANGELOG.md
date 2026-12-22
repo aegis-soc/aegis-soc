@@ -29,6 +29,15 @@
   `docs/user-manual.md` §7.4/§7.6。
 
 ### 新功能
+- **日志巡检全量规则独立开关与阈值可配**：`patrol_setting.thresholds` 从仅两条形状规则扩展为
+  全部 20 条 IP 规则 + 4 条账号规则（每条 `enabled` 0/1 + 可调维度：高频、爆破、扫描类、
+  慢速扫描/慢速爆破/长驻、同源多账号、账号类多地登录/多设备/认证爆发/跨域等，默认值与既有
+  常量一致；旧配置自动补全为启用 + 默认值，无需迁移）。规则相互独立：关闭 `slow_scan` 只停
+  该条（不产生候选、不计账号异常、不参与跨窗补建），`slow_bruteforce` / `persistent_source`
+  照常生效。`/patrols/rules` 返回每条规则 `enabled` 与生效门槛；执行日志标「已停用」；
+  保存审计 `PATROL_CONFIG_UPDATE` 记录完整策略。前端「巡检设置」新增按 IP / 账号分组的
+  「规则开关与阈值」控件（单条即判类规则只给开关），规则说明弹层增加「状态」列。回归
+  `tests/test_patrol_policy.py`，文档同步 `docs/graylog-patrol.md`、`docs/user-manual.md` §3.2。
 - **全局搜索补齐巡检命中「为什么」信息**：巡检层（`trace_search._layer_patrol`）返回规则
   `evidence` / `threshold` / `desc` 与候选 `samples`，新增 `stream_labels`（命中流可读标签），
   利用已有的 `total` / `truncated` 提示超过 200 条截断；`Trace.vue` 巡检历史表新增展开列

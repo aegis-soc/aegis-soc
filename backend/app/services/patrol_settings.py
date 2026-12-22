@@ -529,11 +529,11 @@ def field_status(stream: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-# ---------------------------------------------------------------- 形状阈值
+# ---------------------------------------------------------------- 规则策略 / 形状阈值
 # 「单条告警不判、要看铺开多大」的两条规则共用同一组维度。阈值必须可配：
 # 不同环境的资产密度差别太大——一台对外只开 443 的 DMZ 网关，源打 4 个端口
 # 就已经是扫描；而一个多站点托管区，3 个目标域名可能只是正常巡检。
-# 默认值偏保守（宁可少报），现场按真实数据调；页面在「巡检设置 → 判定阈值」。
+# 默认值偏保守（宁可少报），现场按真实数据调；页面在「巡检设置 → 规则开关与阈值」。
 SHAPE_RULES: tuple[str, ...] = ("ips_observed", "waf_observed")
 # 前三维两条规则共用；第 4 维不同：
 # - IPS：同窗条数（hits，默认 8）——多条未阻断告警说明设备持续误判/攻击持续；
@@ -550,10 +550,79 @@ SHAPE_LIMITS: dict[str, tuple[int, int]] = {
     "targets": (2, 50), "ports": (2, 200), "domains": (2, 50),
     "hits": (2, 1000), "urls": (2, 200),
 }
-DEFAULT_THRESHOLDS: dict[str, dict[str, int]] = {
-    rule: {dim: DEFAULT_SHAPE[dim] for dim in SHAPE_DIMENSIONS[rule]}
-    for rule in SHAPE_RULES
+
+# 全部规则（IP 规则 + 账号规则）的独立开关与可调阈值。默认值必须与
+# ``patrol.py`` 顶部常量一致（两端各自服务于不同调用路径：直接调用判定函数
+# 时用常量，跑巡检时用配置；有测试锁定两边一致）。
+# 结构：{规则key: {enabled: 0/1, 维度: 数值, ...}}
+# - enabled = 0 表示该规则不参与判定：不产生候选、不计账号异常、不参与跨窗补建；
+# - 规则相互独立：关掉 slow_scan 不影响 slow_bruteforce / persistent_source；
+# - 老配置里没有 enabled（或整个规则缺失）→ 按启用 + 默认阈值补全，无需迁移。
+DEFAULT_RULE_POLICY: dict[str, dict[str, int]] = {
+    "ips_observed": {"enabled": 1, "targets": 3, "ports": 4, "domains": 3, "hits": 8},
+    "waf_observed": {"enabled": 1, "targets": 3, "ports": 4, "domains": 3, "urls": 3},
+    "waf_spoofed": {"enabled": 1},
+    "intel_hit": {"enabled": 1},
+    "waf_reject": {"enabled": 1, "hits": 5},
+    "bruteforce_login": {"enabled": 1, "hits": 10},
+    "high_freq": {"enabled": 1, "hits": 50},
+    "multi_stream": {"enabled": 1, "streams": 2},
+    "scan_sensitive_file": {"enabled": 1},
+    "scan_multi_vector": {"enabled": 1, "categories": 3},
+    "scan_dir_bruteforce": {"enabled": 1, "paths": 6},
+    "scan_db_panel": {"enabled": 1, "panels": 2},
+    "auth_redirect_scan": {"enabled": 1, "paths": 6},
+    "web_attack_payload": {"enabled": 1},
+    "webshell_access": {"enabled": 1},
+    "nemesiis_exploit": {"enabled": 1},
+    "slow_scan": {"enabled": 1, "hits": 200, "rounds": 24},
+    "slow_bruteforce": {"enabled": 1, "rejects": 15},
+    "persistent_source": {"enabled": 1, "rounds": 48, "hits": 100},
+    "ip_multi_account": {"enabled": 1, "accounts": 5},
+    "acct_multi_ip": {"enabled": 1, "ips": 3},
+    "acct_multi_ua": {"enabled": 1, "uas": 3},
+    "acct_auth_burst": {"enabled": 1, "hits": 10},
+    "acct_cross_domain": {"enabled": 1, "domains": 8},
 }
+# 每个可调维度的上下限：越界/非法值回退原值（默认值），不会变成 0 让规则「全判」。
+RULE_DIM_LIMITS: dict[tuple[str, str], tuple[int, int]] = {
+    ("ips_observed", "targets"): (2, 50),
+    ("ips_observed", "ports"): (2, 200),
+    ("ips_observed", "domains"): (2, 50),
+    ("ips_observed", "hits"): (2, 1000),
+    ("waf_observed", "targets"): (2, 50),
+    ("waf_observed", "ports"): (2, 200),
+    ("waf_observed", "domains"): (2, 50),
+    ("waf_observed", "urls"): (2, 200),
+    ("waf_reject", "hits"): (1, 1000),
+    ("bruteforce_login", "hits"): (1, 1000),
+    ("high_freq", "hits"): (2, 10000),
+    ("multi_stream", "streams"): (2, 10),
+    ("scan_multi_vector", "categories"): (2, 20),
+    ("scan_dir_bruteforce", "paths"): (2, 200),
+    ("scan_db_panel", "panels"): (2, 20),
+    ("auth_redirect_scan", "paths"): (2, 200),
+    ("slow_scan", "hits"): (10, 100000),
+    ("slow_scan", "rounds"): (2, 288),
+    ("slow_bruteforce", "rejects"): (1, 100000),
+    ("persistent_source", "rounds"): (2, 288),
+    ("persistent_source", "hits"): (10, 100000),
+    ("ip_multi_account", "accounts"): (2, 100),
+    ("acct_multi_ip", "ips"): (2, 50),
+    ("acct_multi_ua", "uas"): (2, 50),
+    ("acct_auth_burst", "hits"): (2, 1000),
+    ("acct_cross_domain", "domains"): (2, 100),
+}
+DEFAULT_THRESHOLDS: dict[str, dict[str, int]] = {
+    key: dict(dims) for key, dims in DEFAULT_RULE_POLICY.items()
+}
+
+
+def _flag(value: Any) -> int:
+    """开关值收敛成 0/1：兼容 bool / 数字 / 字符串（False / 0 / off 都算关闭）。"""
+    if isinstance(value, str):
+        return 0 if value.strip().lower() in {"", "0", "false", "off", "no"} else 1
+    return 1 if value else 0
 
 
 @dataclass
@@ -801,11 +870,15 @@ def _notify(raw: Any, fallback: dict[str, Any] | None = None) -> dict[str, Any]:
 
 def _thresholds(raw: Any, fallback: dict[str, dict[str, int]] | None = None
                 ) -> dict[str, dict[str, int]]:
-    """收敛形状阈值：缺项补默认、越界回默认，结构与默认值永远一致。
+    """收敛全部规则的开关与阈值：缺项补默认、越界回原值，结构与默认永远一致。
 
     为什么不像 backend 其它字段那样抛 BizError：阈值只影响「判不判」，配错一
     个数字最多是这轮少报或略多报，不该把整轮巡检拦下来。页面上的输入框本身
     有 min/max，接口层只需要保证不出现 0 或负数——那才会让规则变成「全判」。
+    ``enabled`` 单独走布尔收敛（0/1），不套数值区间。
+
+    两轮来源顺序：先出厂默认，再 fallback（库里的原值，局部保存时保留未提交
+    的维度），最后 raw（本次提交）。
     """
     out = {key: dict(dims) for key, dims in DEFAULT_THRESHOLDS.items()}
     for source in (fallback or {}, raw if isinstance(raw, dict) else {}):
@@ -817,7 +890,10 @@ def _thresholds(raw: Any, fallback: dict[str, dict[str, int]] | None = None
             for dim, value in dims.items():
                 if dim not in out[key]:
                     continue
-                low, high = SHAPE_LIMITS[dim]
+                if dim == "enabled":
+                    out[key][dim] = _flag(value)
+                    continue
+                low, high = RULE_DIM_LIMITS[(key, dim)]
                 out[key][dim] = _safe_int(value, low, high, out[key][dim])
     return out
 
@@ -1046,11 +1122,19 @@ def save(db: Session, data: dict[str, Any], operator: str = "system",
     if notify_url and not notify_url.startswith(("http://", "https://")):
         raise BizError("飞书 Webhook 需以 http:// 或 https:// 开头", 400, 400)
     row.notify = _notify(merged_notify)
-    # 阈值：整体不传就保持原值，传了按键合并（页面只提交改过的规则也成立）
+    # 阈值：整体不传就保持原值；传了按规则深合并（只改某条规则的 enabled 时，
+    # 该规则原有阈值不能被冲回默认，其它规则也不受影响）
     incoming_thresholds = data.get("thresholds")
-    row.thresholds = _thresholds(
-        {**(current.thresholds or {}),
-         **(incoming_thresholds if isinstance(incoming_thresholds, dict) else {})})
+    if isinstance(incoming_thresholds, dict):
+        merged_thresholds: dict[str, dict[str, Any]] = {
+            key: dict(dims) for key, dims in (current.thresholds or {}).items()
+        }
+        for key, dims in incoming_thresholds.items():
+            if isinstance(dims, dict):
+                merged_thresholds.setdefault(key, {}).update(dims)
+        row.thresholds = _thresholds(merged_thresholds)
+    else:
+        row.thresholds = _thresholds(current.thresholds or {})
     row.updated_by = operator
     row.updated_at = utcnow()
     db.add(row)

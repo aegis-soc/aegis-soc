@@ -130,16 +130,22 @@
               </el-table-column>
               <el-table-column :label="t('patrol.exec.hits')" width="132" align="right">
                 <template #default="{ row }">
-                  <!-- 命中 0 有两种：扫到了但原料不够门槛（算术必然），和日志真的干净。
-                       不标出来，「高频访问 4 条 / 命中 0」会被当成「没有高频攻击」。 -->
-                  <span :class="{ 'exec-hit': row.hits }">{{ row.hits || '—' }}</span>
-                  <el-tooltip v-if="row.short" effect="dark" placement="top"
-                              :content="t('patrol.exec.starvedTip', {
-                                have: row.scanned.toLocaleString(), unit: row.unit,
-                                floor: row.floor, text: row.floor_text })">
-                    <el-tag size="small" type="warning" effect="plain"
-                            style="margin-left: 6px">{{ t('patrol.exec.starved') }}</el-tag>
+                  <el-tooltip v-if="row.disabled" effect="dark" placement="top"
+                              :content="t('patrol.exec.disabledTip')">
+                    <el-tag size="small" type="info" effect="plain">{{ t('patrol.exec.disabled') }}</el-tag>
                   </el-tooltip>
+                  <template v-else>
+                    <!-- 命中 0 有两种：扫到了但原料不够门槛（算术必然），和日志真的干净。
+                         不标出来，「高频访问 4 条 / 命中 0」会被当成「没有高频攻击」。 -->
+                    <span :class="{ 'exec-hit': row.hits }">{{ row.hits || '—' }}</span>
+                    <el-tooltip v-if="row.short" effect="dark" placement="top"
+                                :content="t('patrol.exec.starvedTip', {
+                                  have: row.scanned.toLocaleString(), unit: row.unit,
+                                  floor: row.floor, text: row.floor_text })">
+                      <el-tag size="small" type="warning" effect="plain"
+                              style="margin-left: 6px">{{ t('patrol.exec.starved') }}</el-tag>
+                    </el-tooltip>
+                  </template>
                 </template>
               </el-table-column>
               <el-table-column prop="weight" :label="t('patrol.exec.weight')" width="72" align="right" />
@@ -629,6 +635,14 @@
                 <el-tag size="small" :type="ruleType(row.key)" effect="plain">{{ row.name }}</el-tag>
               </template>
             </el-table-column>
+            <el-table-column :label="t('patrol.rule.status')" width="88">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.enabled === false ? 'info' : 'success'"
+                        effect="plain">
+                  {{ row.enabled === false ? t('patrol.rule.disabled') : t('patrol.rule.enabled') }}
+                </el-tag>
+              </template>
+            </el-table-column>
             <el-table-column prop="scope" :label="t('patrol.rule.scope')" width="130" />
             <el-table-column prop="threshold" :label="t('patrol.rule.threshold')" width="210" />
             <el-table-column prop="weight" :label="t('patrol.rule.weight')" width="70" align="right" />
@@ -640,6 +654,14 @@
                     v-loading="rulesLoading" :empty-text="t('patrol.rule.empty')">
             <el-table-column :label="t('patrol.rule.name')" min-width="160">
               <template #default="{ row }"><el-tag size="small" effect="plain">{{ row.name }}</el-tag></template>
+            </el-table-column>
+            <el-table-column :label="t('patrol.rule.status')" width="88">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.enabled === false ? 'info' : 'success'"
+                        effect="plain">
+                  {{ row.enabled === false ? t('patrol.rule.disabled') : t('patrol.rule.enabled') }}
+                </el-tag>
+              </template>
             </el-table-column>
             <el-table-column prop="scope" :label="t('patrol.rule.scope')" width="130" />
             <el-table-column prop="threshold" :label="t('patrol.rule.threshold')" width="210" />
@@ -801,41 +823,37 @@
           </el-col>
         </el-row>
 
-        <el-divider content-position="left">{{ t('patrol.cfg.thresholds') }}</el-divider>
-        <div class="form-hint" style="margin: -4px 0 10px">{{ t('patrol.cfg.thresholdsHint') }}</div>
-        <!-- 内层表单用 label-position=top：外层是 140px 左标签，四列并排会被压到没宽度 -->
-        <el-form label-position="top" size="small" class="shape-form">
-          <div v-for="rule in SHAPE_RULES" :key="rule" class="shape-form-row">
-            <div class="shape-form-title">{{ t(`patrol.cfg.shape.${rule}`) }}</div>
-            <el-row :gutter="8">
-              <el-col :span="6">
-                <el-form-item :label="t('patrol.cfg.thTargets')">
-                  <el-input-number v-model="form.thresholds[rule].targets" :min="2" :max="50"
-                                   controls-position="right" style="width: 100%" />
-                </el-form-item>
-              </el-col>
-              <el-col :span="6">
-                <el-form-item :label="t('patrol.cfg.thPorts')">
-                  <el-input-number v-model="form.thresholds[rule].ports" :min="2" :max="200"
-                                   controls-position="right" style="width: 100%" />
-                </el-form-item>
-              </el-col>
-              <el-col :span="6">
-                <el-form-item :label="t('patrol.cfg.thDomains')">
-                  <el-input-number v-model="form.thresholds[rule].domains" :min="2" :max="50"
-                                   controls-position="right" style="width: 100%" />
-                </el-form-item>
-              </el-col>
-              <el-col :span="6">
-                <el-form-item :label="shapeLastLabel(rule)">
-                  <el-input-number v-model="form.thresholds[rule][shapeLastKey(rule)]"
-                                   :min="2" :max="shapeLastMax(rule)"
-                                   controls-position="right" style="width: 100%" />
-                </el-form-item>
-              </el-col>
-            </el-row>
+        <el-divider content-position="left">{{ t('patrol.cfg.policy.title') }}</el-divider>
+        <div class="form-hint" style="margin: -4px 0 10px">{{ t('patrol.cfg.policy.hint') }}</div>
+        <!-- 每条规则独立开关 + 可调阈值：关掉的规则不参与判定，也不参与跨窗补建。
+             规则名取 /patrols/rules（后端唯一来源），不在前端复制一份中文名。 -->
+        <div v-for="group in ['ip', 'account']" :key="group" class="policy-group">
+          <div class="policy-group-title">
+            {{ group === 'ip' ? t('patrol.cfg.policy.groupIp') : t('patrol.cfg.policy.groupAccount') }}
           </div>
-        </el-form>
+          <div v-for="item in policyByGroup(group)" :key="item.key"
+               class="policy-row" :class="{ off: !form.thresholds[item.key]?.enabled }">
+            <div class="policy-head">
+              <el-switch v-model="form.thresholds[item.key].enabled"
+                         :active-value="1" :inactive-value="0" size="small" />
+              <span class="policy-name">{{ ruleDisplayName(item.key) }}</span>
+              <el-tag v-if="!form.thresholds[item.key]?.enabled" size="small" type="info"
+                      effect="plain">{{ t('patrol.cfg.policy.disabled') }}</el-tag>
+              <el-tooltip v-if="!item.dims.length" :content="t('patrol.cfg.policy.noThreshold')"
+                          placement="top">
+                <el-icon class="policy-info"><InfoFilled /></el-icon>
+              </el-tooltip>
+            </div>
+            <div v-if="item.dims.length" class="policy-dims">
+              <label v-for="dim in item.dims" :key="dim.key" class="policy-dim">
+                <span class="policy-dim-label">{{ dimLabel(item.key, dim.key) }}</span>
+                <el-input-number v-model="form.thresholds[item.key][dim.key]"
+                                 :min="dim.min" :max="dim.max" size="small"
+                                 controls-position="right" />
+              </label>
+            </div>
+          </div>
+        </div>
 
         <el-divider content-position="left">{{ t('patrol.cfg.notify') }}</el-divider>
         <el-form-item :label="t('patrol.cfg.notifyEnabled')">
@@ -1301,6 +1319,128 @@ const rulesError = ref('')
 const notifySet = ref(false)
 const notifyHint = ref('')
 const notifyTesting = ref(false)
+// 规则策略：每条规则一个独立开关 + 可调阈值（默认值与后端
+// patrol_settings.DEFAULT_RULE_POLICY 一致，保存时仍由后端做范围收敛）。
+// 规则名取 /patrols/rules（后端唯一来源），这里只维护「有哪些维度、上下限」。
+const RULE_POLICY = [
+  { key: 'ips_observed', group: 'ip', dims: [
+    { key: 'targets', min: 2, max: 50, def: 3 },
+    { key: 'ports', min: 2, max: 200, def: 4 },
+    { key: 'domains', min: 2, max: 50, def: 3 },
+    { key: 'hits', min: 2, max: 1000, def: 8 },
+  ] },
+  { key: 'waf_observed', group: 'ip', dims: [
+    { key: 'targets', min: 2, max: 50, def: 3 },
+    { key: 'ports', min: 2, max: 200, def: 4 },
+    { key: 'domains', min: 2, max: 50, def: 3 },
+    { key: 'urls', min: 2, max: 200, def: 3 },
+  ] },
+  { key: 'waf_reject', group: 'ip', dims: [
+    { key: 'hits', min: 1, max: 1000, def: 5 }] },
+  { key: 'bruteforce_login', group: 'ip', dims: [
+    { key: 'hits', min: 1, max: 1000, def: 10 }] },
+  { key: 'waf_spoofed', group: 'ip', dims: [] },
+  { key: 'high_freq', group: 'ip', dims: [
+    { key: 'hits', min: 2, max: 10000, def: 50 }] },
+  { key: 'multi_stream', group: 'ip', dims: [
+    { key: 'streams', min: 2, max: 10, def: 2 }] },
+  { key: 'intel_hit', group: 'ip', dims: [] },
+  { key: 'scan_sensitive_file', group: 'ip', dims: [] },
+  { key: 'scan_multi_vector', group: 'ip', dims: [
+    { key: 'categories', min: 2, max: 20, def: 3 }] },
+  { key: 'scan_dir_bruteforce', group: 'ip', dims: [
+    { key: 'paths', min: 2, max: 200, def: 6 }] },
+  { key: 'scan_db_panel', group: 'ip', dims: [
+    { key: 'panels', min: 2, max: 20, def: 2 }] },
+  { key: 'auth_redirect_scan', group: 'ip', dims: [
+    { key: 'paths', min: 2, max: 200, def: 6 }] },
+  { key: 'web_attack_payload', group: 'ip', dims: [] },
+  { key: 'webshell_access', group: 'ip', dims: [] },
+  { key: 'nemesiis_exploit', group: 'ip', dims: [] },
+  { key: 'slow_scan', group: 'ip', dims: [
+    { key: 'hits', min: 10, max: 100000, def: 200 },
+    { key: 'rounds', min: 2, max: 288, def: 24 },
+  ] },
+  { key: 'slow_bruteforce', group: 'ip', dims: [
+    { key: 'rejects', min: 1, max: 100000, def: 15 }] },
+  { key: 'persistent_source', group: 'ip', dims: [
+    { key: 'rounds', min: 2, max: 288, def: 48 },
+    { key: 'hits', min: 10, max: 100000, def: 100 },
+  ] },
+  { key: 'ip_multi_account', group: 'ip', dims: [
+    { key: 'accounts', min: 2, max: 100, def: 5 }] },
+  { key: 'acct_multi_ip', group: 'account', dims: [
+    { key: 'ips', min: 2, max: 50, def: 3 }] },
+  { key: 'acct_multi_ua', group: 'account', dims: [
+    { key: 'uas', min: 2, max: 50, def: 3 }] },
+  { key: 'acct_auth_burst', group: 'account', dims: [
+    { key: 'hits', min: 2, max: 1000, def: 10 }] },
+  { key: 'acct_cross_domain', group: 'account', dims: [
+    { key: 'domains', min: 2, max: 100, def: 8 }] },
+]
+const DIM_LABEL_KEYS = {
+  targets: 'patrol.cfg.policy.dim.targets',
+  ports: 'patrol.cfg.policy.dim.ports',
+  domains: 'patrol.cfg.policy.dim.domains',
+  urls: 'patrol.cfg.policy.dim.urls',
+  hits: 'patrol.cfg.policy.dim.hits',
+  streams: 'patrol.cfg.policy.dim.streams',
+  categories: 'patrol.cfg.policy.dim.categories',
+  paths: 'patrol.cfg.policy.dim.paths',
+  panels: 'patrol.cfg.policy.dim.panels',
+  rounds: 'patrol.cfg.policy.dim.rounds',
+  rejects: 'patrol.cfg.policy.dim.rejects',
+  accounts: 'patrol.cfg.policy.dim.accounts',
+  ips: 'patrol.cfg.policy.dim.ips',
+  uas: 'patrol.cfg.policy.dim.uas',
+}
+// 同名维度在不同规则里的口径不同（次数 / 条数 / 24h 累计），单独给更准确的标签
+const DIM_LABEL_OVERRIDES = {
+  'waf_reject.hits': 'patrol.cfg.policy.label.rejectCount',
+  'bruteforce_login.hits': 'patrol.cfg.policy.label.rejectCount',
+  'slow_scan.hits': 'patrol.cfg.policy.label.h24Hits',
+  'persistent_source.hits': 'patrol.cfg.policy.label.h24Hits',
+  'acct_auth_burst.hits': 'patrol.cfg.policy.label.authCount',
+  'acct_cross_domain.domains': 'patrol.cfg.policy.label.crossDomains',
+  'acct_multi_ip.ips': 'patrol.cfg.policy.label.srcIps',
+  'acct_multi_ua.uas': 'patrol.cfg.policy.label.uas',
+  'ip_multi_account.accounts': 'patrol.cfg.policy.label.accounts',
+}
+function defaultThresholds() {
+  const out = {}
+  for (const rule of RULE_POLICY) {
+    const dims = { enabled: 1 }
+    for (const dim of rule.dims) dims[dim.key] = dim.def
+    out[rule.key] = dims
+  }
+  return out
+}
+// 读库里的策略叠加到默认值上：老后端只回两条形状规则，其余规则保留默认
+function mergeThresholds(saved) {
+  const out = defaultThresholds()
+  for (const rule of RULE_POLICY) {
+    const got = saved?.[rule.key]
+    if (!got || typeof got !== 'object') continue
+    if (got.enabled !== undefined) out[rule.key].enabled = Number(got.enabled) ? 1 : 0
+    for (const dim of rule.dims) {
+      if (got[dim.key] !== undefined && got[dim.key] !== null) {
+        out[rule.key][dim.key] = got[dim.key]
+      }
+    }
+  }
+  return out
+}
+function policyByGroup(group) {
+  return RULE_POLICY.filter((rule) => rule.group === group)
+}
+function dimLabel(ruleKey, dim) {
+  return t(DIM_LABEL_OVERRIDES[`${ruleKey}.${dim}`] || DIM_LABEL_KEYS[dim])
+}
+function ruleDisplayName(key) {
+  const all = [...(ruleCatalog.value.ip || []), ...(ruleCatalog.value.account || [])]
+  return all.find((r) => r.key === key)?.name || key
+}
+
 const form = reactive({
   enabled: false,
   mcp_url: '',
@@ -1318,11 +1458,8 @@ const form = reactive({
   max_records: 2000,
   timeout_seconds: 30,
   notify: { enabled: false, feishu_url: '', min_would_block: 1, max_items: 10 },
-  // 形状阈值（页面可调）：前三维共用；第 4 维 IPS 是同窗条数，WAF 是不同 URL 数
-  thresholds: {
-    ips_observed: { targets: 3, ports: 4, domains: 3, hits: 8 },
-    waf_observed: { targets: 3, ports: 4, domains: 3, urls: 3 },
-  },
+  // 规则策略：每条规则独立开关 + 阈值（el-switch active-value=1 / inactive-value=0）
+  thresholds: defaultThresholds(),
   clear_feishu: false,
 })
 const detailVisible = ref(false)
@@ -1358,13 +1495,6 @@ const coverageDetail = computed(() => {
   if (missed.length) parts.push(t('patrol.coverage.missed', { streams: missed.join(' / ') }))
   return parts.join(' · ') || t('patrol.coverage.desc')
 })
-
-// 形状阈值：两条规则前三维共用；第 4 维 IPS 判同窗条数，WAF 判不同 URL（目录扫描）
-const SHAPE_RULES = ['ips_observed', 'waf_observed']
-const shapeLastKey = (rule) => (rule === 'waf_observed' ? 'urls' : 'hits')
-const shapeLastMax = (rule) => (rule === 'waf_observed' ? 200 : 1000)
-const shapeLastLabel = (rule) => t(shapeLastKey(rule) === 'urls'
-  ? 'patrol.cfg.thUrls' : 'patrol.cfg.thHits')
 
 // 形状规则（IPS 未阻断 / WAF 放行）的诊断：这两条规则要求「铺开」才判，
 // 所以候选为 0 时必须让人分清「本轮真没攻击」和「有告警但没铺开」。
@@ -1847,10 +1977,8 @@ async function openConfig() {
         min_would_block: cfg.notify?.min_would_block ?? 1,
         max_items: cfg.notify?.max_items ?? 10,
       },
-      // 后端永远回全量四维（缺项补默认），这里直接覆盖；老后端没有该字段时保留默认
-      thresholds: Object.fromEntries(Object.entries(form.thresholds).map(([key, dims]) => [
-        key, { ...dims, ...(cfg.thresholds?.[key] || {}) },
-      ])),
+      // 规则策略：默认值 + 库里保存值（含每条规则 enabled）；缺项保留默认
+      thresholds: mergeThresholds(cfg.thresholds),
       clear_feishu: false,
     })
     cfgTokenSet.value = !!cfg.token_set
@@ -1879,10 +2007,10 @@ function draftPayload() {
     max_records: form.max_records,
     timeout_seconds: form.timeout_seconds,
     notify: { ...form.notify },
-    thresholds: {
-      ips_observed: { ...form.thresholds.ips_observed },
-      waf_observed: { ...form.thresholds.waf_observed },
-    },
+    // 整表提交：每条规则连同 enabled 与维度一起保存；后端按规则深合并兜底
+    thresholds: Object.fromEntries(RULE_POLICY.map((rule) => [
+      rule.key, { ...form.thresholds[rule.key] },
+    ])),
   }
   if (form.clear_feishu) payload.clear_feishu = true
   if (form.mcp_token) payload.mcp_token = form.mcp_token
@@ -2111,6 +2239,20 @@ onMounted(async () => {
 .shape-form-row { padding: 8px 0 2px; border-bottom: 1px dashed var(--el-border-color-lighter); }
 .shape-form-row:last-child { border-bottom: none; }
 .shape-form-title { font-size: 12px; font-weight: 600; color: var(--el-text-color-regular); margin-bottom: 6px; }
+/* 规则策略：每条规则独立开关 + 可调维度（按 IP / 账号分组紧凑排列） */
+.policy-group { margin-bottom: 8px; }
+.policy-group-title { font-size: 12px; font-weight: 600; color: var(--el-text-color-regular); margin: 8px 0 2px; }
+.policy-row { padding: 7px 0 6px; border-bottom: 1px dashed var(--el-border-color-lighter); }
+.policy-row:last-child { border-bottom: none; }
+.policy-row.off .policy-name { color: var(--el-text-color-secondary); }
+.policy-row.off .policy-dims { opacity: .58; }
+.policy-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.policy-name { font-size: 13px; color: var(--el-text-color-regular); }
+.policy-info { color: var(--el-text-color-secondary); cursor: help; }
+.policy-dims { display: flex; flex-wrap: wrap; gap: 6px 18px; padding-left: 40px; }
+.policy-dim { display: inline-flex; align-items: center; gap: 6px; }
+.policy-dim-label { font-size: 12px; color: var(--el-text-color-secondary); white-space: nowrap; }
+.policy-dim :deep(.el-input-number) { width: 104px; }
 /* 执行日志：默认收起，点标题展开。终端风格固定深底——日志用浅底看不清层级 */
 .exec-card { padding: 10px 16px; }
 .exec-collapse { border: none; }

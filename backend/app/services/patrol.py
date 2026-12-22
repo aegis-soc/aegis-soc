@@ -445,6 +445,37 @@ ACCOUNT_THRESHOLDS: dict[str, str] = {
 }
 
 
+def _rule_enabled(key: str,
+                  thresholds: dict[str, dict[str, int]] | None = None) -> bool:
+    """规则是否启用：缺省或老配置没有 ``enabled`` 键一律按启用。
+
+    显式 ``enabled=0``（页面关闭）才停用；规则之间相互独立，例如关掉
+    ``slow_scan`` 只关这一条跨窗规则，不连带 ``slow_bruteforce`` /
+    ``persistent_source``。
+    """
+    policy = (thresholds or {}).get(key)
+    if not isinstance(policy, dict) or "enabled" not in policy:
+        return True
+    value = policy.get("enabled")
+    if isinstance(value, str):
+        return value.strip().lower() not in {"", "0", "false", "off", "no"}
+    return bool(value)
+
+
+def _rule_dim(key: str, dim: str,
+              thresholds: dict[str, dict[str, int]] | None = None) -> int:
+    """某条规则某个维度的生效阈值：页面配置优先，缺省/非法回默认。"""
+    default = int((DEFAULT_THRESHOLDS.get(key) or {}).get(dim, 1))
+    policy = (thresholds or {}).get(key)
+    if not isinstance(policy, dict) or dim not in policy:
+        return default
+    try:
+        value = int(policy[dim])
+    except (TypeError, ValueError):
+        return default
+    return value if value >= 1 else default
+
+
 def _shape(key: str, thresholds: dict[str, dict[str, int]] | None = None
            ) -> dict[str, int]:
     """取某条形状规则的有效阈值：页面配置优先，缺项/非法值回默认。
@@ -453,7 +484,8 @@ def _shape(key: str, thresholds: dict[str, dict[str, int]] | None = None
     这里负责「判定时取值」——测试与脚本直接调用 ``build_candidates`` 时没有
     cfg，必须还能拿到默认值，不能因为少传一个 dict 就全部空转。
     """
-    base = dict(DEFAULT_THRESHOLDS.get(key) or {})
+    base = {dim: int(DEFAULT_THRESHOLDS[key][dim])
+            for dim in (DEFAULT_THRESHOLDS.get(key) or {}) if dim != "enabled"}
     dims = (thresholds or {}).get(key)
     if isinstance(dims, dict):
         for name, value in dims.items():
@@ -473,22 +505,62 @@ def _shape_threshold_text(t: dict[str, int]) -> str:
             f" / ≥{t.get('domains')} 域名 / {last}，任一满足")
 
 
+def _rule_threshold_text(key: str,
+                         thresholds: dict[str, dict[str, int]] | None = None) -> str:
+    """单条规则的门槛文案，数字取当前生效配置（不是写死的默认值）。"""
+    if key in ("ips_observed", "waf_observed"):
+        return _shape_threshold_text(_shape(key, thresholds))
+    if key == "waf_reject":
+        return f"窗口内 ≥{_rule_dim(key, 'hits', thresholds)} 次 REJECT"
+    if key == "bruteforce_login":
+        return f"登录页 REJECT ≥{_rule_dim(key, 'hits', thresholds)} 次"
+    if key == "high_freq":
+        return f"窗口内 ≥{_rule_dim(key, 'hits', thresholds)} 条"
+    if key == "multi_stream":
+        return f"同 IP 出现在 ≥{_rule_dim(key, 'streams', thresholds)} 条日志流"
+    if key == "scan_multi_vector":
+        return f"≥{_rule_dim(key, 'categories', thresholds)} 类且含配置/备份类"
+    if key == "scan_dir_bruteforce":
+        return f"同类 ≥{_rule_dim(key, 'paths', thresholds)} 条不同路径"
+    if key == "scan_db_panel":
+        return f"≥{_rule_dim(key, 'panels', thresholds)} 个不同数据库面板"
+    if key == "auth_redirect_scan":
+        return f"同源 ≥{_rule_dim(key, 'paths', thresholds)} 个不同 URL 路径"
+    if key == "slow_scan":
+        return (f"24h 累计 ≥{_rule_dim(key, 'hits', thresholds)} 条且 "
+                f"≥{_rule_dim(key, 'rounds', thresholds)} 轮")
+    if key == "slow_bruteforce":
+        return f"1h 内 REJECT 累计 ≥{_rule_dim(key, 'rejects', thresholds)}"
+    if key == "persistent_source":
+        return (f"24h 出现 ≥{_rule_dim(key, 'rounds', thresholds)} 轮且 "
+                f"≥{_rule_dim(key, 'hits', thresholds)} 条")
+    if key == "ip_multi_account":
+        return f"同 IP 访问 ≥{_rule_dim(key, 'accounts', thresholds)} 个账号"
+    if key == "acct_multi_ip":
+        return f"≥{_rule_dim(key, 'ips', thresholds)} 个源 IP"
+    if key == "acct_multi_ua":
+        return f"≥{_rule_dim(key, 'uas', thresholds)} 个 UA"
+    if key == "acct_auth_burst":
+        return f"认证重定向 ≥{_rule_dim(key, 'hits', thresholds)} 次"
+    if key == "acct_cross_domain":
+        return f"≥{_rule_dim(key, 'domains', thresholds)} 个目标域"
+    if key in ACCOUNT_RULES:
+        return ACCOUNT_THRESHOLDS.get(key, "")
+    return RULE_THRESHOLDS.get(key, "")
+
+
 def rule_meta(key: str, thresholds: dict[str, dict[str, int]] | None = None
               ) -> dict[str, Any]:
-    """单条规则的展示元数据：名称、权重、说明、门槛。
+    """单条规则的展示元数据：名称、权重、说明、门槛与启停状态。
 
-    ``thresholds`` 传当前配置时，形状规则的门槛按页面设置现算——否则运营把
-    「目标 IP」从 3 调到 5，弹层里还写着 3，规则说明就成了错误信息。
+    ``thresholds`` 传当前配置时，全部门槛与 ``enabled`` 按页面设置现算——
+    否则运营把阈值调了/规则关了，规则说明弹层里还是出厂数字与「启用」。
     """
-    table, fixed = ((ACCOUNT_RULES, ACCOUNT_THRESHOLDS) if key in ACCOUNT_RULES
-                    else (RULES, RULE_THRESHOLDS))
+    table = ACCOUNT_RULES if key in ACCOUNT_RULES else RULES
     name, weight, desc = table[key]
-    if key in ("ips_observed", "waf_observed"):
-        threshold = _shape_threshold_text(_shape(key, thresholds))
-    else:
-        threshold = fixed.get(key, "")
     return {"key": key, "name": name, "weight": weight, "desc": desc,
-            "threshold": threshold,
+            "threshold": _rule_threshold_text(key, thresholds),
+            "enabled": _rule_enabled(key, thresholds),
             # 扫的是哪批日志：五条 WAF 规则共用同一批数据，说明里不写清楚，
             # 运营看到「各扫 1 条」会以为是五条规则各拉了一次。
             "scope": (ACCOUNT_SCOPE_LABEL if key in ACCOUNT_RULES
@@ -588,7 +660,7 @@ ACCOUNT_FLOOR: dict[str, tuple[int, str]] = {
 
 def _rule_floor(key: str, thresholds: dict[str, dict[str, int]] | None = None
                 ) -> tuple[int, str]:
-    """规则本轮所需的最低原料量 ``(条数下限, 人话)``。"""
+    """规则本轮所需的最低原料量 ``(条数下限, 人话)``；阈值按生效配置现算。"""
     if key in ("ips_observed", "waf_observed"):
         shape = _shape(key, thresholds)
         # 四维取「或」：一条日志最多贡献 1 个目标 / 端口 / 域名 / URL，所以条数
@@ -598,6 +670,28 @@ def _rule_floor(key: str, thresholds: dict[str, dict[str, int]] | None = None
                 else f"同源 {shape['hits']} 条")
         return floor, (f"需铺开：{shape['targets']} 目标 / {shape['ports']} 端口 / "
                        f"{shape['domains']} 域名 / {last}")
+    # 跨窗规则的原料是留痕 IP：一条都算，门槛在 24h/1h 累计上
+    if key in ("slow_scan", "slow_bruteforce", "persistent_source"):
+        return 1, RULE_FLOOR[key][1]
+    spec: dict[str, tuple[str, str]] = {
+        "waf_reject": ("hits", "同源 ≥{n} 次 REJECT"),
+        "bruteforce_login": ("hits", "同源登录页 REJECT ≥{n} 次"),
+        "high_freq": ("hits", "同源 ≥{n} 条"),
+        "multi_stream": ("streams", "同 IP 跨 ≥{n} 条流"),
+        "scan_multi_vector": ("categories", "≥{n} 类探测器"),
+        "scan_dir_bruteforce": ("paths", "同类 ≥{n} 条不同路径"),
+        "scan_db_panel": ("panels", "≥{n} 个面板产品"),
+        "auth_redirect_scan": ("paths", "同源 ≥{n} 个不同 redirect_auth 路径"),
+        "ip_multi_account": ("accounts", "同 IP ≥{n} 个账号"),
+        "acct_multi_ip": ("ips", "≥{n} 个源 IP"),
+        "acct_multi_ua": ("uas", "≥{n} 个 UA"),
+        "acct_auth_burst": ("hits", "认证重定向 ≥{n} 次"),
+        "acct_cross_domain": ("domains", "≥{n} 个目标域"),
+    }
+    if key in spec:
+        dim, text = spec[key]
+        n = _rule_dim(key, dim, thresholds)
+        return n, text.format(n=n)
     table = ACCOUNT_FLOOR if key in ACCOUNT_RULES else RULE_FLOOR
     return table.get(key, (1, ""))
 
@@ -620,6 +714,7 @@ def rule_scan_rows(scan: dict[str, Any], ledger_ips: int,
     rows: list[dict[str, Any]] = []
     truncated = {str(name).upper() for name in (scan.get("streams_truncated") or [])}
     for key, (name, weight, _desc) in RULES.items():
+        enabled = _rule_enabled(key, thresholds)
         scope, scope_label = RULE_SCOPE.get(key, ("alert", "告警类日志"))
         scanned, unit = _rule_scanned(scope, scan, ledger_ips)
         floor, floor_text = _rule_floor(key, thresholds)
@@ -627,21 +722,24 @@ def rule_scan_rows(scan: dict[str, Any], ledger_ips: int,
         rows.append({"key": key, "name": name, "weight": weight, "kind": "ip",
                      "scope": scope_label, "scanned": scanned, "unit": unit,
                      "hits": hit, "floor": floor, "floor_text": floor_text,
-                     # 没扫到（scanned=0）另有一种含义，不重复标「原料不足」
-                     "short": bool(scanned and hit == 0 and scanned < floor),
+                     "enabled": enabled, "disabled": not enabled,
+                     # 没扫到（scanned=0）/ 已停用另有一种含义，不重复标「原料不足」
+                     "short": bool(enabled and scanned and hit == 0 and scanned < floor),
                      "truncated": scope.split(":", 1)[1] in truncated
                      if scope.startswith("stream:") else False})
     for key, (name, weight, _desc) in ACCOUNT_RULES.items():
+        enabled = _rule_enabled(key, thresholds)
         scanned, unit = _rule_scanned("access", scan, ledger_ips)
         floor, floor_text = _rule_floor(key, thresholds)
         hit = int(account_rule_hits.get(key, 0))
         rows.append({"key": key, "name": name, "weight": weight, "kind": "account",
                      "scope": ACCOUNT_SCOPE_LABEL, "scanned": scanned, "unit": unit,
                      "hits": hit, "floor": floor, "floor_text": floor_text,
-                     "short": bool(scanned and hit == 0 and scanned < floor),
+                     "enabled": enabled, "disabled": not enabled,
+                     "short": bool(enabled and scanned and hit == 0 and scanned < floor),
                      "truncated": False})
     # 命中的排前面（同分保持规则表原序）：值班员第一屏只看「这轮到底中了什么」
-    rows.sort(key=lambda r: 0 if r["hits"] else 1)
+    rows.sort(key=lambda r: (1 if r["disabled"] else 0, 0 if r["hits"] else 1))
     return rows
 
 
@@ -1208,15 +1306,17 @@ class AccountFinding:
             items = []
         return [str(i)[:120] for i in items[:limit]]
 
-    def rules_payload(self) -> list[dict[str, Any]]:
+    def rules_payload(self, thresholds: dict[str, dict[str, int]] | None = None
+                      ) -> list[dict[str, Any]]:
         return [
-            {**rule_meta(key), "count": count,
+            {**rule_meta(key, thresholds), "count": count,
              "evidence": self.evidence_for(key)}
             for key, count in sorted(self.rule_counts.items(), key=lambda kv: -kv[1])
             if key in ACCOUNT_RULES
         ]
 
-    def to_payload(self) -> dict[str, Any]:
+    def to_payload(self, thresholds: dict[str, dict[str, int]] | None = None
+                   ) -> dict[str, Any]:
         top_ips = [
             {"ip": ip, "hits": hits}
             for ip, hits in sorted(self.ips.items(), key=lambda kv: -kv[1])[:5]
@@ -1230,7 +1330,7 @@ class AccountFinding:
             "top_ips": top_ips,
             "ua_count": len(self.uas),
             "domain_count": len(self.domains),
-            "rules": self.rules_payload(),
+            "rules": self.rules_payload(thresholds),
             "risk": self.weight,
             "severity": self.severity,
             "first_seen": self.first_seen.isoformat() + "Z" if self.first_seen else None,
@@ -1391,6 +1491,8 @@ def _settle_shape(candidate: Candidate, key: str,
     把它捞回来）。证据第一行写达标维度，值班员第一眼就能看出「凭什么判封」。
     """
     count_attr, targets_attr, ports_attr, domains_attr, urls_attr = SHAPE_FIELDS[key]
+    if not _rule_enabled(key, thresholds):
+        return
     observes = getattr(candidate, count_attr)
     if not observes:
         return
@@ -1595,10 +1697,13 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         # 「有告警但没拦」的两条规则只做**采集**，判定放到循环后：单条可能是
         # 设备误报，必须看多目标 / 多端口 / 多域名 / 高频这四种形状才判。
         # IPS 低危（severity 1/2 = info/low）不计：设备自己都说不是事。
-        if stream == "IPS" and action in {"observe", "audit"} and severity not in (1, 2):
+        if (stream == "IPS" and action in {"observe", "audit"}
+                and severity not in (1, 2)
+                and _rule_enabled("ips_observed", thresholds)):
             _collect_shape(candidate, "ips_observed", record, rule_name, action)
         if stream == "WAF":
-            if action in {"observe", "pass"}:
+            if (action in {"observe", "pass"}
+                    and _rule_enabled("waf_observed", thresholds)):
                 _collect_shape(candidate, "waf_observed", record, rule_name, action)
             elif action == "reject":
                 candidate.waf_rejects += 1
@@ -1621,7 +1726,7 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                 if last_hop and last_hop != l3_value:
                     candidate.spoofed = True   # XFF 链最后一个 ≠ 直连 L3 → 疑似伪造
                     candidate.note("waf_spoofed", f"XFF 链尾 {last_hop} / 直连 {l3_value}")
-        if has_intel_signal(record):
+        if has_intel_signal(record) and _rule_enabled("intel_hit", thresholds):
             candidate.add_rule("intel_hit")
             candidate.note("intel_hit", rule_name or "情报字段命中")
         # URL 扫描特征：这里只收集证据，判定放到循环后统一做（要看整体形状，
@@ -1660,9 +1765,11 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
 
     # 访问类唯一的 IP 侧信号：一个源 IP 对多个账号发起访问（撞库/账号喷洒）。
     # 风险在 IP，可交给封禁链路；同一 IP 若有告警类命中则合并，不另开一条。
-    for ip, stat in access_ip.items():
+    multi_account_items = (access_ip.items()
+                           if _rule_enabled("ip_multi_account", thresholds) else ())
+    for ip, stat in multi_account_items:
         account_count = len(stat["accounts"])
-        if account_count < IP_MULTI_ACCOUNT_THRESHOLD:
+        if account_count < _rule_dim("ip_multi_account", "accounts", thresholds):
             continue
         candidate = bucket.get(ip)
         if candidate is None:
@@ -1683,28 +1790,32 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
 
     candidates: list[Candidate] = []
     for candidate in bucket.values():
-        if candidate.hits >= HIGH_FREQ_THRESHOLD:
+        if (_rule_enabled("high_freq", thresholds)
+                and candidate.hits >= _rule_dim("high_freq", "hits", thresholds)):
             candidate.add_rule("high_freq")
             candidate.note("high_freq", f"窗口内 {candidate.hits} 条 / 流 {','.join(sorted(candidate.streams))}")
-        if len(candidate.streams) >= 2:
+        if (_rule_enabled("multi_stream", thresholds)
+                and len(candidate.streams) >= _rule_dim("multi_stream", "streams", thresholds)):
             candidate.add_rule("multi_stream")
             candidate.note("multi_stream", " / ".join(sorted(candidate.streams)))
         # 计数型规则：达阈值才升级，计数值写进 rule_counts 供告警详情展示
-        if candidate.waf_rejects >= WAF_REJECT_THRESHOLD:
+        if (_rule_enabled("waf_reject", thresholds)
+                and candidate.waf_rejects >= _rule_dim("waf_reject", "hits", thresholds)):
             candidate.rule_counts["waf_reject"] = candidate.waf_rejects
             for line in _reject_evidence(
                     candidate.waf_rejects, " REJECT",
                     candidate.waf_reject_urls, candidate.waf_reject_targets,
                     candidate.waf_reject_samples):
                 candidate.note("waf_reject", line, limit=4)
-        if candidate.brute_logins >= BRUTE_LOGIN_THRESHOLD:
+        if (_rule_enabled("bruteforce_login", thresholds)
+                and candidate.brute_logins >= _rule_dim("bruteforce_login", "hits", thresholds)):
             candidate.rule_counts["bruteforce_login"] = candidate.brute_logins
             for line in _reject_evidence(
                     candidate.brute_logins, "登录页 REJECT",
                     candidate.brute_login_urls, candidate.brute_login_targets,
                     candidate.brute_login_samples):
                 candidate.note("bruteforce_login", line, limit=4)
-        if candidate.spoofed:
+        if candidate.spoofed and _rule_enabled("waf_spoofed", thresholds):
             candidate.add_rule("waf_spoofed")
         # IPS / WAF「有告警但没拦」：四个维度取「或」——横向、端口扫描、多站点、
         # 高频是四种不同的攻击形状，任一铺开就够判。**都不达标就一条规则都不记**，
@@ -1718,44 +1829,51 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         #    拉 .env —— 敏感类正是把扫描器与人工排查分开的那条线；
         # ③ 同一类别 ≥6 个不同路径：目录爆破，人手不会点 6 个不同后台路径；
         # ④ ≥2 个不同数据库面板产品：正常只用自己那一个，扫描器才挨个试。
-        if candidate.scan_strong:
+        if candidate.scan_strong and _rule_enabled("scan_sensitive_file", thresholds):
             candidate.rule_counts["scan_sensitive_file"] = len(candidate.scan_strong)
             for path in sorted(candidate.scan_strong):
                 candidate.note("scan_sensitive_file", path)
-        if (len(candidate.scan_categories) >= SCAN_CATEGORIES_MIN
+        if (_rule_enabled("scan_multi_vector", thresholds)
+                and len(candidate.scan_categories) >= _rule_dim(
+                    "scan_multi_vector", "categories", thresholds)
                 and candidate.scan_categories & url_probe.SENSITIVE_CATEGORIES):
             candidate.rule_counts["scan_multi_vector"] = len(candidate.scan_categories)
             candidate.note("scan_multi_vector", " / ".join(sorted(candidate.scan_categories)))
-        for category, paths in candidate.scan_paths.items():
-            if len(paths) >= SCAN_PATHS_MIN:
-                candidate.rule_counts["scan_dir_bruteforce"] = max(
-                    candidate.rule_counts.get("scan_dir_bruteforce", 0), len(paths))
-                for path in sorted(paths)[:3]:
-                    candidate.note("scan_dir_bruteforce", f"{category} · {path}")
-        if len(candidate.scan_db_panels) >= SCAN_DB_PANELS_MIN:
+        if _rule_enabled("scan_dir_bruteforce", thresholds):
+            for category, paths in candidate.scan_paths.items():
+                if len(paths) >= _rule_dim("scan_dir_bruteforce", "paths", thresholds):
+                    candidate.rule_counts["scan_dir_bruteforce"] = max(
+                        candidate.rule_counts.get("scan_dir_bruteforce", 0), len(paths))
+                    for path in sorted(paths)[:3]:
+                        candidate.note("scan_dir_bruteforce", f"{category} · {path}")
+        if (_rule_enabled("scan_db_panel", thresholds)
+                and len(candidate.scan_db_panels) >= _rule_dim(
+                    "scan_db_panel", "panels", thresholds)):
             candidate.rule_counts["scan_db_panel"] = len(candidate.scan_db_panels)
             for panel in sorted(candidate.scan_db_panels):
                 candidate.note("scan_db_panel", panel)
         # 认证重定向扫描：只看不同路径数（不要求路径分类命中）；计数值=路径数，
         # 与 scan_dir_bruteforce 同口径，证据列出最多 3 条去重路径。
-        if len(candidate.auth_redirect_paths) >= AUTH_REDIRECT_PATHS_MIN:
+        if (_rule_enabled("auth_redirect_scan", thresholds)
+                and len(candidate.auth_redirect_paths) >= _rule_dim(
+                    "auth_redirect_scan", "paths", thresholds)):
             candidate.rule_counts["auth_redirect_scan"] = len(
                 candidate.auth_redirect_paths)
             for path in sorted(candidate.auth_redirect_paths)[:3]:
                 candidate.note("auth_redirect_scan", path)
         # 后门文件名：命中数即计数值。证据在循环里按「文件名 · 路径」记（带目录
         # 才看得出是上传目录还是站点根），这里只结算计数，不重复记一遍。
-        if candidate.webshell_paths:
+        if candidate.webshell_paths and _rule_enabled("webshell_access", thresholds):
             candidate.rule_counts["webshell_access"] = len(candidate.webshell_paths)
         # 载荷规则：命中数即计数值（单条已足够，不要求频次）
-        if candidate.payload_hits:
+        if candidate.payload_hits and _rule_enabled("web_attack_payload", thresholds):
             candidate.rule_counts["web_attack_payload"] = len(candidate.payload_hits)
             for hit in candidate.payload_hits:
                 candidate.note("web_attack_payload", f"{hit.category}/{hit.evidence}")
             if len(candidate.samples) < 3:
                 candidate.samples.append(candidate.payload_hits[0].evidence[:80])
         # NemesIIS（CVE-2026-142748）：命中数即计数值（单条即足够，不要求频次）
-        if candidate.exploit_hits:
+        if candidate.exploit_hits and _rule_enabled("nemesiis_exploit", thresholds):
             candidate.rule_counts["nemesiis_exploit"] = len(candidate.exploit_hits)
             for hit in candidate.exploit_hits:
                 candidate.note("nemesiis_exploit", hit.evidence)
@@ -1837,6 +1955,7 @@ def _shape_diag_of(bucket: dict[str, Candidate]) -> dict[str, Any]:
 
 def build_account_findings(items: list[dict[str, Any]], window_end: datetime,
                             stream_nature: dict[str, str] | None = None,
+                            thresholds: dict[str, dict[str, int]] | None = None,
                             ) -> tuple[list[AccountFinding], dict[str, Any]]:
     """把「访问类」日志按账号聚合，输出异常账号清单（主体是账号，不封 IP）。
 
@@ -1895,13 +2014,18 @@ def build_account_findings(items: list[dict[str, Any]], window_end: datetime,
 
     findings: list[AccountFinding] = []
     for finding in bucket.values():
-        if len(finding.ips) >= ACCT_MULTI_IP_THRESHOLD:
+        if (_rule_enabled("acct_multi_ip", thresholds)
+                and len(finding.ips) >= _rule_dim("acct_multi_ip", "ips", thresholds)):
             finding.add_rule("acct_multi_ip", len(finding.ips))
-        if len(finding.uas) >= ACCT_MULTI_UA_THRESHOLD:
+        if (_rule_enabled("acct_multi_ua", thresholds)
+                and len(finding.uas) >= _rule_dim("acct_multi_ua", "uas", thresholds)):
             finding.add_rule("acct_multi_ua", len(finding.uas))
-        if finding.auth_count >= ACCT_AUTH_BURST_THRESHOLD:
+        if (_rule_enabled("acct_auth_burst", thresholds)
+                and finding.auth_count >= _rule_dim("acct_auth_burst", "hits", thresholds)):
             finding.add_rule("acct_auth_burst", finding.auth_count)
-        if len(finding.domains) >= ACCT_CROSS_DOMAIN_THRESHOLD:
+        if (_rule_enabled("acct_cross_domain", thresholds)
+                and len(finding.domains) >= _rule_dim(
+                    "acct_cross_domain", "domains", thresholds)):
             finding.add_rule("acct_cross_domain", len(finding.domains))
         if not finding.rule_counts:
             continue
@@ -1981,36 +2105,56 @@ def load_history(db: Session, now: datetime, hours: int = HISTORY_24H
     return out
 
 
-def history_qualifies(stat: HistoryStat) -> bool:
-    """跨窗三条规则的阈值判定；供「补建候选」与「已在本轮候选」共用。"""
-    return (
-        (stat.hits_24h >= SLOW_SCAN_HITS and stat.rounds_24h >= SLOW_SCAN_ROUNDS)
-        or stat.waf_1h >= SLOW_BF_REJECTS_1H
-        or (stat.rounds_24h >= PERSIST_ROUNDS and stat.hits_24h >= PERSIST_HITS)
-    )
+def history_qualifies(stat: HistoryStat,
+                      thresholds: dict[str, dict[str, int]] | None = None) -> bool:
+    """跨窗三条规则的阈值判定；供「补建候选」与「已在本轮候选」共用。
+
+    三条规则各自独立受开关与阈值约束：关闭其中一条（如 ``slow_scan``）
+    只停用该条，另两条仍按各自阈值判定。
+    """
+    return any((
+        (_rule_enabled("slow_scan", thresholds)
+         and stat.hits_24h >= _rule_dim("slow_scan", "hits", thresholds)
+         and stat.rounds_24h >= _rule_dim("slow_scan", "rounds", thresholds)),
+        (_rule_enabled("slow_bruteforce", thresholds)
+         and stat.waf_1h >= _rule_dim("slow_bruteforce", "rejects", thresholds)),
+        (_rule_enabled("persistent_source", thresholds)
+         and stat.rounds_24h >= _rule_dim("persistent_source", "rounds", thresholds)
+         and stat.hits_24h >= _rule_dim("persistent_source", "hits", thresholds)),
+    ))
 
 
-def _apply_history_rules(candidate: Candidate, stat: HistoryStat) -> None:
+def _apply_history_rules(candidate: Candidate, stat: HistoryStat,
+                         thresholds: dict[str, dict[str, int]] | None = None
+                         ) -> None:
     """把跨窗命中写进 ``rule_counts``；count 用轮次/次数，前端直接展示形状。"""
-    if stat.hits_24h >= SLOW_SCAN_HITS and stat.rounds_24h >= SLOW_SCAN_ROUNDS:
+    if (_rule_enabled("slow_scan", thresholds)
+            and stat.hits_24h >= _rule_dim("slow_scan", "hits", thresholds)
+            and stat.rounds_24h >= _rule_dim("slow_scan", "rounds", thresholds)):
         candidate.rule_counts["slow_scan"] = stat.rounds_24h
         candidate.note("slow_scan", f"24h {stat.hits_24h} 条 / {stat.rounds_24h} 轮")
-    if stat.waf_1h >= SLOW_BF_REJECTS_1H:
+    if (_rule_enabled("slow_bruteforce", thresholds)
+            and stat.waf_1h >= _rule_dim("slow_bruteforce", "rejects", thresholds)):
         candidate.rule_counts["slow_bruteforce"] = stat.waf_1h
         candidate.note("slow_bruteforce", f"1h 内 REJECT {stat.waf_1h} 次")
-    if stat.rounds_24h >= PERSIST_ROUNDS and stat.hits_24h >= PERSIST_HITS:
+    if (_rule_enabled("persistent_source", thresholds)
+            and stat.rounds_24h >= _rule_dim("persistent_source", "rounds", thresholds)
+            and stat.hits_24h >= _rule_dim("persistent_source", "hits", thresholds)):
         candidate.rule_counts["persistent_source"] = stat.rounds_24h
         candidate.note("persistent_source",
                        f"24h 出现 {stat.rounds_24h} 轮 / {stat.hits_24h} 条")
 
 
 def apply_history(db: Session, candidates: list[Candidate], now: datetime,
-                  hours: int = HISTORY_24H) -> tuple[list[Candidate], int]:
+                  hours: int = HISTORY_24H,
+                  thresholds: dict[str, dict[str, int]] | None = None
+                  ) -> tuple[list[Candidate], int]:
     """把跨窗累计合并进候选，并**补建**本轮单窗看不见的慢速 IP。
 
     补建是这套方案的关键：慢速 IP 本轮可能只命中 2~4 条，一条规则都不达标，
     根本不在 ``candidates`` 里。若只给已有候选「附加统计」，它们永远进不来。
-    返回 ``(合并后的候选, 补建条数)``。
+    返回 ``(合并后的候选, 补建条数)``。``thresholds`` 控制三条跨窗规则的
+    独立开关与阈值（关掉某条后既不叠加也不因它补建）。
     """
     stats = load_history(db, now, hours)
     by_ip = {c.ip: c for c in candidates}
@@ -2018,7 +2162,7 @@ def apply_history(db: Session, candidates: list[Candidate], now: datetime,
     for ip, stat in stats.items():
         target = by_ip.get(ip)
         if target is None:
-            if not history_qualifies(stat):
+            if not history_qualifies(stat, thresholds):
                 continue
             target = Candidate(
                 ip=ip, hits=stat.hits_1h, severity=stat.severity,
@@ -2033,7 +2177,7 @@ def apply_history(db: Session, candidates: list[Candidate], now: datetime,
         target.hist_waf_1h = stat.waf_1h
         target.hist_first = stat.first
         target.hist_last = stat.last
-        _apply_history_rules(target, stat)
+        _apply_history_rules(target, stat, thresholds)
     merged = candidates + extra
     merged.sort(key=lambda c: (c.severity, c.weight, c.hits), reverse=True)
     return merged[:MAX_CANDIDATES], len(extra)
@@ -3254,11 +3398,19 @@ def _run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system
         window_start=start, window_end=end, created_by=created_by,
     )
     thr = cfg.thresholds or {}
-    thr_text = " · ".join(
-        f"{'IPS' if key.startswith('ips') else 'WAF'} "
-        f"{val.get('targets', 0)}/{val.get('ports', 0)}/"
-        f"{val.get('domains', 0)}/{val.get('hits', 0)}"
-        for key, val in thr.items())
+    shape_parts = []
+    for key in ("ips_observed", "waf_observed"):
+        val = thr.get(key) or {}
+        tag = "IPS" if key == "ips_observed" else "WAF"
+        if not _rule_enabled(key, thr):
+            shape_parts.append(f"{tag} 已停用")
+        elif key == "ips_observed":
+            shape_parts.append(f"{tag} {val.get('targets', 0)}/{val.get('ports', 0)}/"
+                               f"{val.get('domains', 0)}/{val.get('hits', 0)}")
+        else:
+            shape_parts.append(f"{tag} {val.get('targets', 0)}/{val.get('ports', 0)}/"
+                               f"{val.get('domains', 0)}/{val.get('urls', 0)}(URL)")
+    thr_text = " · ".join(shape_parts)
     trace.add(f"开始巡检（{'手动' if trigger == 'manual' else '定时'}"
               f"{' · ' + created_by if created_by else ''}）：窗口 "
               f"{start:%m-%d %H:%M} → {end:%H:%M}（UTC），回看重叠 {cfg.overlap}s",
@@ -3270,6 +3422,15 @@ def _run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system
               f"{cfg.max_records} 条" + (f"（{overrides}）" if overrides else "")
               + (f" · 阈值 {thr_text}" if thr_text else ""),
               phase="config")
+    disabled_rules = [
+        key for key in [*RULES, *ACCOUNT_RULES]
+        if not _rule_enabled(key, cfg.thresholds)
+    ]
+    if disabled_rules:
+        names = "、".join((RULES.get(key) or ACCOUNT_RULES.get(key))[0]
+                          for key in disabled_rules)
+        trace.add(f"已停用规则 {len(disabled_rules)} 条：{names}",
+                  phase="config", level="warn")
 
     # 未配置 MCP 时不报错、不刷屏：记一条 skipped，页面能看出"还没接上"
     if not cfg.configured:
@@ -3385,7 +3546,8 @@ def _run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system
             verdict_cfg=verdict_cfg, proxy_stats=proxy_stats, stream_nature=natures,
             ledger=ledger, thresholds=cfg.thresholds, shape_diag=shape_diag, scan=scan)
         # 访问类日志按账号研判（只提示，不产生 IP 封禁）
-        account_findings, account_stats = build_account_findings(records, end, natures)
+        account_findings, account_stats = build_account_findings(
+            records, end, natures, thresholds=cfg.thresholds)
         access_streams = sorted(name for name, nature in natures.items() if nature == "access")
         alert_streams = sorted(name for name, nature in natures.items() if nature != "access")
 
@@ -3405,7 +3567,8 @@ def _run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system
         db.flush()
         # 跨窗判定：给本轮候选补 1h/24h 统计，并把「单窗看不见、但跨窗达标」的
         # 慢速 IP 补建成候选。补建发生在闸门之前，所以它们同样要过白名单/已封。
-        candidates, added_by_history = apply_history(db, candidates, now)
+        candidates, added_by_history = apply_history(db, candidates, now,
+                                                      thresholds=cfg.thresholds)
         # 规则级白名单：某 IP 在某条规则下加白（历史候选行「加白」），该规则不再
         # 对它产出候选；同一 IP 命中的其它规则照常判定。放在跨窗补建之后，慢速
         # 规则同样受约束。
@@ -3590,6 +3753,10 @@ def _run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system
             # 与 steps 配合，回答「候选 0 是没攻击，还是压根没扫到」。
             "scan": scan,
             "rule_scan": scan_rows,
+            "disabled_rules": [
+                {"key": key, "name": (RULES.get(key) or ACCOUNT_RULES.get(key))[0]}
+                for key in disabled_rules
+            ],
             # 形状规则（IPS 未阻断 / WAF 放行）的诊断：候选为 0 时人能分清
             # 「没攻击」还是「没达标」，页面据此提示，也方便按现场数据调阈值
             "shape_observe": shape_diag,
@@ -3611,7 +3778,7 @@ def _run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system
                 for key, count in sorted(account_rule_hits.items(), key=lambda kv: -kv[1])
                 if key in ACCOUNT_RULES
             ],
-            "accounts": [f.to_payload() for f in account_findings[:20]],
+            "accounts": [f.to_payload(cfg.thresholds) for f in account_findings[:20]],
             "account_total": len(account_findings),
             "decisions": decisions,
             # 已封仍命中：不是"要不要封"，而是"封了没挡住"，单列供排查设备/规则
