@@ -58,7 +58,7 @@ from app.models import (
     ThreatDomain,
 )
 from app.services import patrol
-from app.services.mcp_client import McpError
+from app.services.mcp_client import McpError, McpTransportError
 
 logger = logging.getLogger("aegis")
 
@@ -1334,10 +1334,31 @@ def _live_request_fields(stream: dict[str, Any]) -> list[str]:
     return fields
 
 
+def _tool_error_text(result: Any) -> str:
+    """MCP ``tools/call`` 工具级错误（``isError=true``）的文本；正常返回空串。
+
+    不能把 isError 当普通空结果：真机参数越界（limit / range_seconds）或列名被拒时
+    返回的是 isError 文本而不是 JSON-RPC error；旧实现解析后抽不出 records，所有流
+    静默显示「取回 0」，看不到任何原因。
+    """
+    if not isinstance(result, dict) or not result.get("isError"):
+        return ""
+    parts: list[str] = []
+    for block in result.get("content") or []:
+        if isinstance(block, dict) and block.get("type") == "text":
+            text = str(block.get("text") or "").strip()
+            if text:
+                parts.append(text)
+    text = " ".join(parts).strip()
+    if not text:
+        text = json.dumps(result, ensure_ascii=False, default=str)
+    return text[:500]
+
+
 def _mcp_search(client: Any, cfg: Any, schema: Any, stream: dict[str, Any], query: str,
                 start: datetime, end: datetime, limit: int,
                 fields: list[str]) -> list[dict[str, Any]]:
-    """调一次检索工具；带 fields 被拒时自动退回不指定列重试一次。"""
+    """调一次检索工具；带 fields 被拒（含 isError 文本拒绝）时自动退回不指定列重试一次。"""
     stream_id = str(stream.get("stream_id") or "")
     args = patrol.map_arguments(schema, stream_id=stream_id, query=query,
                                 start=start, end=end, limit=limit, fields=fields)
@@ -1347,8 +1368,18 @@ def _mcp_search(client: Any, cfg: Any, schema: Any, stream: dict[str, Any], quer
             "from": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "to": end.strftime("%Y-%m-%dT%H:%M:%SZ"), "limit": limit,
         }
+
+    def call(arguments: dict[str, Any]) -> list[dict[str, Any]]:
+        result = client.call_tool(cfg.tool, arguments)
+        err = _tool_error_text(result)
+        if err:
+            raise McpError(f"MCP 工具返回错误：{err}")
+        return patrol.extract_records(patrol.parse_tool_result(result))
+
     try:
-        result = client.call_tool(cfg.tool, args)
+        return call(args)
+    except McpTransportError:
+        raise
     except McpError:
         if not fields:
             raise
@@ -1360,8 +1391,7 @@ def _mcp_search(client: Any, cfg: Any, schema: Any, stream: dict[str, Any], quer
                 "from": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "to": end.strftime("%Y-%m-%dT%H:%M:%SZ"), "limit": limit,
             }
-        result = client.call_tool(cfg.tool, fallback)
-    return patrol.extract_records(patrol.parse_tool_result(result))
+        return call(fallback)
 
 
 # ---------------------------------------------------------------- 分片取数（纯函数，便于测试）
@@ -1859,7 +1889,7 @@ def _schema_time_mode(schema: dict[str, Any] | None) -> str:
 
 
 def _schema_limit_cap(schema: dict[str, Any] | None, default: int) -> int:
-    """schema 对 limit 声明的 maximum（没声明就按平台单流上限）。"""
+    """schema 对 limit 声明的 maximum（没声明就按 default）。"""
     props = (schema or {}).get("properties")
     if not isinstance(props, dict):
         return default
@@ -1870,6 +1900,94 @@ def _schema_limit_cap(schema: dict[str, Any] | None, default: int) -> int:
         if isinstance(maximum, (int, float)) and maximum >= 1:
             return max(1, min(int(default), int(maximum)))
     return default
+
+
+def _schema_range_cap(schema: dict[str, Any] | None, default: int) -> int:
+    """schema 对 range_seconds 声明的 maximum（没声明就按 default）。"""
+    props = (schema or {}).get("properties")
+    if not isinstance(props, dict):
+        return default
+    name = next((n for n in patrol.ARG_ALIASES["range"] if n in props), None)
+    declared = props.get(name) if name else None
+    if isinstance(declared, dict):
+        maximum = declared.get("maximum")
+        if isinstance(maximum, (int, float)) and maximum >= 1:
+            return max(1, min(int(default), int(maximum)))
+    return default
+
+
+# 相对时间窗（只有 range_seconds）参数被服务端拒绝时的降级阶梯：
+# limit 逐级降到 1000；窗口逐级缩到 24h / 6h / 1h。真机 schema 未必声明 maximum，
+# 只能靠工具级错误识别越界，再按阶梯重试，避免所有流静默取回 0。
+_REL_LIMIT_FALLBACKS = (1000,)
+_REL_WINDOW_FALLBACKS = (86400, 21600, 3600)
+
+
+def _relative_attempts(span: int, limit: int, range_cap: int) -> list[tuple[int, int]]:
+    """生成 (窗口秒数, limit) 尝试序列：首项为理想请求（整窗 + 默认 limit），去重保序。"""
+    span = max(1, min(int(span), max(1, int(range_cap))))
+    base_limit = max(1, int(limit))
+    plans: list[tuple[int, int]] = [(span, base_limit)]
+    for smaller in _REL_LIMIT_FALLBACKS:
+        if smaller < base_limit:
+            plans.append((span, smaller))
+    for cap in _REL_WINDOW_FALLBACKS:
+        if cap < span:
+            plans.append((cap, min(base_limit, 1000)))
+    seen: set[tuple[int, int]] = set()
+    out: list[tuple[int, int]] = []
+    for item in plans:
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
+def _collect_relative(fetch_fn: Callable[[datetime, datetime, int], list[dict[str, Any]]],
+                      live_end: datetime, attempts: list[tuple[int, int]], *,
+                      cancel_check: Callable[[], bool] | None = None,
+                      on_progress: Callable[[int, int], None] | None = None) -> dict[str, Any]:
+    """按尝试序列取数（只认「过去 N 秒」的工具）。
+
+    成功返回后 ``window_seconds`` 为实际生效窗口；若因参数被拒缩短了窗口或返回打满，
+    ``truncated`` 置真。传输层失败（网络/超时）不再继续重试；工具级参数错误逐级降级。
+    """
+    ideal_span = attempts[0][0] if attempts else 1
+    collected: dict[str, Any] = {
+        "records": [], "fetched": 0, "truncated": False, "calls": 0,
+        "error": "", "cancelled": False, "window_seconds": ideal_span,
+    }
+    last_error = ""
+    ok = False
+    for win_sec, lim in attempts:
+        if cancel_check is not None and cancel_check():
+            collected["cancelled"] = True
+            break
+        collected["calls"] += 1
+        if on_progress is not None:
+            on_progress(collected["calls"], collected["fetched"])
+        try:
+            got = list(fetch_fn(live_end - timedelta(seconds=win_sec), live_end, lim) or [])
+        except McpTransportError as exc:
+            last_error = str(exc)[:300] or exc.__class__.__name__
+            break
+        except Exception as exc:  # noqa: BLE001 - 工具级错误（参数越界等）按阶梯继续尝试
+            last_error = str(exc)[:300] or exc.__class__.__name__
+            continue
+        records = got[:LIVE_MAX_PER_STREAM]
+        collected["records"] = records
+        collected["fetched"] = len(records)
+        collected["window_seconds"] = win_sec
+        collected["truncated"] = (win_sec < ideal_span) or (
+            bool(got) and (len(got) >= lim or len(got) > len(records)))
+        last_error = ""
+        ok = True
+        break
+    if not ok:
+        collected["error"] = last_error or "实时查询失败"
+    if on_progress is not None:
+        on_progress(collected["calls"], collected["fetched"])
+    return collected
 
 
 # 只认 Graylog 全局唯一的消息主键；不要用裸 ``id``（可能是业务列，重复会误删真日志）
@@ -1899,7 +2017,7 @@ def _stream_partial(info: dict[str, Any], stream: dict[str, Any], cfg: Any,
         "name": name, "source_code": str(stream.get("source_code") or ""),
         "stream_id": str(stream.get("stream_id") or ""),
         "status": "ok", "fetched": 0, "matched": 0, "truncated": False,
-        "error": "", "duration_ms": 0, "partial": None,
+        "error": "", "duration_ms": 0, "partial": None, "window_seconds": None,
     }
     started = time.monotonic()
     if not str(stream.get("stream_id") or "").strip():
@@ -1924,21 +2042,21 @@ def _stream_partial(info: dict[str, Any], stream: dict[str, Any], cfg: Any,
         if _schema_time_mode(schema) == "relative":
             # 真机 Graylog 7.1 MCP search_messages 只声明 range_seconds：切片拿不到
             # 历史窗口，只会把最近的命中按片数重复并漏掉更早日志，改为整窗单次查询。
-            limit = _schema_limit_cap(schema, LIVE_MAX_PER_STREAM)
-            collected = {"records": [], "fetched": 0, "truncated": False,
-                         "calls": 1, "error": "", "cancelled": False}
-            try:
-                got = list(fetch_fn(live_start, live_end, limit) or [])
-            except Exception as exc:  # noqa: BLE001 - 与 collect_stream_records 口径一致
-                collected["error"] = str(exc)[:300] or exc.__class__.__name__
-            else:
-                records = got[:LIVE_MAX_PER_STREAM]
-                collected["records"] = records
-                collected["fetched"] = len(records)
-                collected["truncated"] = bool(got) and (
-                    len(got) >= limit or len(got) > len(records))
-            if job_id and idx >= 0:
-                _update_progress(job_id, idx, calls=1, fetched=collected["fetched"])
+            # limit 默认用 LIVE_SLICE_LIMIT（5000，旧切片每次调用的安全值），不用
+            # 20000；服务端未见得接受，被拒（工具级 isError）时按阶梯降 limit / 缩窗口。
+            span = max(1, int((live_end - live_start).total_seconds()))
+            limit = _schema_limit_cap(schema, LIVE_SLICE_LIMIT)
+            range_cap = _schema_range_cap(schema, LIVE_MAX_DAYS * 86400)
+            attempts = _relative_attempts(span, limit, range_cap)
+
+            def rel_progress(calls: int, fetched: int) -> None:
+                if job_id and idx >= 0:
+                    _update_progress(job_id, idx, calls=calls, fetched=fetched)
+
+            collected = _collect_relative(
+                fetch_fn, live_end, attempts, cancel_check=cancel, on_progress=rel_progress,
+            )
+            base["window_seconds"] = collected.get("window_seconds")
         else:
             collected = collect_stream_records(
                 fetch_fn, live_start, live_end, cancel_check=cancel, on_progress=on_progress,
@@ -2007,6 +2125,7 @@ def _finish_live(info: dict[str, Any], win: dict[str, Any], results: list[dict[s
             "fetched": _safe_int(res.get("fetched")),
             "matched": _safe_int(res.get("matched")),
             "truncated": bool(res.get("truncated")), "error": res.get("error") or "",
+            "window_seconds": res.get("window_seconds"),
             "duration_ms": _safe_int(res.get("duration_ms")),
         })
         if not partial:

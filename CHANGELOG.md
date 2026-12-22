@@ -5,6 +5,15 @@
 ## [Unreleased]
 
 ### 修复
+- **全量搜索所有流「取回 0 / 命中 0」**：两个原因叠加——① MCP 工具级 `isError` 被
+  `parse_tool_result` 当普通文本解析成空记录，参数越界/列被拒时全部流静默显示取回 0；
+  ② 上一版整窗单次查询传 `limit=20000`、`range_seconds=7d`，超出真机服务端允许范围即
+  返回 `isError`。现：`_mcp_search` 识别 `isError` 并抛错（带服务端错误文本；`fields`
+  被拒自动退回不指定列重试）；`limit` 默认改为 `LIVE_SLICE_LIMIT=5000` 且受 schema
+  `maximum` 约束，`range_seconds` 受 schema `maximum` 约束；工具级参数错误按阶梯降级重试
+  （`limit` 5000→1000，窗口 24h→6h→1h），窗口缩短时 `truncated` 置真并带
+  `window_seconds`，全失败则流 `status=error` 显示原因。回归 `tests/test_trace_search.py`
+  （27 passed），文档同步 `docs/trace-search.md` §4、`docs/user-manual.md` §3.5。
 - **全局搜索同源多流（共用 `stream_id`）的子流不再消失**：上一版对共用 `stream_id` 的流
   只要存在无附加 `query` 的通配流就跳过子流，导致零信任主流 + `ZTNA-AUTH` 时页面上的
   `ZTNA-AUTH` 流整体消失（其日志被并入主流标签）。现改为**所有流都保留并独立统计**：

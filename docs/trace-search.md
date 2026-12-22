@@ -111,8 +111,14 @@
   - **只声明 `range_seconds`（Graylog 7.1 原生形态，无 from/to）**：每次调用只能表达
     「最近 N 秒」，无法定位历史时间片——若仍按切片循环，7d 的 7 片都会变成「最近 24h」，
     同一批近期命中被重复 7 次且更早日志永远取不到。因此改为**整窗单次查询**
-    （`range_seconds=整窗秒数`，`limit` 取 `LIVE_MAX_PER_STREAM=20000` 与 schema
-    `maximum` 的较小值）；返回数达到 limit 即标记 `truncated`。
+    （`range_seconds=整窗秒数`，受 schema `maximum` 约束；`limit` 默认取
+    `LIVE_SLICE_LIMIT=5000` 与 schema `maximum` 的较小值，不再用 20000——部分实现
+    上限 1000/Range 24h，越界返回的是工具级 `isError` 而非 JSON-RPC error）；
+    返回数达到 limit 即标记 `truncated`。若服务端以 `isError` 拒绝参数，按阶梯降级重试：
+    `limit` 降到 1000 → 窗口依次缩到 24h / 6h / 1h；成功缩短窗口后 `truncated` 置真，
+    各流结果带 `window_seconds` 标明实际覆盖秒数；全失败则该流 `status=error` 并带错误文本。
+    **工具级 `isError` 不再当空结果**：`_mcp_search` 识别 `isError` 文本并抛错（`fields`
+    被拒时同样先退回不指定列重试一次），避免所有流静默显示「取回 0」。
   - 两种模式都会按 Graylog 全局消息 ID（`_id` / `gl2_message_id` / `graylog_msg_id`）
     去重；无 ID 的记录原样保留，不按内容误删真重复日志。
 - 并发与生命周期：`threading.Thread` + `ThreadPoolExecutor(max_workers=min(4, 流数))`，

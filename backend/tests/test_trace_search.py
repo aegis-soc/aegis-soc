@@ -32,6 +32,7 @@ from app.models import (
 )
 from app.security import hash_password
 from app.services import patrol, trace_search
+from app.services.mcp_client import McpError
 
 TARGET_IP = "45.83.220.10"
 CIDR_IP = "45.83.220.77"
@@ -1094,14 +1095,113 @@ def test_relative_range_tool_queries_whole_window_once(client, monkeypatch):
         info, stream, SimpleNamespace(tool="search_messages"), start, end)
     assert len(calls) == 1                       # 整窗只查一次
     assert calls[0]["s"] == start and calls[0]["e"] == end
-    assert calls[0]["limit"] == trace_search.LIVE_MAX_PER_STREAM
+    assert calls[0]["limit"] == trace_search.LIVE_SLICE_LIMIT
     assert res["status"] == "ok" and res["matched"] == 2 and res["fetched"] == 2
     assert res["partial"]["matched"] == 2
+    assert res["window_seconds"] == 7 * 86400
 
     # map_arguments 实际发出的是 range_seconds=整窗秒数，且不带 from/to
     args = patrol.map_arguments(schema, stream_id="sid-ztna", query="x",
                                 start=start, end=end, limit=100, fields=["timestamp"])
     assert args["range_seconds"] == 7 * 86400 and "from" not in args
+
+
+def test_mcp_search_tool_is_error_raises_and_retries_without_fields():
+    """工具级 isError 不能静默当 0 条：带 fields 被拒先退回无 fields，仍失败则抛出文本。"""
+    schema = {"properties": {"query": {"type": "string"}, "stream_id": {"type": "string"},
+                             "range_seconds": {"type": "integer"}, "limit": {"type": "integer"},
+                             "fields": {"type": "array"}}}
+    start = datetime(2026, 12, 15, 10, 0, 0)
+    end = datetime(2026, 12, 22, 10, 0, 0)
+    calls: list[dict] = []
+
+    class FieldRejectClient:
+        def call_tool(self, name, arguments):
+            calls.append(dict(arguments))
+            if arguments.get("fields"):
+                return {"isError": True,
+                        "content": [{"type": "text", "text": "unknown fields: url"}]}
+            return {"content": [{"type": "text", "text": json.dumps(
+                {"messages": [{"_id": "m1", "src_ip": TARGET_IP}]})}]}
+
+    got = trace_search._mcp_search(FieldRejectClient(), SimpleNamespace(tool="search_messages"),
+                                   schema, {"stream_id": "s1"}, "q", start, end, 100,
+                                   ["src_ip", "url"])
+    assert len(calls) == 2 and "fields" not in calls[1]
+    assert [r["_id"] for r in got] == ["m1"]
+
+    class AlwaysErrorClient:
+        def call_tool(self, name, arguments):
+            return {"isError": True, "content": [{"type": "text", "text": "limit too large"}]}
+
+    with pytest.raises(McpError) as exc:
+        trace_search._mcp_search(AlwaysErrorClient(), SimpleNamespace(tool="search_messages"),
+                                 schema, {"stream_id": "s1"}, "q", start, end, 5000, [])
+    assert "limit too large" in str(exc.value)
+
+
+def test_relative_retry_shrinks_limit_then_window_and_marks_truncated(monkeypatch):
+    """range_seconds/limit 被服务端拒绝时按阶梯降级重试，并标注窗口缩短（truncated）。"""
+    info = trace_search.normalize_query(TARGET_IP)
+    stream = {"label": "零信任接入", "name": "ZTNA", "stream_id": "sid-ztna",
+              "source_code": "ztna", "field_mapping": {}, "query": ""}
+    start = datetime(2026, 12, 15, 10, 0, 0)
+    end = datetime(2026, 12, 22, 10, 0, 0)
+    schema = {"properties": {
+        "streams": {"type": "array"}, "query": {"type": "string"},
+        "range_seconds": {"type": "integer"}, "limit": {"type": "integer"},
+        "fields": {"type": "array"},
+    }}
+
+    class RelClient:
+        def tool_schema(self, name):
+            return schema
+
+    seen: list[tuple[int, int]] = []
+
+    def fake_mcp(cl, cfg, sch, st, query, s, e, limit, fields):
+        span = int((e - s).total_seconds())
+        seen.append((span, limit))
+        if limit > 1000:
+            raise McpError("MCP 工具返回错误：limit must be <= 1000")
+        if span > 86400:
+            raise McpError("MCP 工具返回错误：range_seconds must be <= 86400")
+        return [{"_id": "m1", "timestamp": "2026-12-22T09:00:00Z",
+                 "src_ip": TARGET_IP, "action": "block"}]
+
+    monkeypatch.setattr(patrol, "build_client", lambda cfg=None, db=None: RelClient())
+    monkeypatch.setattr(trace_search, "_mcp_search", fake_mcp)
+    res = trace_search._stream_partial(
+        info, stream, SimpleNamespace(tool="search_messages"), start, end)
+    assert seen == [(7 * 86400, 5000), (7 * 86400, 1000), (86400, 1000)]
+    assert res["status"] == "ok" and res["matched"] == 1
+    assert res["truncated"] is True and res["window_seconds"] == 86400
+
+
+def test_relative_retry_reports_error_instead_of_silent_zero(monkeypatch):
+    """降级全失败时流状态为 error 并带错误文本，而不是显示取回 0。"""
+    info = trace_search.normalize_query(TARGET_IP)
+    stream = {"label": "WAF", "name": "WAF", "stream_id": "sid-waf",
+              "source_code": "waf", "field_mapping": {}, "query": ""}
+    start = datetime(2026, 12, 22, 9, 0, 0)
+    end = datetime(2026, 12, 22, 10, 0, 0)
+    schema = {"properties": {"streams": {"type": "array"}, "query": {"type": "string"},
+                             "range_seconds": {"type": "integer"}, "limit": {"type": "integer"},
+                             "fields": {"type": "array"}}}
+
+    class ErrClient:
+        def tool_schema(self, name):
+            return schema
+
+    def fake_mcp(*args, **kwargs):
+        raise McpError("MCP 工具返回错误：invalid query syntax")
+
+    monkeypatch.setattr(patrol, "build_client", lambda cfg=None, db=None: ErrClient())
+    monkeypatch.setattr(trace_search, "_mcp_search", fake_mcp)
+    res = trace_search._stream_partial(
+        info, stream, SimpleNamespace(tool="search_messages"), start, end)
+    assert res["status"] == "error" and res["fetched"] == 0
+    assert "invalid query syntax" in res["error"]
 
 
 def test_dedupe_records_only_by_graylog_message_id():
