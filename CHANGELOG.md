@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 ### 新增
+- **新增 MySQL 口令自愈脚本 `scripts/reset_mysql_password.py`**：解决部署升级后 api 报 `(1045, "Access denied for user 'aegis'@...")` 的问题（mysql 数据卷里保存的账号口令与当前 `.env` 不一致）。脚本读取 `.env`（自动去 CRLF / BOM，若 `DATABASE_URL` 里口令与 `MYSQL_PASSWORD` 不一致先备份 `.env` 再同步）、优先用当前 root 口令直连执行 `ALTER USER`，失败则停 mysql 后挂同一数据卷起 `--skip-grant-tables --skip-networking` 临时实例（`mysql:8.0`）重置 `root@localhost` 与 `aegis@%` 口令，随后重建 mysql 并重启 api/worker/beat/frontend，并以 root + 业务账号实连与 `/api/healthz` 双重验证（不依赖会误报 healthy 的 `mysqladmin ping`）。只改账号口令与容器环境，不动表结构和业务数据。用法：`python3 scripts/reset_mysql_password.py --yes`；文档同步 `docs/install.md` §8。
 - **日志巡检融合 AI 异常研判；菜单更名：原「日志巡检」→「AI 巡检」，原「AI 巡检」→「平台健康体检」**：
   巡检每轮结束后，若本轮有候选 IP 或账号异常（`patrol_ai.run_should_analyze`），自动把
   **脱敏后的告警摘要**交给已配置的 LLM，从边界安全产品（IPS / WAF / 零信任）与访问行为视角输出

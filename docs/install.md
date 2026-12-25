@@ -240,7 +240,7 @@ cd backend && pytest -q
 
 | 现象 | 排查 |
 |---|---|
-| `api` 反复重启，日志出现「等待数据库就绪」 | 检查 `mysql` 是否 healthy、`DATABASE_URL` 中的口令与 `MYSQL_PASSWORD` 是否一致 |
+| `api` 反复重启，日志出现「等待数据库就绪」 | 检查 `mysql` 是否 healthy、`DATABASE_URL` 中的口令与 `MYSQL_PASSWORD` 是否一致；若日志是 `1045 Access denied` 且 `.env` 未改，执行 `python3 scripts/reset_mysql_password.py --yes`，脚本会按 `.env` 重置 MySQL 的 `root` / `aegis` 口令并重建容器（只改账号口令，不动业务数据；`.env` 异常时会先备份修正） |
 | 健康检查 500 | `docker compose logs api` 查看 bootstrap 异常；确认 `sql/init.sql` 已挂载 |
 | 告警返回 403 | `secret` 与 `GRAYLOG_WEBHOOK_SECRET` 不一致，或配置了 `GRAYLOG_BEARER_TOKEN` 但请求未带 |
 | 告警 accepted 但没有任务 | 依次检查：熔断开关、白名单命中、IP 是否为内网/保留地址、策略置信度与阈值、设备能力矩阵 |
