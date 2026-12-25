@@ -183,7 +183,8 @@ RBAC 角色：
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/audit` | 审计日志（`op_type` / `operator`） |
-| GET | `/dashboard` | 首页统计与最近告警（`ineffective_block`：近 24h 封禁未生效提示；`patrol_overview`：近 24h 日志巡检态势——轮次/可疑命中/可封禁候选/异常账号/规则 Top5/24 小时趋势/最近一轮）。整页结果 Redis 缓存 30s；`kill_switch` 每次实时读取不随缓存延迟；`recent_alerts` 不含 `raw_payload` |
+| GET | `/dashboard` | 首页统计（`ineffective_block`：近 24h 封禁未生效提示；`patrol_overview`：近 24h 日志巡检态势——轮次/可疑命中/可封禁候选/异常账号/规则 Top5/24 小时趋势/最近一轮）。整页结果 Redis 缓存 30s；`kill_switch` 每次实时读取不随缓存延迟；`recent_alerts` 不再在页面展示（接口保留，不含 `raw_payload`） |
+| POST | `/dashboard/ai-summary` | 首页「AI 大盘总结」：把脱敏聚合指标交 AI 生成风险等级/总结/关键发现/建议（`dashboard:read`）；同一指标指纹缓存 10 分钟，`?force=1` 强制重算；统一经 `ai.guard.send`（审计 `purpose=dashboard_summary`） |
 | GET | `/system/status` | 版本、环境、缓存、熔断、插件数 |
 | GET / POST | `/system/kill-switch` | 读取 / 设置全局自动封禁熔断 |
 | GET | `/system/users` | 用户列表（仅 admin） |

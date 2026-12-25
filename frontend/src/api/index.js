@@ -48,6 +48,9 @@ export const api = {
   me: () => http.get('/auth/me'),
 
   dashboard: () => http.get('/dashboard'),
+  // 首页大盘 AI 总结：同一份指标 10 分钟复用缓存；force=true 强制重新生成
+  dashboardAiSummary: (force = false) =>
+    http.post('/dashboard/ai-summary', null, { params: { force: force ? 1 : 0 }, timeout: 60000 }),
   inspectionLatest: () => http.get('/inspections/latest'),
   inspectionRun: () => http.post('/inspections/run', null, { timeout: 90000 }),
   inspectionReports: (params) => http.get('/inspections/reports', { params }),

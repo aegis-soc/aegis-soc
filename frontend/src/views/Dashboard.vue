@@ -5,7 +5,7 @@
         <h2 class="page-title">{{ t('dashboard.title') }}</h2>
         <p class="page-desc">{{ t('dashboard.desc') }}</p>
       </div>
-      <el-button :icon="Refresh" @click="load">{{ t('common.action.refresh') }}</el-button>
+      <el-button :icon="Refresh" @click="refreshAll">{{ t('common.action.refresh') }}</el-button>
     </div>
 
     <el-alert v-if="data.kill_switch" type="danger" show-icon :closable="false" :title="t('dashboard.kill.title')"
@@ -182,19 +182,48 @@
       </el-space>
     </div>
 
-    <div class="table-card">
-      <h3 style="margin: 0 0 12px; font-size: 14px">{{ t('dashboard.recent.title') }}</h3>
-      <el-table :data="data.recent_alerts || []" size="small" stripe>
-        <el-table-column prop="received_at" :label="t('dashboard.recent.time')" width="170">
-          <template #default="{ row }">{{ fmt(row.received_at) }}</template>
-        </el-table-column>
-        <el-table-column prop="title" :label="t('dashboard.recent.alertTitle')" min-width="180" show-overflow-tooltip />
-        <el-table-column prop="source_system" :label="t('dashboard.recent.source')" width="100" />
-        <el-table-column prop="risk_level" :label="t('dashboard.recent.risk')" width="90">
-          <template #default="{ row }"><el-tag size="small" :type="riskType(row.risk_level)">{{ riskLabel(row.risk_level) }}</el-tag></template>
-        </el-table-column>
-        <el-table-column prop="status" :label="t('dashboard.recent.status')" width="120" />
-      </el-table>
+    <div class="table-card ai-card">
+      <div class="ai-head">
+        <div class="ai-head-left">
+          <h3 class="ai-title">{{ t('dashboard.ai.title') }}</h3>
+          <el-tag v-if="aiSummary" size="small" :type="aiStatusTagType" effect="plain">
+            {{ aiStatusText }}
+          </el-tag>
+          <span v-if="aiMeta" class="ai-meta">{{ aiMeta }}</span>
+        </div>
+        <el-button size="small" :loading="aiLoading" :disabled="aiLoading" @click="loadAiSummary(true)">
+          {{ t('dashboard.ai.rerun') }}
+        </el-button>
+      </div>
+      <div class="ai-hint">{{ t('dashboard.ai.hint') }}</div>
+
+      <div v-if="aiLoading && !aiSummary" class="ai-loading">{{ t('dashboard.ai.loading') }}</div>
+      <template v-else-if="aiSummary">
+        <template v-if="aiSummary.status === 'ok' && aiSummary.parsed !== false">
+          <div class="ai-summary">{{ aiSummary.summary || t('dashboard.ai.noSummary') }}</div>
+          <div v-if="(aiSummary.highlights || []).length" class="ai-highlights">
+            <div v-for="(h, i) in aiSummary.highlights" :key="i" class="ai-highlight">
+              <span v-if="h.label" class="ai-label">{{ h.label }}</span>
+              <span class="ai-detail">{{ h.detail }}</span>
+            </div>
+          </div>
+          <ul v-if="(aiSummary.advice || []).length" class="ai-advice">
+            <li v-for="(a, i) in aiSummary.advice" :key="i">{{ a }}</li>
+          </ul>
+        </template>
+        <template v-else-if="aiSummary.status === 'ok'">
+          <div class="ai-raw">{{ aiSummary.text }}</div>
+          <div class="ai-hint">{{ t('dashboard.ai.parseFallback') }}</div>
+        </template>
+        <div v-else class="ai-fallback">
+          <el-alert :type="aiSummary.status === 'skipped' ? 'info' : 'warning'" :closable="false" show-icon
+            :title="aiStatusText" :description="aiSummary.error || ''" />
+          <router-link v-if="aiSummary.status === 'skipped'" to="/ai" class="ai-link">
+            {{ t('dashboard.ai.goAi') }}
+          </router-link>
+        </div>
+      </template>
+      <div v-else class="ai-loading">{{ t('dashboard.ai.loading') }}</div>
     </div>
   </div>
 </template>
@@ -306,6 +335,47 @@ function riskType(level) {
   return ({ critical: 'danger', high: 'warning', medium: 'primary', low: 'info' })[level] || 'info'
 }
 
+// ---- 首页 AI 大盘总结：后端把本页聚合指标脱敏后交模型研判，按指标指纹缓存 10 分钟
+const aiSummary = ref(null)
+const aiLoading = ref(false)
+const aiStatusText = computed(() => {
+  const a = aiSummary.value
+  if (!a) return ''
+  if (a.status === 'ok') {
+    if (a.parsed === false) return t('dashboard.ai.status.parseFailed')
+    const key = `dashboard.ai.risk.${a.risk_level || 'unknown'}`
+    return te(key) ? t(key) : t('dashboard.ai.risk.unknown')
+  }
+  const key = `dashboard.ai.status.${a.status || 'failed'}`
+  return te(key) ? t(key) : String(a.status || '')
+})
+const aiStatusTagType = computed(() => {
+  const a = aiSummary.value
+  if (!a) return 'info'
+  if (a.status !== 'ok') return ['failed', 'blocked'].includes(a.status) ? 'danger' : 'info'
+  if (a.parsed === false) return 'warning'
+  return ({ normal: 'success', suspicious: 'warning', high: 'danger' })[a.risk_level] || 'info'
+})
+const aiMeta = computed(() => {
+  const a = aiSummary.value
+  if (!a || !a.model) return ''
+  return t('dashboard.ai.meta', { model: a.model, time: fmt(a.created_at) })
+})
+async function loadAiSummary(force = false) {
+  if (aiLoading.value) return
+  aiLoading.value = true
+  try {
+    const res = await api.dashboardAiSummary(force)
+    if (res?.ai_summary) aiSummary.value = res.ai_summary
+  } catch (e) { /* 拦截器已提示 */ } finally {
+    aiLoading.value = false
+  }
+}
+async function refreshAll() {
+  await load()
+  loadAiSummary(false)
+}
+
 // 封禁未生效提示里的 IP 预览：只列前三个，避免把首页撑长。
 // 三个数字必须带标签：黑名单记录条数（黑名单列表能逐条对上）、窗口内日志命中
 // 条数、判定轮数——只给一个裸数字，用户会拿"命中 3 条"去对"黑名单 1 条"。
@@ -336,6 +406,7 @@ async function load() {
 onMounted(async () => {
   window.addEventListener('resize', onResize)
   await load()
+  loadAiSummary(false)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize)
@@ -380,4 +451,19 @@ onBeforeUnmount(() => {
   .patrol-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .patrol-panels { grid-template-columns: 1fr; }
 }
+.ai-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
+.ai-head-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ai-title { margin: 0; font-size: 14px; font-weight: 600; }
+.ai-meta { font-size: 12px; color: var(--el-text-color-secondary); }
+.ai-hint { font-size: 12px; color: var(--el-text-color-secondary); line-height: 1.6; margin-bottom: 10px; }
+.ai-loading { font-size: 13px; color: var(--el-text-color-secondary); padding: 18px 0; }
+.ai-summary { font-size: 14px; font-weight: 600; line-height: 1.7; margin: 2px 0 10px; color: var(--el-text-color-primary); }
+.ai-highlights { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px; margin-bottom: 10px; }
+.ai-highlight { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; background: var(--el-fill-color-light); border-radius: 6px; font-size: 12px; line-height: 1.6; }
+.ai-label { font-weight: 600; color: var(--el-text-color-primary); }
+.ai-detail { color: var(--el-text-color-regular); }
+.ai-advice { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.8; color: var(--el-text-color-regular); }
+.ai-raw { font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; background: var(--el-fill-color-light); border-radius: 6px; padding: 8px 10px; margin-bottom: 6px; }
+.ai-fallback { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.ai-link { font-size: 12px; color: var(--el-color-primary); text-decoration: none; }
 </style>

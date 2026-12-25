@@ -12,7 +12,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func
 from sqlalchemy.orm import Session, defer
 
@@ -23,7 +23,7 @@ from app.deps import require_perms
 from app.models import (AlertEvent, DeviceTask, IocIndicator, IpWhitelist,
                         PatrolCandidate, PatrolRun, SecurityDevice)
 from app.schemas import AlertOut, DashboardOut
-from app.services import ban_layers, edge_analysis, lba
+from app.services import ban_layers, dashboard_ai, edge_analysis, lba
 from app.services.patrol import RULES
 
 logger = logging.getLogger("aegis")
@@ -32,6 +32,11 @@ router = APIRouter(prefix="/dashboard", tags=["大盘"])
 
 CACHE_KEY = "dashboard:overview"
 CACHE_TTL = 30
+
+# 大盘 AI 总结：按「脱敏指标指纹」缓存 10 分钟——同一份大盘数据只调一次模型，
+# 数字变化后自动重新生成；手动「重新生成」传 force=1 跳过缓存。
+AI_SUMMARY_CACHE_KEY = "dashboard:ai_summary"
+AI_SUMMARY_CACHE_TTL = 600
 
 # 日志巡检态势：与用户行为/边界防护态势一致按近 24h 统计。按小时分 24 个桶，
 # 桶起点=当前整点往前推 23h，所有指标（含轮次/候选）都限定在同一窗口内，
@@ -379,11 +384,8 @@ def _build(db: Session) -> dict[str, Any]:
     return data
 
 
-@router.get("")
-def dashboard(
-    db: Session = Depends(get_db),
-    _=Depends(require_perms("dashboard:read")),
-):
+def _overview(db: Session) -> dict[str, Any]:
+    """首页大盘数据（Redis 30s 缓存；熔断开关每次实时读，不随缓存延迟）。"""
     data: dict[str, Any] | None = None
     cached = cache.get(CACHE_KEY)
     if cached:
@@ -400,4 +402,55 @@ def dashboard(
             logger.warning("首页大盘缓存写入失败", exc_info=True)
     # 熔断开关必须实时反映，不跟着 30s 缓存延迟
     data["kill_switch"] = cache.kill_switch
-    return ok(data)
+    return data
+
+
+@router.get("")
+def dashboard(
+    db: Session = Depends(get_db),
+    _=Depends(require_perms("dashboard:read")),
+):
+    return ok(_overview(db))
+
+
+@router.post("/ai-summary")
+def dashboard_ai_summary(
+    force: bool = Query(False, description="忽略缓存，强制重新生成"),
+    db: Session = Depends(get_db),
+    _=Depends(require_perms("dashboard:read")),
+):
+    """把首页大盘的脱敏聚合指标交给 AI 总结，返回结论/发现/建议。
+
+    外发内容只含聚合计数与固定枚举（不含 IP、账号、域名、URL、告警标题、
+    日志原文）；统一经 ``services.ai.guard.send``（purpose=dashboard_summary）
+    出口复检并写 ``ai_call_log``。未配置 / 档位 none 返回 status=skipped。
+    同一份大盘指标 10 分钟内复用缓存，避免每次刷新都调用模型。
+    """
+    data = _overview(db)
+    fp = dashboard_ai.fingerprint(data)
+    if not force:
+        cached = cache.get(AI_SUMMARY_CACHE_KEY)
+        if cached:
+            try:
+                saved = json.loads(cached)
+            except (ValueError, TypeError):
+                saved = None
+            if (isinstance(saved, dict) and saved.get("fingerprint") == fp
+                    and isinstance(saved.get("result"), dict)):
+                result = {**saved["result"], "cached": True}
+                return ok({"ai_summary": result})
+
+    result = dashboard_ai.analyze(db, data)
+    result["cached"] = False
+    # 只缓存真正产出结论的结果；skipped / failed / blocked 不缓存，下次进来还能重试
+    if result.get("status") == "ok" and result.get("parsed") is not False:
+        try:
+            cache.set(
+                AI_SUMMARY_CACHE_KEY,
+                json.dumps({"fingerprint": fp, "result": result},
+                           ensure_ascii=False, default=str),
+                ex=AI_SUMMARY_CACHE_TTL,
+            )
+        except Exception:
+            logger.warning("大盘 AI 总结缓存写入失败", exc_info=True)
+    return ok({"ai_summary": result})
