@@ -179,6 +179,7 @@ export default {
       none: 'No egress',
       summary: 'Summary only (A)',
       feature: 'Summary + redacted features (B)',
+      full: 'Full (including tier C, use with caution)',
     },
     test: {
       button: 'Test connection',
@@ -193,7 +194,8 @@ export default {
     },
     hint: {
       ai_llm_base_url: 'e.g. https://ark.cn-beijing.volces.com/api/v3; empty skips all AI analysis',
-      ai_external_level: 'Class C data (internal IPs, credentials, payloads) never leaves at any level',
+      ai_external_level: 'Tier C data (internal IPs, credentials, payloads) is never sent by default; only the Full (use with caution) level sends it, and saving requires confirmation',
+      ai_external_level_full: 'Full level (includes sensitive tier C raw data) — use with caution',
       ai_redact_salt: 'HMAC salt for account aliases; small employee-ID space makes a leaked salt reversible',
       graylog_webhook_secret: 'Used to verify Graylog alert signatures; update Graylog after changing',
       default_block_duration: 'Used when a policy does not set its own duration; min 60s',

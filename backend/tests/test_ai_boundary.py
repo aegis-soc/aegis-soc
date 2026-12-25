@@ -58,6 +58,19 @@ def test_none_level_sends_nothing():
     assert clean == {} and masked == 0
 
 
+def test_full_level_allows_c_tier_fields_as_is():
+    """full 档（管理员显式选择，慎重）：C 档字段原样外发，不再抛错/脱敏。"""
+    record = {"stream": "WAF", "payload": "GET / HTTP/1.1",
+              "cookie": "JSESSIONID=abc", "username": "zhangsan",
+              "url": "/admin?token=abc", "raw_log": "..."}
+    clean, masked = redact.redact_record(record, level="full")
+    assert clean == record and masked == 0
+
+
+def test_full_level_is_listed_as_a_level():
+    assert redact.LEVELS == ("none", "summary", "feature", "full")
+
+
 # ---------------------------------------------------------------- 脱敏单项
 
 def test_url_templatizes_instance_segments():
@@ -191,6 +204,24 @@ def test_send_blocks_sensitive_payload_without_calling_api(client, monkeypatch):
     assert "内网IP" in (rows[0].sensitive or [])
 
 
+def test_send_full_level_records_rescan_hits_without_blocking(client, monkeypatch):
+    """full 档：出口复检命中只写入审计 sensitive，不拦截，API 仍被调用。"""
+    captured: dict = {}
+    _patch_ok(monkeypatch, captured)
+
+    with SessionLocal() as db:
+        reply = ai.send(db=db, purpose="full_leak", instruction="x",
+                        payload={"note": "内网 192.168.1.5 在扫描",
+                                 "cookie": "JSESSIONID=abc"},
+                        fields=["note"], level="full")
+
+    assert reply.ok and "192.168.1.5" in captured["content"]
+    row = _logs("ok")[0]
+    assert row.level == "full"
+    assert "内网IP" in (row.sensitive or [])
+    assert not _logs("blocked")
+
+
 def test_send_requires_audit_session(client, monkeypatch):
     _patch_ok(monkeypatch)
     with pytest.raises(ValueError):
@@ -285,6 +316,16 @@ def test_ai_status_reports_configuration(client, auth_headers, monkeypatch):
     # 字段范围要能给前端渲染，且不能把 C 档字段名当"可发字段"暴露出去
     assert "rule" in payload["field_scope"]["safe"]
     assert payload["field_scope"]["forbidden_count"] > 0
+
+
+def test_ai_status_warns_on_full_level(client, auth_headers, monkeypatch):
+    from app.runtime import runtime
+    monkeypatch.setitem(runtime._values, "ai_external_level", "full")
+    payload = client.get("/api/v1/ai/status", headers=auth_headers).json()["data"]
+
+    assert payload["level"] == "full"
+    assert any(note["level"] == "error" and "全量" in note["text"]
+               for note in payload["notes"])
 
 
 def test_ai_status_never_leaks_api_key(client, auth_headers):

@@ -15,7 +15,11 @@
   IPv4 替换为 ``{ip}``）；``feature`` 档才附带脱敏后的 query 参数名
   （值一律 ``***``）；其它自由文本（原始 evidence、错误信息等）一律不发；
 - 所有调用统一走 :func:`app.services.ai.guard.send`，出口复检命中即拒发，
-  每次真实外发（含失败/拦截）都记 ``ai_call_log``（``purpose=patrol_analysis``）。
+  每次真实外发（含失败/拦截）都记 ``ai_call_log``（``purpose=patrol_analysis``）；
+- 管理员显式选择「全量」（``AI_EXTERNAL_LEVEL=full``，慎重）时放宽到 C 档：
+  候选附真实 IP（``ip``）、证据发原始文本（``paths`` 不再模板化）、
+  流状态附 ``stream_id`` 与 ``error`` 原文、账号异常附 ``account_findings``；
+  出口复检只记录命中项到审计，不拦截。
 """
 from __future__ import annotations
 
@@ -75,6 +79,13 @@ INSTRUCTION = (
     "若没有明显异常，risk_level 用 normal，findings 可为空数组。"
 )
 
+# 全量档（慎重）的指令：把「不含真实 IP」换成明确告知已含敏感原文
+FULL_INSTRUCTION = INSTRUCTION.replace(
+    "候选以 c1、c2… 编号，数据中不含真实 IP、账号原文与报文原文，路径已做模板化脱敏。",
+    "候选以 c1、c2… 编号，每条附真实 IP（ip 字段）；当前为全量档（full，管理员显式选择），"
+    "路径、账号与错误原文均未脱敏，仅限授权研判，回复中不要复述凭据类原文。",
+)
+
 _RISK_ALIASES = {
     "high": "high", "critical": "high", "severe": "high", "高": "high", "高危": "high",
     "suspicious": "suspicious", "medium": "suspicious", "warn": "suspicious",
@@ -106,6 +117,30 @@ def _as_int(value: Any, default: int = 0) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+def _raw_evidence(row: Any) -> list[str]:
+    """全量档下的原始证据：evidence 与 samples 里的字符串原样保留（截断）。
+
+    仅 ``level=full`` 调用；整理顺序与 :func:`_candidate_paths` 一致，方便对照。
+    """
+    out: list[str] = []
+    evidence = _val(row, "evidence")
+    if isinstance(evidence, dict):
+        for rule_key in sorted(evidence):
+            value = evidence.get(rule_key)
+            items = value if isinstance(value, list) else [value]
+            for item in items:
+                text = str(item or "").strip()
+                if text and text not in out:
+                    out.append(text[:200])
+    samples = _val(row, "samples")
+    if isinstance(samples, list):
+        for item in samples:
+            text = str(item or "").strip()
+            if text and text not in out:
+                out.append(text[:200])
+    return out[:AI_MAX_PATHS_PER_CANDIDATE]
 
 
 def _safe_path(value: Any, level: str) -> tuple[str, bool] | None:
@@ -226,8 +261,8 @@ def _safe_history(value: Any) -> dict[str, Any]:
     return out
 
 
-def _streams(summary: dict[str, Any]) -> list[dict[str, Any]]:
-    """每流状态只发名字/条数/性质/是否失败；stream_id 与错误原文不外发。"""
+def _streams(summary: dict[str, Any], level: str = "summary") -> list[dict[str, Any]]:
+    """每流状态只发名字/条数/性质/是否失败；非全量档不发 stream_id 与错误原文。"""
     out: list[dict[str, Any]] = []
     for item in (summary.get("streams") or [])[:AI_MAX_STREAMS]:
         if not isinstance(item, dict):
@@ -245,6 +280,13 @@ def _streams(summary: dict[str, Any]) -> list[dict[str, Any]]:
             row["status"] = "error"
         if item.get("truncated"):
             row["truncated"] = True
+        if level == "full":
+            sid = str(item.get("stream_id") or "").strip()
+            if sid:
+                row["stream_id"] = sid[:64]
+            err = str(item.get("error") or "").strip()
+            if err:
+                row["error"] = err[:200]
         out.append(row)
     return out
 
@@ -283,10 +325,18 @@ def _build_payload(run: PatrolRun, candidates: list[Any],
             "hits": _as_int(_val(row, "hits")),
             "rules": _stream_hit_rules(_val(row, "rules")),
         }
-        paths, masked = _candidate_paths(row, level)
-        redactions += masked
-        if paths:
-            entry["paths"] = paths
+        if level == "full":
+            ip_value = str(_val(row, "ip_value") or "").strip()
+            if ip_value:
+                entry["ip"] = ip_value[:64]
+            raw = _raw_evidence(row)
+            if raw:
+                entry["paths"] = raw
+        else:
+            paths, masked = _candidate_paths(row, level)
+            redactions += masked
+            if paths:
+                entry["paths"] = paths
         history = _safe_history(_val(row, "history"))
         if history:
             entry["history"] = history
@@ -297,7 +347,7 @@ def _build_payload(run: PatrolRun, candidates: list[Any],
                    "start": str(run.window_start or "")[:32],
                    "end": str(run.window_end or "")[:32]},
         "totals": totals,
-        "streams": _streams(summary),
+        "streams": _streams(summary, level),
         "rule_hits": _rule_hits(summary.get("rules")),
         "account_rule_hits": _rule_hits(summary.get("account_rules"), limit=12),
         "candidates_total": _as_int(run.candidate_count),
@@ -307,6 +357,10 @@ def _build_payload(run: PatrolRun, candidates: list[Any],
         ),
         "candidates": items,
     }
+    if level == "full":
+        accounts = summary.get("accounts")
+        if isinstance(accounts, list) and accounts:
+            payload["account_findings"] = accounts[:10]
     return payload, redactions
 
 
@@ -438,12 +492,17 @@ def analyze_run(db: Session, run: PatrolRun, *, trigger: str = "auto") -> dict[s
         .all()
     )
     payload, redactions = _build_payload(run, rows, level)
+    full = level == "full"
     model = ai_client.model_name()
     fields = list(AUDIT_FIELDS)
+    if full:
+        fields += ["candidates.ip", "candidates.raw_paths", "streams.error",
+                   "account_findings"]
 
     try:
         reply = ai_guard.send(
-            db=db, purpose=PURPOSE, instruction=INSTRUCTION,
+            db=db, purpose=PURPOSE,
+            instruction=FULL_INSTRUCTION if full else INSTRUCTION,
             payload=payload, fields=fields, redactions=redactions, timeout=25,
         )
     except Exception as exc:  # noqa: BLE001 - AI 研判不能反噬巡检结果

@@ -5,19 +5,23 @@
 日志字段名随设备厂商变化（``patrol.FIELD_ALIASES`` 里 IP 就有 9 个别名），
 漏一个就等于把原文发出去了。
 
-三个档位，对应 ``AI_EXTERNAL_LEVEL``：
+四个档位，对应 ``AI_EXTERNAL_LEVEL``：
 
-- ``none``   完全不外发，只用规则模板；
-- ``summary`` 只发 A 档（规则名 / 动作 / 严重度 / 计数 / 分钟级时间桶）；
-- ``feature`` 额外发 B 档（脱敏后的 URL、账号哈希、UA 解析结果）。
+- ``none``    完全不外发，只用规则模板；
+- ``summary``  只发 A 档（规则名 / 动作 / 严重度 / 计数 / 分钟级时间桶）；
+- ``feature``  再发 B 档（脱敏后的 URL、账号哈希、UA 解析结果）；
+- ``full``     显式选中的「全量」档（慎重）：A + B + C 全部原样外发，含内网 IP、
+  账号原文、Cookie / 凭据、报文原文与错误原文。默认关闭，保存时要求管理员
+  二次确认，审计里记录命中项但**不拦截**。
 
-C 档（内网 IP、账号原文、Cookie、报文原文、设备指纹、配置原文）**不在任何
-档位的白名单里**，因此没有任何代码路径能让它们出网——这是设计上的，不是
-靠调用方自觉。
+前三档下 C 档（内网 IP、账号原文、Cookie、报文原文、设备指纹、配置原文）
+**不在白名单里**，没有任何代码路径能让它们出网；只有管理员显式切到
+``full`` 档才会放行——这是 deliberate 的设计，不是调用方自觉。
 
-脱敏之外还有一道 ``scan_sensitive`` 文本级复检：字段脱敏可能漏（例如 URL
-路径里嵌了内网 IP、UA 里带了工号），出网前对最终报文再扫一遍，命中即拒发
-（fail-closed）。宁可这条总结退回规则模板，也不把可疑内容送出去。
+脱敏之外还有一道 ``scan_sensitive`` 文本级复检：``summary`` / ``feature``
+下字段脱敏漏网（例如 URL 路径里嵌了内网 IP、UA 里带了工号）时，出网前对
+最终报文再扫一遍，命中即拒发（fail-closed）；``full`` 档命中只记录到审计
+``sensitive`` 字段供核对，不拦截（C 档内容本来就会被它命中）。
 """
 from __future__ import annotations
 
@@ -61,7 +65,7 @@ FORBIDDEN_FIELDS: frozenset[str] = frozenset({
     "config", "env", "connection_string",
 })
 
-LEVELS = ("none", "summary", "feature")
+LEVELS = ("none", "summary", "feature", "full")
 
 # 路径里的"实例段"模板化：数字、UUID、长十六进制一律折叠
 _NUM_SEG = re.compile(r"(?<=/)\d+(?=/|$)")
@@ -172,12 +176,18 @@ def redact_record(record: dict, *, level: str = "summary",
     """按档位裁剪一条日志记录；返回 ``(可外发的字段, 脱敏次数)``。
 
     未列入白名单的键直接丢弃——包括调用方新加的字段，必须先在这里登记
-    才会被发送。这是 default-deny 的实现点。
+    才会被发送。这是 default-deny 的实现点。``full`` 档例外：显式选中后
+    全部字段（含 C 档）原样返回，用于「慎重」场景。
     """
     if level not in LEVELS:
         level = "summary"
     if level == "none":
         return {}, 0
+    if level == "full":
+        # 全量档（慎重）：管理员显式选中后 C 档也可外发，字段原样保留；
+        # 仍经 guard 审计与出口复检记录，只是不拦截。
+        return {k: v for k, v in (record or {}).items()
+                if v not in (None, "", [], {})}, 0
 
     out: dict = {}
     masked = 0

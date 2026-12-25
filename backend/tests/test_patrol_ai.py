@@ -100,6 +100,69 @@ def test_build_payload_feature_masks_query_values_not_names():
         "/.env?token=***&next=***", "/admin/{id}?q=***"]
 
 
+def test_build_payload_full_level_includes_c_tier():
+    """full 档（慎重）：真实 IP、原始证据、流错误原文与账号异常随摘要外发。"""
+    run = _fake_run()
+    run.summary = dict(run.summary, accounts=[
+        {"account": "alice", "display_name": "张三", "hits": 5},
+    ])
+    payload = patrol_ai.build_payload(run, [_fake_candidate()], level="full")
+    blob = json.dumps(payload, ensure_ascii=False)
+
+    cand = payload["candidates"][0]
+    assert cand["ip"] == "45.33.21.61"
+    assert cand["paths"] == [
+        "/1.2.3.4/probe",
+        "/probe/98765?q=alice",
+        "https://target.example/.env?token=supersecret → 10.2.3.4:443（oa.corp.local）",
+        "user=alice password=123456",
+        "/admin/12345",
+        "admin",
+    ]
+    # 全量档仍受单候选最多 6 条证据的上限约束
+    assert len(cand["paths"]) == patrol_ai.AI_MAX_PATHS_PER_CANDIDATE
+    assert payload["streams"][0]["error"] == "http://secret-host.internal/api?token=abc"
+    assert payload["account_findings"] == [{"account": "alice", "display_name": "张三",
+                                            "hits": 5}]
+    for secret in ("45.33.21.61", "alice", "supersecret", "10.2.3.4",
+                   "secret-host.internal"):
+        assert secret in blob
+
+
+def test_analyze_run_full_level_uses_full_instruction(client, monkeypatch):
+    db = SessionLocal()
+    try:
+        run = PatrolRun(
+            trigger="manual", mode="dry-run", status="ok",
+            window_start=utcnow() - timedelta(minutes=5), window_end=utcnow(),
+            fetched=10, candidate_count=1, summary={"streams": [], "rules": []},
+        )
+        db.add(run); db.flush()
+        db.add(PatrolCandidate(
+            run_id=run.id, ip_value="45.33.21.61", streams="WAF", hits=6, severity=4,
+            rules=[], samples=["/index.php?id=1"], evidence={}, decision="would_block",
+        ))
+        db.commit()
+        captured = {}
+
+        def fake_send(**kwargs):
+            captured.update(kwargs)
+            return AiReply("{}", "ok", "")
+
+        monkeypatch.setattr(patrol_ai.ai_client, "configured", lambda: True)
+        monkeypatch.setattr(patrol_ai.ai_client, "model_name", lambda *a, **k: "test-model")
+        monkeypatch.setattr(patrol_ai.ai_guard, "current_level", lambda: "full")
+        monkeypatch.setattr(patrol_ai.ai_guard, "send", fake_send)
+
+        patrol_ai.analyze_run(db, run, trigger="manual")
+    finally:
+        db.close()
+
+    assert captured["instruction"] == patrol_ai.FULL_INSTRUCTION
+    assert captured["payload"]["candidates"][0]["ip"] == "45.33.21.61"
+    assert "candidates.ip" in captured["fields"]
+
+
 def test_analyze_run_parses_reply_and_maps_candidate_ip(client, monkeypatch):
     db = SessionLocal()
     try:

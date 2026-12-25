@@ -97,7 +97,7 @@ v2 起巡检从「平台体检」升级为**两层视角**——先回答「防�
 AI_LLM_BASE_URL=https://ark.cn-beijing.volces.com/api/v3
 AI_LLM_API_KEY=<方舟 API Key>
 AI_LLM_MODEL=doubao-seed-2-1-pro-260915   # 或推理接入点 ID（ep- 开头）
-AI_EXTERNAL_LEVEL=summary                  # none 不外发 / summary 仅 A 档 / feature 再加脱敏 B 档
+AI_EXTERNAL_LEVEL=summary                  # none 不外发 / summary 仅 A 档 / feature 再加脱敏 B 档 / full 全量（含 C 档，慎重）
 AI_REDACT_SALT=<随机 32 字节>               # 账号别名用，勿与其它系统复用
 # OpenAI 则是 AI_LLM_BASE_URL=https://api.openai.com/v1 + AI_LLM_MODEL=gpt-4o-mini
 ```

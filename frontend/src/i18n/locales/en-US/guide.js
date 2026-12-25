@@ -66,7 +66,7 @@ export default {
       edge: { name: 'Edge product analysis', desc: 'IPS / WAF / situational awareness 24h events, attackers and blocking' },
       threatDomains: { name: 'Threat domains', desc: 'Lookup-only ledger of malicious domains, no auto-blocking' },
       chat: { name: 'AI assistant', desc: 'Natural-language queries over platform data and guidance' },
-      aiGateway: { name: 'AI access', desc: 'Model endpoint, external sharing level (none / summary / feature) and call audit' },
+      aiGateway: { name: 'AI access', desc: 'Model endpoint, external sharing level (none / summary / feature / full) and call audit' },
       blacklistIp: { name: 'IP blocklist', desc: 'Active / expired / rejected states and manual entries' },
       blacklistDomain: { name: 'Domain blocklist', desc: 'Malicious domain block records' },
       whitelistIp: { name: 'IP allowlist', desc: 'Protected addresses and subnets, takes precedence over blocking' },

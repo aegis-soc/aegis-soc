@@ -179,6 +179,7 @@ export default {
       none: '不外发',
       summary: '仅摘要（A 档）',
       feature: '摘要 + 脱敏特征（B 档）',
+      full: '全量（含 C 档，慎重）',
     },
     test: {
       button: '测试连接',
@@ -193,7 +194,8 @@ export default {
     },
     hint: {
       ai_llm_base_url: '如 https://ark.cn-beijing.volces.com/api/v3；留空则所有 AI 分析跳过，巡检总结回退规则模板',
-      ai_external_level: 'C 档数据（内网 IP、凭据、报文原文）任何档位都不外发',
+      ai_external_level: 'C 档数据（内网 IP、凭据、报文原文）默认不外发；只有选「全量（慎重）」档才会外发，保存时需二次确认',
+      ai_external_level_full: '全量档（含 C 档敏感原文），慎用',
       ai_redact_salt: '账号别名用的 HMAC 盐；工号空间小，泄露等于可反查',
       graylog_webhook_secret: 'Graylog 推送告警时用于校验签名，换掉后需同步改 Graylog 侧',
       default_block_duration: '策略未单独指定时长时使用；60 秒起',

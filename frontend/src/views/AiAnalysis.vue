@@ -179,6 +179,11 @@
                   <span class="text-muted">{{ t('system.config.hint.ai_external_level') }}</span>
                 </div>
               </div>
+              <el-alert
+                v-if="cfgValues.ai_external_level === 'full'"
+                type="error" :closable="false" show-icon style="margin-top: 8px; max-width: 620px"
+                :title="t('ai.config.fullWarning')"
+              />
             </el-form-item>
           </el-form>
         </template>
@@ -256,8 +261,11 @@
           <el-table-column :label="t('ai.col.detail')" min-width="220">
             <template #default="{ row }">
               <span v-if="row.error" style="color: var(--el-color-danger)">{{ row.error }}</span>
-              <span v-else-if="row.sensitive && row.sensitive.length" style="color: var(--el-color-warning)">
-                {{ t('ai.log.sensitive', { items: row.sensitive.join('、') }) }}
+              <span
+                v-else-if="row.sensitive && row.sensitive.length"
+                :style="{ color: row.level === 'full' ? 'var(--el-color-danger)' : 'var(--el-color-warning)' }"
+              >
+                {{ t(row.level === 'full' ? 'ai.log.sensitiveFull' : 'ai.log.sensitive', { items: row.sensitive.join('、') }) }}
               </span>
               <span v-else class="text-muted">{{ t('ai.log.hash', { n: row.prompt_hash || '—' }) }}</span>
             </template>
@@ -298,7 +306,7 @@ const secretMeta = reactive({
   ai_llm_api_key: { set: false, source: '', tail: '', broken: false },
   ai_redact_salt: { set: false, source: '', tail: '', broken: false },
 })
-const levelChoices = ref(['none', 'summary', 'feature'])
+const levelChoices = ref(['none', 'summary', 'feature', 'full'])
 const cfgLoading = ref(false)
 const cfgSaving = ref(false)
 const mkLoading = ref(false)
@@ -350,6 +358,17 @@ async function loadConfig() {
 }
 
 async function saveConfig() {
+  // 全量档（含 C 档敏感原文）：每次保存都二次确认，防误点
+  if (cfgValues.ai_external_level === 'full') {
+    try {
+      await ElMessageBox.confirm(
+        t('ai.config.fullConfirm'),
+        t('ai.config.fullConfirmTitle'),
+        { type: 'error', confirmButtonText: t('ai.config.fullConfirmOk'),
+          cancelButtonText: t('common.action.cancel') },
+      )
+    } catch (e) { return }
+  }
   const values = {}
   for (const key of PLAIN_KEYS) values[key] = cfgValues[key]
   for (const key of SECRET_KEYS) {

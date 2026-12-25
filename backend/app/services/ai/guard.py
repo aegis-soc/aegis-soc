@@ -7,7 +7,8 @@
    ``text`` 为 ``None``，调用方回退规则结果；
 2. 出网复检：对最终报文做 ``scan_sensitive``，命中敏感模式**拒发**
    （fail-closed）。命中说明上游脱敏有漏洞，应该修上游——这里不自动替换，
-   否则漏洞会被悄悄掩盖；
+   否则漏洞会被悄悄掩盖；唯一例外是管理员显式选择的 ``full``（全量）档：
+   命中项只写入审计 ``sensitive`` 供核对，不拦截（该档本就允许 C 档原文）；
 3. 调用：``client.complete``，失败一律收敛成 ``status=failed``；
 4. 审计：**先落库再返回**。没有审计会话（``db=None``）时直接拒绝外发，
    避免出现"发出去但查不到"的空白。
@@ -101,7 +102,7 @@ def send(*, db: Session, purpose: str, instruction: str, payload: dict[str, Any]
 
     body = json.dumps(payload or {}, ensure_ascii=False, default=str)
     hits = redact.scan_sensitive(body)
-    if hits:
+    if hits and target != "full":
         _record(db, purpose=purpose, level=target, status="blocked",
                 fields=fields, chars_in=len(body), chars_out=0,
                 redactions=redactions, sensitive=hits, duration_ms=0,
@@ -109,6 +110,10 @@ def send(*, db: Session, purpose: str, instruction: str, payload: dict[str, Any]
                 error="出口复检命中：" + "、".join(hits))
         logger.warning("AI 外发被拦截（%s）：命中 %s", purpose, "、".join(hits))
         return AiReply(None, "blocked", "出口复检命中：" + "、".join(hits))
+    if hits:
+        # full 档：C 档内容本来就会命中复检模式，记录命中项供审计核对，不拦截
+        logger.info("AI 全量档外发（%s）：复检命中 %s，按 full 档放行",
+                    purpose, "、".join(hits))
 
     content = f"{instruction.strip()}\n\n{body}"
     started = time.monotonic()
@@ -121,7 +126,7 @@ def send(*, db: Session, purpose: str, instruction: str, payload: dict[str, Any]
         elapsed = int((time.monotonic() - started) * 1000)
         _record(db, purpose=purpose, level=target, status="failed",
                 fields=fields, chars_in=len(content), chars_out=0,
-                redactions=redactions, sensitive=[], duration_ms=elapsed,
+                redactions=redactions, sensitive=hits, duration_ms=elapsed,
                 prompt_hash=_hash(content), reply_hash="", error=str(exc))
         logger.warning("AI 调用失败（%s）：%s", purpose, exc)
         return AiReply(None, "failed", str(exc))
@@ -129,7 +134,7 @@ def send(*, db: Session, purpose: str, instruction: str, payload: dict[str, Any]
     elapsed = int((time.monotonic() - started) * 1000)
     _record(db, purpose=purpose, level=target, status="ok",
             fields=fields, chars_in=len(content), chars_out=len(text),
-            redactions=redactions, sensitive=[], duration_ms=elapsed,
+            redactions=redactions, sensitive=hits, duration_ms=elapsed,
             prompt_hash=_hash(content), reply_hash=_hash(text), error="")
     return AiReply(text, "ok", "")
 
@@ -239,7 +244,10 @@ def probe(*, db: Session, base_url: str | None = None, api_key: str | None = Non
                          "确认没有漏复制。")
         if level == "none":
             hints.append("外发档位是「不外发」：连通性正常也不会产生任何 AI 调用，"
-                         "改成「仅摘要」或「摘要 + 脱敏特征」后才生效。")
+                         "改成「仅摘要」「摘要 + 脱敏特征」或「全量（慎重）」后才生效。")
+        if level == "full":
+            hints.append("当前外发档位是「全量（含 C 档敏感原文）」：调用会发送未脱敏的"
+                         "IP、账号、URL 与错误原文，仅确认合规且模型可信时使用。")
         return {
             "ok": status == "ok", "status": status,
             "duration_ms": int(ms),

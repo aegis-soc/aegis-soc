@@ -226,7 +226,8 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 - **触发**：每轮巡检结束后，若本轮有候选 IP 或账号异常（`patrol_ai.run_should_analyze`），
   自动执行 `patrol_ai.analyze_run(db, run, trigger="auto")`；也可在页面点「重新研判」调
   `POST /api/v1/patrols/{run_id}/ai-analysis`（`inspection:run`）重跑。未配置 AI 或档位
-  `none` 记 `status=skipped`；
+  `none` 记 `status=skipped`；`full` 档（全量，慎重）时候选附真实 IP、证据发原始文本、
+  流错误原文与账号异常一并发送（出口复检命中只记录不拦截）；
 - **落库**：结果存 `patrol_run.ai_analysis`（JSON），字段含 `status`（ok / skipped / failed /
   blocked）、`risk_level`（normal / suspicious / high）、`summary`、`behavior`、`findings[]`
   （`candidate` 编号、`ip` 页面回填、`label`、`reason`、`risk`）、`advice[]`、模型名与时间；

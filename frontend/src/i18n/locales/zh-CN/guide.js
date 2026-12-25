@@ -66,7 +66,7 @@ export default {
       edge: { name: '边界产品分析', desc: 'IPS / WAF / 态势感知近 24h 事件、攻击源与处置' },
       threatDomains: { name: '恶意域名清单', desc: '威胁域名备查，只读不自动封禁' },
       chat: { name: 'AI 助手', desc: '自然语言查询平台数据与处理建议' },
-      aiGateway: { name: 'AI 接入', desc: '模型接口、外发档位（none / summary / feature）与调用审计' },
+      aiGateway: { name: 'AI 接入', desc: '模型接口、外发档位（none / summary / feature / full）与调用审计' },
       blacklistIp: { name: 'IP 黑名单', desc: '生效 / 过期 / 拦截状态与手动新增' },
       blacklistDomain: { name: '域名黑名单', desc: '恶意域名封禁记录管理' },
       whitelistIp: { name: 'IP 白名单', desc: '受保护地址与网段，优先于封禁' },

@@ -42,7 +42,14 @@ def _notes(configured: bool, level: str) -> list[dict[str, str]]:
         items.append({
             "level": "warning",
             "text": "外发档位为「不外发」：已完全关闭外发。即使配了接口也不会有任何调用。"
-                    "管理员可在本页「接入配置」改为「仅摘要」或「摘要 + 脱敏特征」。",
+                    "管理员可在本页「接入配置」改为「仅摘要」「摘要 + 脱敏特征」或「全量（慎重）」。",
+        })
+    if level == "full":
+        items.append({
+            "level": "error",
+            "text": "外发档位为「全量」（慎重）：A / B / C 三档全部原样外发，包含内网 IP、"
+                    "账号原文、Cookie / 凭据、报文原文与错误原文；出口复检命中只记录不拦截。"
+                    "仅确认合规且模型可信时使用，建议尽快改回「仅摘要」或「摘要 + 脱敏特征」。",
         })
     if not (runtime.ai_redact_salt or "").strip():
         items.append({
@@ -55,6 +62,12 @@ def _notes(configured: bool, level: str) -> list[dict[str, str]]:
             "level": "info",
             "text": "当前档位 summary：只外发 A 档（规则名、动作、严重度、计数、路径、国家）。"
                     "URL 参数值、账号、域名、UA 原文一律不外发。",
+        })
+    if configured and level == "feature":
+        items.append({
+            "level": "info",
+            "text": "当前档位 feature：外发 A 档 + B 档脱敏结果（URL 路径模板、query 参数名、"
+                    "账号别名、UA 解析）。C 档原文仍不外发。",
         })
     return items
 

@@ -341,7 +341,7 @@ SPECS: tuple[Spec, ...] = (
     Spec("ai_llm_api_key", "ai", "secret", ""),
     Spec("ai_llm_model", "ai", "str", "gpt-4o-mini"),
     Spec("ai_external_level", "ai", "select", "summary",
-         choices=("none", "summary", "feature")),
+         choices=("none", "summary", "feature", "full")),
     Spec("ai_redact_salt", "ai", "secret", ""),
     Spec("graylog_webhook_secret", "ai", "secret", ""),
     Spec("graylog_bearer_token", "ai", "secret", ""),

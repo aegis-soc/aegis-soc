@@ -379,6 +379,10 @@
 
                   <div class="config-hint">
                     <el-tag v-if="item.restart" size="small" type="warning" effect="plain">{{ t('system.config.needRestart') }}</el-tag>
+                    <el-tag
+                      v-if="item.key === 'ai_external_level' && cfgValues.ai_external_level === 'full'"
+                      size="small" type="danger" effect="plain"
+                    >{{ t('system.config.hint.ai_external_level_full') }}</el-tag>
                     <span v-if="hasHint(item.key)" class="text-muted">{{ t(`system.config.hint.${item.key}`) }}</span>
                   </div>
                 </div>
@@ -680,6 +684,17 @@ async function generateMasterKey() {
 }
 
 async function saveConfig() {
+  // 全量档（含 C 档敏感原文）：保存前强制二次确认，防误点
+  if (cfgValues.ai_external_level === 'full') {
+    try {
+      await ElMessageBox.confirm(
+        t('ai.config.fullConfirm'),
+        t('ai.config.fullConfirmTitle'),
+        { type: 'error', confirmButtonText: t('ai.config.fullConfirmOk'),
+          cancelButtonText: t('common.action.cancel') },
+      )
+    } catch (e) { return }
+  }
   const values = {}
   for (const item of cfg.items) {
     if (item.kind === 'secret') {
