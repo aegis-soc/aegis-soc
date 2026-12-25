@@ -46,9 +46,9 @@ export default {
     source: 'Data source',
     plan: 'Planned capabilities',
     now: 'Interim option',
-    nowDesc: 'Use Log inspection for AI anomaly checks on edge logs meanwhile; this module will provide deeper product-specific analysis once live.',
+    nowDesc: 'Use AI inspection for anomaly checks on edge logs meanwhile; this module will provide deeper product-specific analysis once live.',
     checkSource: 'View data source config',
-    toPatrol: 'Go to log inspection',
+    toPatrol: 'Go to AI inspection',
     ips: {
       title: 'IPS log analysis',
       desc: 'AI analysis of IPS alert logs: attack type clustering, top attack sources, false-positive triage.',

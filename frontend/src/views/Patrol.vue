@@ -84,6 +84,53 @@
         </div>
       </div>
 
+      <!-- AI 异常研判：把本轮脱敏后的告警摘要交给模型，从边界安全产品与访问行为
+           视角判断异常。AI 只解释/建议，不改候选与封禁判定；结果随轮次落库。 -->
+      <div v-if="run && aiHasInput" class="table-card ai-card" style="margin-bottom: 16px">
+        <div class="card-title ai-head">
+          <span class="ai-head-left">
+            <span>{{ t('patrol.ai.title') }}</span>
+            <el-tag v-if="aiAnalysis" size="small" :type="aiStatusTagType" effect="plain">
+              {{ aiStatusText }}
+            </el-tag>
+            <span v-if="aiAnalysis?.status === 'ok' && aiMeta" class="ai-meta">{{ aiMeta }}</span>
+          </span>
+          <el-button v-if="canRun" size="small" :loading="aiLoading" :disabled="isRunning" @click="rerunAi">
+            {{ t('patrol.ai.rerun') }}
+          </el-button>
+        </div>
+        <div class="text-muted ai-hint">{{ t('patrol.ai.hint') }}</div>
+        <template v-if="aiAnalysis">
+          <template v-if="aiAnalysis.status === 'ok' && aiAnalysis.parsed !== false">
+            <div class="ai-summary">{{ aiAnalysis.summary || t('patrol.ai.noSummary') }}</div>
+            <div v-if="aiAnalysis.behavior" class="ai-behavior">
+              <span class="ai-behavior-label">{{ t('patrol.ai.behaviorLabel') }}</span>{{ aiAnalysis.behavior }}
+            </div>
+            <div v-if="(aiAnalysis.findings || []).length" class="ai-findings">
+              <div v-for="(f, i) in aiAnalysis.findings" :key="i" class="ai-finding">
+                <el-tag size="small" :type="findingRiskType(f.risk)" effect="plain">
+                  {{ findingRiskText(f.risk) }}
+                </el-tag>
+                <span v-if="f.ip" class="mono ai-cand">{{ f.ip }}</span>
+                <span v-else-if="f.candidate" class="mono ai-cand">{{ f.candidate }}</span>
+                <span class="ai-finding-label">{{ f.label || t('patrol.ai.unknownType') }}</span>
+                <span class="ai-finding-reason">{{ f.reason }}</span>
+              </div>
+            </div>
+            <ul v-if="(aiAnalysis.advice || []).length" class="ai-advice">
+              <li v-for="(a, i) in aiAnalysis.advice" :key="i">{{ a }}</li>
+            </ul>
+          </template>
+          <template v-else-if="aiAnalysis.status === 'ok'">
+            <div class="ai-raw">{{ aiAnalysis.text }}</div>
+            <div class="text-muted ai-hint">{{ t('patrol.ai.parseFallback') }}</div>
+          </template>
+          <el-alert v-else type="info" :closable="false" show-icon
+                    :title="aiStatusText" :description="aiAnalysis.error || ''" />
+        </template>
+        <div v-else class="text-muted ai-hint">{{ t('patrol.ai.emptyHint') }}</div>
+      </div>
+
       <!-- 执行日志：默认收起，点标题才展开。巡检是个黑盒——页面上只有「候选 8」时，
            没人回答得了「19 条规则跑没跑」「URL 规则扫了几条」；「候选 0」到底是日志
            干净还是压根没扫到，也只能靠这张表解释。 -->
@@ -1626,6 +1673,66 @@ const whitelistRow = ref(null)
 // 全局规则白名单管理：集中查看所有「规则 → IP」加白记录（IP / 规则 / 备注 /
 // 加白人 / 时间），支持筛选、弹窗内新增与取消加白；auditor 只读不展示写操作。
 const canRun = computed(() => store.role !== 'auditor')
+
+// ---- AI 异常研判（本轮）：后端在有候选/账号异常时自动生成，可手动重跑 ----
+const aiLoading = ref(false)
+const aiAnalysis = computed(() => run.value?.ai_analysis || null)
+const aiHasInput = computed(() => {
+  const r = run.value
+  if (!r) return false
+  return !!(r.ai_analysis || r.candidate_count > 0 || (r.summary?.account_total || 0) > 0)
+})
+const aiMeta = computed(() => {
+  const a = aiAnalysis.value
+  if (!a) return ''
+  return t('patrol.ai.meta', { model: a.model || '—', time: fmtTime(a.created_at) })
+})
+const aiRiskTagType = computed(() => {
+  const level = aiAnalysis.value?.risk_level
+  if (level === 'high') return 'danger'
+  if (level === 'suspicious') return 'warning'
+  if (level === 'normal') return 'success'
+  return 'info'
+})
+const aiStatusTagType = computed(() => {
+  const st = aiAnalysis.value?.status
+  if (st === 'ok') return aiRiskTagType.value
+  if (st === 'failed' || st === 'blocked') return 'danger'
+  return 'info'
+})
+const aiStatusText = computed(() => {
+  const a = aiAnalysis.value
+  if (!a) return pick('patrol.ai.status', 'skipped')
+  if (a.status === 'ok') return pick('patrol.ai.risk', a.risk_level || 'unknown')
+  return pick('patrol.ai.status', a.status)
+})
+function findingRiskText(risk) { return pick('patrol.ai.findingRisk', risk || 'unknown') }
+function findingRiskType(risk) {
+  if (risk === 'high') return 'danger'
+  if (risk === 'medium') return 'warning'
+  return 'info'
+}
+async function rerunAi() {
+  const runId = run.value?.id
+  if (!runId || aiLoading.value) return
+  aiLoading.value = true
+  try {
+    const data = await api.patrolAiAnalysis(runId)
+    const next = data?.ai_analysis || null
+    if (run.value && run.value.id === runId) {
+      run.value = { ...run.value, ai_analysis: next }
+    }
+    if (next?.status === 'ok') {
+      ElMessage.success(t('patrol.ai.toastDone'))
+    } else if (next) {
+      ElMessage.warning(next.error || pick('patrol.ai.status', next.status || 'failed'))
+    }
+  } catch (e) {
+    /* 拦截器已提示 */
+  } finally {
+    aiLoading.value = false
+  }
+}
 const globalWhitelistVisible = ref(false)
 const globalWlLoading = ref(false)
 const globalWlItems = ref([])
@@ -2211,6 +2318,21 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+/* AI 异常研判：结论在上、逐候选发现与建议在下；不抢候选表的视觉重心 */
+.ai-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.ai-head-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ai-meta { font-size: 12px; font-weight: 400; color: var(--el-text-color-secondary); }
+.ai-hint { font-size: 12px; line-height: 1.6; margin-bottom: 8px; }
+.ai-summary { font-size: 14px; font-weight: 600; line-height: 1.7; margin: 4px 0 8px; }
+.ai-behavior { font-size: 13px; line-height: 1.7; color: var(--el-text-color-regular); margin-bottom: 8px; }
+.ai-behavior-label { color: var(--el-text-color-secondary); }
+.ai-findings { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.ai-finding { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 8px; font-size: 13px; line-height: 1.6; padding: 6px 8px; border-radius: 6px; background: var(--el-fill-color-light); }
+.ai-cand { font-size: 12px; color: var(--el-text-color-regular); }
+.ai-finding-label { font-weight: 600; }
+.ai-finding-reason { color: var(--el-text-color-regular); }
+.ai-advice { margin: 4px 0 0; padding-left: 18px; font-size: 13px; line-height: 1.7; color: var(--el-text-color-regular); }
+.ai-raw { font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; background: var(--el-fill-color-light); border-radius: 6px; padding: 8px 10px; margin-bottom: 6px; }
 .stream-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .stream-chip { display: flex; align-items: center; gap: 8px; font-size: 12px; background: var(--el-fill-color-light); border-radius: 6px; padding: 5px 10px; }
 .stream-chip.stream-bad { background: var(--el-color-danger-light-9); }

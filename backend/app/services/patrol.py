@@ -38,8 +38,8 @@ from app.database import utcnow
 from app.engines.validation import check_whitelist, validate_ioc
 from app.models import (AlertEvent, IocIndicator, PatrolCandidate, PatrolIpRound,
                         PatrolRuleWhitelist, PatrolRun)
-from app.services import (ip_verdict, patrol_notify, patrol_settings, ua_probe,
-                          url_exploit, url_payload, url_probe)
+from app.services import (ip_verdict, patrol_ai, patrol_notify, patrol_settings,
+                          ua_probe, url_exploit, url_payload, url_probe)
 from app.services.mcp_client import McpError, McpHttpClient, mask_url, parse_tool_result
 from app.services.patrol_settings import (PatrolConfig, SOURCE_HINTS, DEFAULT_THRESHOLDS,
                                           mapping_steals_contract)
@@ -3944,6 +3944,17 @@ def _run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system
             "日志巡检完成：status=%s fetched=%s candidates=%s would_block=%s duration=%sms",
             run.status, run.fetched, run.candidate_count, run.would_block, run.duration_ms,
         )
+        # AI 异常研判（L2）：有候选/账号异常才调用，失败不影响巡检结果。
+        if patrol_ai.run_should_analyze(run):
+            try:
+                run.ai_analysis = patrol_ai.analyze_run(db, run, trigger=trigger)
+                db.commit()
+            except Exception as exc:  # noqa: BLE001 - AI 判探不能反噬巡检
+                logger.warning("日志巡检 AI 研判失败（不影响巡检结果）：%s", exc)
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
         return run
     except Exception as exc:      # 兜底：任何一步炸了，也要留下「失败 + 停在哪一步」
         logger.exception("日志巡检异常终止")

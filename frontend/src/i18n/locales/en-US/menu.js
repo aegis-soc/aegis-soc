@@ -13,9 +13,9 @@ export default {
   ipsAnalysis: 'IPS log analysis',
   wafAnalysis: 'WAF log analysis',
   situAnalysis: 'Situational awareness',
-  patrol: 'Log inspection',
+  patrol: 'AI inspection',
   threatDomains: 'Malicious domains',
-  inspections: 'AI inspection',
+  inspections: 'Platform health check',
   chat: 'AI assistant',
   aiGateway: 'AI access',
   // Blocking

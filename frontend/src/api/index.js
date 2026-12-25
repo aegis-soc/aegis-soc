@@ -61,6 +61,8 @@ export const api = {
   patrolLatest: (params) => http.get('/patrols/latest', { params, timeout: 30000 }),
   patrolRuns: (params) => http.get('/patrols', { params, timeout: 30000 }),
   patrolRunDetail: (id, params) => http.get(`/patrols/${id}`, { params, timeout: 30000 }),
+  // 对该轮巡检手动重跑 AI 异常研判（同步等模型返回，最多约 25s）
+  patrolAiAnalysis: (id) => http.post(`/patrols/${id}/ai-analysis`, null, { timeout: 60000 }),
   patrolMcpStatus: () => http.get('/patrols/mcp/status', { timeout: 60000 }),
   patrolConfig: () => http.get('/patrols/config', { timeout: 30000 }),
   patrolConfigSave: (data) => http.put('/patrols/config', data),

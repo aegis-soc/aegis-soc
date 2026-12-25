@@ -13,7 +13,7 @@ export default {
     localHint: 'Local 5 layers only (blocklist / patrol / IPS·WAF aggregates / alerts / domain ledger) — instant',
     fullHint: 'Local 5 layers + async Graylog live search (20,000 records per stream cap, results cached for 1 hour)',
     adminOnly: 'Only administrators can switch the search mode',
-    noStreams: 'No enabled log streams: full mode cannot query Graylog (configure stream_id in Patrol → Data sources first)',
+    noStreams: 'No enabled log streams: full mode cannot query Graylog (configure stream_id in AI inspection → Data sources first)',
   },
   range: {
     label: 'Time range',
@@ -60,7 +60,7 @@ export default {
   jump: {
     blacklistIp: 'Open IP blocklist',
     blacklistDomain: 'Open domain blocklist',
-    patrol: 'Open log patrol',
+    patrol: 'Open AI inspection',
     alerts: 'Open alert center',
     threat: 'Open malicious domains',
     analysis: 'Open {name} analysis',
@@ -87,7 +87,7 @@ export default {
     title: 'Relations',
     hint: 'Centered on the search target; click an IP / domain node to search around it',
     empty: 'No related entities (neither local nor live results found links)',
-    patrolOnly: 'Only blacklist / patrol hits exist: these two layers record per-round decisions or bans for the same object and have no second entity, so they produce no relation edges. Relations come from IPS / WAF / NTA history (destination domains/IPs, reverse-looked-up attackers), alert sources, the malicious domain ledger or live logs; zero-trust streams are not in the edge aggregate layer — switch to "Full search" for raw logs.',
+    patrolOnly: 'Only blacklist / AI inspection hits exist: these two layers record per-round decisions or bans for the same object and have no second entity, so they produce no relation edges. Relations come from IPS / WAF / NTA history (destination domains/IPs, reverse-looked-up attackers), alert sources, the malicious domain ledger or live logs; zero-trust streams are not in the edge aggregate layer — switch to "Full search" for raw logs.',
     edgeCount: '{n} links',
     kind: {
       ip: 'IP',
@@ -186,7 +186,7 @@ export default {
       },
     },
     patrol: {
-      title: 'Log patrol history',
+      title: 'AI inspection history',
       empty: 'No patrol candidate for this IP in the window',
       note: 'Only candidates that matched patrol rules are recorded: streams show the configured name plus its readable label (e.g. ZTNA-AUTH). Zero-trust streams that never matched a rule do not appear in local history and are not part of "IPS / WAF / NTA history". Switch to "Full search" at the top to query raw Graylog logs.',
       truncated: '{total} candidates in the window, showing the latest {shown} only (expand a row for rule evidence and samples)',

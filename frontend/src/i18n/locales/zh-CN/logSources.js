@@ -37,7 +37,7 @@ export default {
     modeInline: '模式 {mode}',
     plainHint: '字段契约与建流步骤见 docs/log-source-spec.md 与 deploy/graylog/README.md。',
     unconfigured: '尚未配置 Graylog MCP 地址',
-    unconfiguredHint: '数据源健康度依赖日志巡检拉取，请先到「日志巡检」页配置 MCP 地址与 Token。',
+    unconfiguredHint: '数据源健康度依赖巡检取数，请先到「AI 巡检」页配置 MCP 地址与 Token。',
     goPatrol: '去配置',
     mode: '巡检模式：{mode}',
     interval: '周期 {n}s',
@@ -82,7 +82,7 @@ export default {
   },
   purpose: {
     lba: 'LBA 行为分析',
-    patrol: '日志巡检',
+    patrol: 'AI 巡检',
     soar: 'SOAR 封禁',
     edge: '边界分析',
   },

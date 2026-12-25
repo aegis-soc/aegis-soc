@@ -8,7 +8,7 @@
 
 ## 1. 系统定位
 
-AegisSoc 是一个**通用安全运营自动化 AI+SOC 平台**：不改造 Graylog，接收其告警，统一管理 IOC（失陷指标），通过插件化设备网关向 WAF / 防火墙 / IPS 下发封禁与解封，并叠加 AI 巡检、Graylog 日志巡检、登录行为分析（LBA）与人机对话四类运营能力。
+AegisSoc 是一个**通用安全运营自动化 AI+SOC 平台**：不改造 Graylog，接收其告警，统一管理 IOC（失陷指标），通过插件化设备网关向 WAF / 防火墙 / IPS 下发封禁与解封，并叠加平台健康体检（原 AI 巡检）、AI 巡检（Graylog 日志巡检 + AI 异常研判）、登录行为分析（LBA）与人机对话四类运营能力。
 
 ### 1.1 职责边界（与 Graylog 的分工）
 
@@ -71,10 +71,11 @@ Graylog/ElastAlert ──▶ POST /alerts/* ──▶ engines/policy.py 处置�
   → 设备能力匹配 → 幂等任务(device_task) → 异步派发(worker) → 插件 → 设备
   → 全链路审计
 
-② 日志巡检链路（定时只读）
+② AI 巡检链路（Graylog 定时只读 + 脱敏摘要 AI 研判）
 beat(60s 唤醒) ──▶ run_patrol ──▶ 按配置间隔真跑 ──▶ mcp_client 拉三流日志
   ──▶ 字段归一(field_mapping→value_mapping→内置别名) ──▶ L1 规则聚合(19 条 IP + 4 条账号)
   ──▶ 闸门预判(白名单>已封>重复>would_block) ──▶ PatrolRun/Candidate 落库
+  ──▶ (有候选) patrol_ai 脱敏摘要经 ai.guard 外发 ──▶ PatrolRun.ai_analysis 落库
 
 ③ LBA 行为分析链路（定时预聚合 + 页面秒开）
 beat(每 5 分钟) ──▶ run_lba_collect ──▶ 水位增量(重叠 2min+事件键去重)
@@ -116,7 +117,7 @@ POST /chat/ask ──▶ 规则意图路由 ──▶ DSL(护栏校验) ──�
 | 🧭 产品引导 | `/guide` | 三步闭环使用引导，卡片展示数据源/AI 分析/封禁设备实时状态 |
 | 📊 首页大盘 | `/dashboard` | 全局 KPI |
 | 📥 数据接入 | `/log-sources` | Graylog 连接、流映射、字段校验 |
-| 🧠 AI 分析 | 用户行为分析（LBA）、边界产品分析（`/analysis/ips|waf|situ` 占位页）、日志巡检、AI 巡检、AI 助手 | 分析层：用户接入网络/访问应用 + 边界产品日志 |
+| 🧠 AI 分析 | 用户行为分析（LBA）、边界产品分析（`/analysis/ips|waf|situ` 占位页）、AI 巡检（原日志巡检）、平台健康体检（原 AI 巡检）、AI 助手 | 分析层：用户接入网络/访问应用 + 边界产品日志 |
 | 🚫 封禁处置 | 黑名单（IP/域名）、白名单、封禁设备、封禁策略 | 处置层：边界产品经 API 推送黑名单 → 系统下发封禁设备 |
 | ⚙️ 系统管理 | 告警中心、任务日志、操作审计、插件、设置 | 支撑层 |
 
@@ -191,7 +192,7 @@ class BasePlugin:            # backend/plugins/base.py
 
 设备凭据经 `credential_ref` 引用环境变量注入（`apply_credential`），**代码与配置文件中无真实凭据**。开发新插件见 `docs/plugin-dev.md`。
 
-### 4.4 AI 巡检（平台体检）
+### 4.4 平台健康体检（原 AI 巡检）
 
 每天 08:30 + 手动触发，12 个检查项加权健康分（ok=100 / warn=55 / fail=0），**安全效果层权重更高**：
 
@@ -202,7 +203,9 @@ class BasePlugin:            # backend/plugins/base.py
 
 「设计内豁免不算缺口」原则：如白名单命中、内网地址等按设计被跳过的，不计入处置率缺口。详见 `docs/ai-inspection.md`。
 
-### 4.5 日志巡检（Graylog MCP，确定性规则）
+菜单更名（2026-12）：原「AI 巡检」→「平台健康体检」（`/inspection`）；原「日志巡检」→「AI 巡检」（`/patrol`）。
+
+### 4.5 AI 巡检（Graylog MCP 确定性规则 + AI 异常研判）
 
 **取数层**：最小 MCP 客户端（`mcp_client.py`），Streamable HTTP 与旧版 HTTP+SSE 双传输自动降级，Graylog token 鉴权。四级流发现（显式配置 → list_streams 工具 → 约定名匹配 → 环境变量兜底）。
 

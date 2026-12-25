@@ -26,7 +26,7 @@ from app.schemas import (
     PatrolRuleWhitelistIn,
     PatrolRunOut,
 )
-from app.services import patrol_settings
+from app.services import patrol_ai, patrol_settings
 from app.services.audit import write_audit
 from app.services.patrol import (RULES, load_config, mcp_probe, mcp_status,
                                  rule_catalog, run_patrol)
@@ -757,6 +757,33 @@ def ban_candidate(
     return ok(
         ban_candidate_ip(db, body, user=user, ip_address=client_ip(request))
     )
+
+
+@router.post("/patrols/{run_id}/ai-analysis")
+def rerun_ai_analysis(
+    run_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: SystemUser = Depends(require_perms("inspection:run")),
+):
+    """对该轮巡检手动重跑一次 AI 异常研判（只读解释，不改变候选/封禁判定）。"""
+    run = db.get(PatrolRun, run_id)
+    if run is None:
+        raise BizError("巡检记录不存在", 404, 404)
+    analysis = patrol_ai.analyze_run(db, run, trigger="manual")
+    run.ai_analysis = analysis
+    db.commit()
+    write_audit(
+        db, "PATROL_AI_ANALYSIS", operator=user.username, role_code=user.role_code,
+        target_type="patrol", target_id=str(run.id),
+        content={
+            "status": analysis.get("status"), "risk_level": analysis.get("risk_level"),
+            "model": analysis.get("model"), "candidates": run.candidate_count,
+        },
+        client_ip=client_ip(request),
+    )
+    db.commit()
+    return ok({"ai_analysis": analysis})
 
 
 @router.get("/patrols/{run_id}")

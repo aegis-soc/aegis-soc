@@ -37,7 +37,7 @@ export default {
     modeInline: 'mode {mode}',
     plainHint: 'Field contract and stream setup: docs/log-source-spec.md and deploy/graylog/README.md.',
     unconfigured: 'Graylog MCP endpoint is not configured',
-    unconfiguredHint: 'Source health comes from log patrol fetches. Set the MCP endpoint and token on the Patrol page first.',
+    unconfiguredHint: 'Source health comes from patrol fetches. Set the MCP endpoint and token on the AI inspection page first.',
     goPatrol: 'Open patrol',
     mode: 'Patrol mode: {mode}',
     interval: 'every {n}s',
@@ -82,7 +82,7 @@ export default {
   },
   purpose: {
     lba: 'LBA behavior',
-    patrol: 'Log patrol',
+    patrol: 'AI inspection',
     soar: 'SOAR blocking',
     edge: 'Edge analysis',
   },

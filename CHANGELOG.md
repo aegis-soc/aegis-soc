@@ -4,6 +4,29 @@
 
 ## [Unreleased]
 
+### 新增
+- **日志巡检融合 AI 异常研判；菜单更名：原「日志巡检」→「AI 巡检」，原「AI 巡检」→「平台健康体检」**：
+  巡检每轮结束后，若本轮有候选 IP 或账号异常（`patrol_ai.run_should_analyze`），自动把
+  **脱敏后的告警摘要**交给已配置的 LLM，从边界安全产品（IPS / WAF / 零信任）与访问行为视角输出
+  `risk_level / summary / findings / behavior / advice`，随巡检轮次存 `patrol_run.ai_analysis`
+  （JSON），在「AI 巡检」页统计卡下方「AI 异常研判」卡片展示（风险等级、结论、行为判断、
+  逐条发现与处置建议），有 `inspection:run` 权限者可点「重新研判」重跑
+  （`POST /api/v1/patrols/{run_id}/ai-analysis`，写审计 `PATROL_AI_ANALYSIS`）。AI 只解释、
+  不计算、不执行封禁：规则判定与候选生成不变；未配置 AI / 档位 `none` / 被出口复检拦截 /
+  解析失败只影响该卡片状态（`skipped / blocked / failed`），不影响巡检结果。
+  外发边界沿用 `docs/ai-data-boundary.md`：候选只用 `c1/c2…` 编号（真实 IP 仅页面回填展示，
+  payload 不含 IP / 账号 / 目标资产 / 报文 / 错误原文），只发聚合计数、流名（不含 stream_id）、
+  规则 key / 名称 / 权重 / 次数、候选严重度 / 条数 / 规则、路径模板（`feature` 档才附 query
+  参数名，值恒 `***`），统一经 `services.ai.guard.send`（`purpose=patrol_analysis`，出口复检 +
+  `ai_call_log` 审计），单次最多研判前 20 个候选、每条最多 8 条规则 / 6 条路径。数据库：
+  `patrol_run.ai_analysis` JSON 列（SQLite `upgrade_sqlite_schema`、MySQL 老库由
+  `bootstrap.ensure_columns` 自动补，`sql/init.sql` 同步）；`PatrolRunOut.ai_analysis` 透出。
+  回归新增 `tests/test_patrol_ai.py` 7 项（脱敏摘要不含 IP / 账号 / 原文、`feature` 档只脱敏
+  query 值、解析与候选 IP 回填、非 JSON 保留原文、未配置即 `skipped`、巡检有候选自动挂载研判、
+  手动重跑接口更新轮次），`tests/test_patrol*.py` 316 passed，前端 `vite build` 通过。文档同步
+  `docs/graylog-patrol.md`、`docs/ai-data-boundary.md`、`docs/ai-inspection.md`、
+  `docs/user-manual.md`、`docs/design.md`。
+
 ### 修复
 - **跨流命中 `multi_stream` 把同源访问类流也算进去**：判定原用 `candidate.streams`，
   其中会混入访问类流（如零信任 ZTNA 主流经 `nemesiis_exploit` 单条命中或

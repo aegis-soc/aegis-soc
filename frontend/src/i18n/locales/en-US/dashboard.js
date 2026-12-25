@@ -59,7 +59,7 @@ export default {
     none: 'No enabled edge-analysis sources',
   },
   patrol: {
-    title: 'Log patrol',
+    title: 'AI inspection status',
     hint: 'Last 24h · after rule whitelist',
     detailLink: 'Patrol detail →',
     empty: 'No patrol runs in the last 24 hours',

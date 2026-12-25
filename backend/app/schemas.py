@@ -537,6 +537,8 @@ class PatrolRunOut(_Out):
     summary: Any = None
     # 执行流水（折叠面板）：[{i, ms, phase, level, msg}]，按发生顺序
     steps: Any = None
+    # AI 异常研判结果（有候选/账号异常时自动生成，可手动重跑）
+    ai_analysis: Any = None
     error: str | None = None
     created_by: str | None = None
     created_at: datetime

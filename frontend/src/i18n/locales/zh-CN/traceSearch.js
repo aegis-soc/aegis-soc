@@ -13,7 +13,7 @@ export default {
     localHint: '只查本地 5 层（黑名单 / 巡检 / IPS·WAF 聚合 / 告警 / 恶意域名台账），秒开',
     fullHint: '本地 5 层 + 异步查 Graylog 实时日志（每流上限 20000 条，结果缓存 1 小时）',
     adminOnly: '仅管理员可切换搜索模式',
-    noStreams: '当前没有已启用的日志流，全量模式无法查询 Graylog（请先在「日志巡检 → 数据源」配置 stream_id）',
+    noStreams: '当前没有已启用的日志流，全量模式无法查询 Graylog（请先在「AI 巡检 → 数据源」配置 stream_id）',
   },
   range: {
     label: '时间范围',
@@ -60,7 +60,7 @@ export default {
   jump: {
     blacklistIp: '打开 IP 黑名单',
     blacklistDomain: '打开域名黑名单',
-    patrol: '打开日志巡检',
+    patrol: '打开 AI 巡检',
     alerts: '打开告警中心',
     threat: '打开恶意域名清单',
     analysis: '打开 {name} 分析',
@@ -87,7 +87,7 @@ export default {
     title: '关联关系',
     hint: '以搜索对象为中心；点击 IP / 域名节点可继续以它为中心搜索',
     empty: '暂无可关联实体（本地与实时均无关联线索）',
-    patrolOnly: '当前只有黑名单 / 日志巡检命中：这两层记录的是同一对象的逐轮判定或封禁记录，本身没有第二实体，不会产生关联边。关联关系来自 IPS / WAF / NTA 历史（同源目标域名/目的地址、目的反查的攻击源）、告警来源、恶意域名台账或实时日志；零信任流不在边缘聚合层，需切「全量搜索」看实时日志。',
+    patrolOnly: '当前只有黑名单 / AI 巡检命中：这两层记录的是同一对象的逐轮判定或封禁记录，本身没有第二实体，不会产生关联边。关联关系来自 IPS / WAF / NTA 历史（同源目标域名/目的地址、目的反查的攻击源）、告警来源、恶意域名台账或实时日志；零信任流不在边缘聚合层，需切「全量搜索」看实时日志。',
     edgeCount: '关联 {n} 次',
     kind: {
       ip: 'IP',
@@ -186,7 +186,7 @@ export default {
       },
     },
     patrol: {
-      title: '日志巡检历史',
+      title: 'AI 巡检历史',
       empty: '窗口内没有该 IP 的巡检候选记录',
       note: '仅记录命中巡检规则的候选：命中流显示配置名与可读标签（如 ZTNA-AUTH）；零信任流未命中规则时不会出现在本地历史，也不进入「IPS / WAF / NTA 历史」聚合层。原始日志请切换顶部「全量搜索」查 Graylog。',
       truncated: '窗口内共 {total} 条候选，仅展示最近 {shown} 条（展开行可看规则证据与样本）',

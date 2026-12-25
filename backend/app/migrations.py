@@ -98,6 +98,10 @@ def upgrade_sqlite_schema(engine: Engine) -> None:
         ensure_columns(engine, "edge_event_hourly",
                        {"proxy_ips": "TEXT", "ip_detail": "TEXT"})
 
+    # 日志巡检 AI 研判结果：老 SQLite 库补列，未跑过 AI 的历史轮次保持 NULL
+    if "patrol_run" in tables:
+        ensure_columns(engine, "patrol_run", {"ai_analysis": "JSON"})
+
     if "ioc_indicator" not in tables:
         return
 

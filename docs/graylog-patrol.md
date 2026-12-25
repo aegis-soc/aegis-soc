@@ -214,9 +214,29 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 
 ### 页面入口
 
-**日志巡检 → 统计卡下方「执行日志」**（折叠）。手动点「立即巡检」时自动展开；
+**AI 巡检 → 统计卡下方「执行日志」**（折叠）。手动点「立即巡检」时自动展开；
 其余时候保持收起。里面上半是规则扫描表（命中的排前面），下半是执行流水（终端框，
 运行中自动滚到最新一行）。
+
+### AI 异常研判（随轮次自动 + 手动重跑）
+
+确定性规则只回答「哪条规则命中了多少」，AI 异常研判再回答「这些告警说明了什么异常」：
+从边界安全产品（IPS / WAF / 零信任 / NTA）与访问行为视角，判断候选是真实攻击、误报还是需补齐验证。
+
+- **触发**：每轮巡检结束后，若本轮有候选 IP 或账号异常（`patrol_ai.run_should_analyze`），
+  自动执行 `patrol_ai.analyze_run(db, run, trigger="auto")`；也可在页面点「重新研判」调
+  `POST /api/v1/patrols/{run_id}/ai-analysis`（`inspection:run`）重跑。未配置 AI 或档位
+  `none` 记 `status=skipped`；
+- **落库**：结果存 `patrol_run.ai_analysis`（JSON），字段含 `status`（ok / skipped / failed /
+  blocked）、`risk_level`（normal / suspicious / high）、`summary`、`behavior`、`findings[]`
+  （`candidate` 编号、`ip` 页面回填、`label`、`reason`、`risk`）、`advice[]`、模型名与时间；
+  页面不渲染原始解析过程以外的内容，解析失败保留模型原文供人工判读；
+- **数据边界**：候选只以 `c1` / `c2` … 编号发送，**不发** IP、账号、目标资产、报文、Cookie、
+  错误原文；只发聚合计数、流名（不含 stream_id）、规则 key / 中文名 / 权重 / 次数、候选严重度 /
+  条数 / 规则、路径模板（`feature` 档才附 query 参数名且值恒 `***`），单次最多 20 个候选；
+  统一走 `services.ai.guard.send`（`purpose=patrol_analysis`），出口复检 + `ai_call_log` 审计；
+- **边界**：AI 只解释、不计算、不执行封禁——不参与规则判定、候选生成与处置预判，结果仅供人查看；
+  研判失败或拦截不影响本轮巡检状态与候选。
 
 ## 4. L1 规则表（仅告警类）
 
@@ -879,8 +899,9 @@ Beat 固定每分钟唤醒一次，真正的间隔由任务内部按「距上轮
 | GET | `/api/v1/patrols/rules` | `inspection:read` | 规则清单：名称/权重/门槛/说明（页面「规则说明」用） |
 | GET | `/api/v1/patrols/ip/{ip}/history` | `inspection:read` | 单个 IP 在 `hours`（默认 24）内的逐轮判定 + 黑名单流水 |
 | POST | `/api/v1/patrols/notify/test` | `system:*` | 用已保存的飞书 Webhook 发一张测试卡片 |
+| POST | `/api/v1/patrols/{id}/ai-analysis` | `inspection:run` | 手动重跑该轮 AI 异常研判，返回并保存 `ai_analysis`，写审计 `PATROL_AI_ANALYSIS` |
 
-页面入口：左侧菜单 **日志巡检**（`/patrol`）。
+页面入口：左侧菜单 **AI 巡检**（`/patrol`）。
 
 ### 通知（告警页 + 飞书）
 
@@ -919,7 +940,7 @@ Beat 固定每分钟唤醒一次，真正的间隔由任务内部按「距上轮
 
 | 项目 | 现状 | 计划 |
 |---|---|---|
-| 研判 | 仅确定性规则（L1） | P2 加 LLM 归并研判（只喂候选摘要，且校验返回 IP 必须在候选内） |
+| 研判 | 确定性规则（L1）+ 脱敏摘要 AI 异常研判（随轮次自动 + 手动重跑，只解释不计算不执行） | AI 侧仅发候选编号，返回编号由页面回填真实 IP；后续可加跨轮趋势归纳 |
 | 处置 | dry-run，`blocked` 恒为 0 | P1 接 policy：置信度分级 + 配额 + 熔断；**通知已就绪**（告警页 + 飞书，见 §7） |
 | 账号处置 | 只出异常清单 | 需要对接零信任/IAM 的锁账号接口；当前平台只有 IP 封禁能力，故刻意只提示 |
 | 账号阈值 | 代码常量（`ACCT_*`） | 按需迁到页面配置（与巡检阈值同表），量级稳定后再调 |

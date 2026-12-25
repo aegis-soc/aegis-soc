@@ -13,9 +13,9 @@ export default {
   ipsAnalysis: 'IPS 日志分析',
   wafAnalysis: 'WAF 日志分析',
   situAnalysis: '态势感知分析',
-  patrol: '日志巡检',
+  patrol: 'AI 巡检',
   threatDomains: '恶意域名清单',
-  inspections: 'AI 巡检',
+  inspections: '平台健康体检',
   chat: 'AI 助手',
   aiGateway: 'AI 接入',
   // 封禁处置

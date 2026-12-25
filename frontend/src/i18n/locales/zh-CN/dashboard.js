@@ -59,7 +59,7 @@ export default {
     none: '暂无已启用的边界分析数据源',
   },
   patrol: {
-    title: '日志巡检态势',
+    title: 'AI 巡检态势',
     hint: '近 24 小时 · 规则白名单生效后口径',
     detailLink: '巡检详情 →',
     empty: '近 24 小时暂无巡检记录',

@@ -46,9 +46,9 @@ export default {
     source: '数据来源',
     plan: '规划能力',
     now: '当前替代',
-    nowDesc: '可先用日志巡检对边界产品日志做 AI 异常检查；本模块上线后提供更深入的产品专项分析。',
+    nowDesc: '可先用 AI 巡检对边界产品日志做 AI 异常检查；本模块上线后提供更深入的产品专项分析。',
     checkSource: '查看数据源配置',
-    toPatrol: '先去日志巡检',
+    toPatrol: '先去 AI 巡检',
     ips: {
       title: 'IPS 日志分析',
       desc: '对入侵防御系统（IPS）告警日志做 AI 专项分析：攻击类型聚类、高频攻击源识别、误报研判辅助。',

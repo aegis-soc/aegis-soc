@@ -412,6 +412,7 @@ CREATE TABLE IF NOT EXISTS `patrol_run` (
   `blocked`         INT          NOT NULL DEFAULT 0 COMMENT '实际下发数（P0 恒为 0）',
   `summary`         JSON         NULL COMMENT '流状态/规则命中/处置分布/Top IP',
   `steps`           JSON         NULL COMMENT '执行流水：每步做了什么、扫了多少条',
+  `ai_analysis`     JSON         NULL COMMENT 'AI 异常研判：状态/风险等级/结论/发现/建议',
   `error`           TEXT         NULL,
   `created_by`      VARCHAR(64)  NULL,
   `created_at`      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),

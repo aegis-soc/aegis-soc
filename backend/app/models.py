@@ -544,6 +544,9 @@ class PatrolRun(Base):
     # 与 summary 分开存：流水在巡检**过程中**就会追加并落库（页面能看进度），
     # 而 summary 是结束后一次成型——混在一列里会被后半段的赋值覆盖掉前半段的步骤。
     steps: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    # AI 异常研判结果（有候选/账号异常时自动生成，也可手动重跑）：状态/风险等级/
+    # 结论/逐候选发现/建议。只存内部展示；发给模型的内容见 services/patrol_ai.py。
+    ai_analysis: Mapped[Any | None] = mapped_column(JSON, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)

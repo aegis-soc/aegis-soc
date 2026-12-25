@@ -1,6 +1,6 @@
 export default {
-  title: 'AI inspection',
-  desc: 'First whether protection is working (three-feed coverage, blocking gaps, handling rate, persistent attacks), then whether the platform is healthy (devices, tasks, policies, allowlist). Produces a weighted health score with actionable advice; runs automatically at 08:30 every day',
+  title: 'Platform health check',
+  desc: 'Daily self-check of the platform itself: first whether protection is working (three-feed coverage, blocking gaps, handling rate, persistent attacks), then whether the platform is healthy (devices, tasks, policies, allowlist). Produces a weighted health score with actionable advice; runs automatically at 08:30 every day. For AI anomaly review of edge products and access behavior, see "AI inspection"',
   run: 'Run now',
   scoreLabel: 'Health score',
   aiSummary: 'AI-written summary',
@@ -37,7 +37,7 @@ export default {
     lastLog: 'last delivered {at}',
     blocked: '{n} blocked',
     unmappedTag: 'not counted as one of the three feeds',
-    unmappedTip: 'This stream is delivering logs but its type is "{code}", so it is not counted as IPS / WAF / ZTNA. Fix the type under Log patrol → Data sources.',
+    unmappedTip: 'This stream is delivering logs but its type is "{code}", so it is not counted as IPS / WAF / ZTNA. Fix the type under AI inspection → Data sources.',
   },
   empty: 'No inspection report yet — click "Run now" to do the first check',
   check: {

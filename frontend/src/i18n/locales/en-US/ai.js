@@ -43,7 +43,7 @@ export default {
   log: {
     title: 'Egress log',
     desc: 'Stores logical field names only, never values — the audit table must not become a second leak. "Blocked" means the outbound rescan caught sensitive content and refused to send; the upstream redaction needs fixing.',
-    empty: 'No egress records yet. Once the endpoint is configured, run an AI inspection and the first row appears here.',
+    empty: 'No egress records yet. Once the endpoint is configured, run AI inspection (rounds with candidates are analyzed automatically) or Platform health check and the first row appears here.',
     limit: 'Latest {n}',
     sensitive: 'Outbound rescan hit: {items}',
     hash: 'prompt {n}',
