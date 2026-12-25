@@ -321,4 +321,46 @@ def test_multi_stream_only_counts_alert_streams(client):
     assert cand.alert_streams == {"ZTNA-AUTH", "WAF"}
     assert "multi_stream" in cand.rule_counts
     rule = next(r for r in cand.rules_payload() if r["key"] == "multi_stream")
-    assert any("ZTNA-AUTH" in e and "WAF" in e for e in rule["evidence"])
+    # 证据按告警流逐行给出「流名 · URL 路径」，方便核对跨流是否靠谱
+    assert rule["evidence"] == ["WAF · /waf/x", "ZTNA-AUTH · /scan0, /scan1"]
+
+
+def test_multi_stream_evidence_shows_url_paths_per_stream(client):
+    """跨流证据带上各流命中的 URL 路径：归一化去 query，访问类与噪音不计。"""
+    natures = {"ZTNA": "access", "ZTNA-AUTH": "alert", "WAF": "alert"}
+    items = [
+        _rec("/Login/Page?token=secret", stream="WAF", rtype="", severity=3),
+        _rec("/auth/verify?x=1", stream="WAF", rtype="", severity=3),
+        _rec("/scan/10", stream="ZTNA-AUTH", rtype="redirect_auth"),
+        _rec("/scan/11", stream="ZTNA-AUTH", rtype="redirect_auth"),
+        # 访问类流即使同 IP 也不进跨流证据
+        _rec("/app/home", stream="ZTNA", rtype="access", username="emp-1"),
+        # 认证重定向噪音：不参与跨流，也不应出现在证据里
+        _rec("/admin/favicon.ico", stream="ZTNA-AUTH", rtype="redirect_auth"),
+    ]
+    cand = _scan(items, stream_nature=natures)[IP]
+    assert cand.alert_streams == {"WAF", "ZTNA-AUTH"}
+    assert cand.alert_stream_urls == {
+        "WAF": ["/login/page", "/auth/verify"],
+        "ZTNA-AUTH": ["/scan/10", "/scan/11"],
+    }
+    rule = next(r for r in cand.rules_payload() if r["key"] == "multi_stream")
+    assert rule["evidence"] == [
+        "WAF · /login/page, /auth/verify",
+        "ZTNA-AUTH · /scan/10, /scan/11",
+    ]
+    assert all("secret" not in line and "token" not in line
+               for line in rule["evidence"])
+
+
+def test_multi_stream_evidence_marks_stream_without_url(client):
+    """某条告警流日志没带 URL 时，仍列出该流并标「无 URL」，不伪造路径。"""
+    natures = {"ZTNA-AUTH": "alert", "WAF": "alert"}
+    items = [
+        {"_stream": "ZTNA-AUTH", "src_ip": IP, "severity": 3,
+         "l7_app_request_type": "redirect_auth", "url": "/scan/1"},
+        {"_stream": "WAF", "src_ip": IP, "severity": 3, "url": ""},
+    ]
+    cand = _scan(items, stream_nature=natures)[IP]
+    rule = next(r for r in cand.rules_payload() if r["key"] == "multi_stream")
+    assert rule["evidence"] == ["WAF · 无 URL", "ZTNA-AUTH · /scan/1"]

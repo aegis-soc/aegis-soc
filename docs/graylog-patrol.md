@@ -248,7 +248,7 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 | `bruteforce_login` | 登录爆破 | 同 IP 登录页 REJECT ≥ 10 次/窗口；证据同 `waf_reject`，列登录页 URL 与目标 | 3 |
 | `waf_spoofed` | WAF 伪造源 IP | XFF 链尾与直连 L3 不一致 | 2 |
 | `high_freq` | 高频访问 | **告警类**同源 ≥ 50 条/窗口 | 2 |
-| `multi_stream` | 跨流命中 | 同一 IP 出现在 ≥ 2 条**告警类**流（按 `log_nature` 判定，访问类流不计；同源 `ZTNA` 主流与 `ZTNA-AUTH` 不构成跨流） | 2 |
+| `multi_stream` | 跨流命中 | 同一 IP 出现在 ≥ 2 条**告警类**流（按 `log_nature` 判定，访问类流不计；同源 `ZTNA` 主流与 `ZTNA-AUTH` 不构成跨流）。证据按告警流逐行列出「流名 · URL 路径」（最多 2 个，归一化去 query，噪音路径与访问类 URL 不计），便于核对是否同一次扫描打到多个设备 | 2 |
 | `ip_multi_account` | 同源多账号 | 一个源 IP 对 ≥ 5 个账号发起访问（撞库/账号喷洒） | 4 |
 | `intel_hit` | 情报命中 | `tags` 含 intel/netpolice/malicious 或 `ti_score ≥ 60` | 4 |
 | `scan_sensitive_file` | 敏感文件探测 | 请求 `.env` / `.git/config` / 整站备份包等正常业务不会访问的路径 | 4 |

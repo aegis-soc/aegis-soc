@@ -1134,6 +1134,9 @@ class Candidate:
     # 告警类流计数。访问类流（零信任 ZTNA 主流）与告警类认证前流 ZTNA-AUTH
     # 同源，若把访问类流也算进来，两条流凑数就会误报跨流。
     alert_streams: set[str] = field(default_factory=set)
+    # 跨流命中的展示证据：告警类流 → 该流上出现过的 URL 路径样本（去 query）。
+    # 只用于页面「跨流命中」证据里列出各流打了哪些 URL，不参与判定。
+    alert_stream_urls: dict[str, list[str]] = field(default_factory=dict)
     rule_counts: dict[str, int] = field(default_factory=dict)
     waf_rejects: int = 0     # WAF REJECT 计数
     brute_logins: int = 0    # 登录页 REJECT 计数
@@ -1573,6 +1576,30 @@ def _settle_shape(candidate: Candidate, key: str,
     candidate.evidence[key] = (reasons + samples)[:3]
 
 
+ALERT_STREAM_URL_LIMIT = 3        # 每条告警流最多留 3 个不同 URL 路径
+MULTI_STREAM_EVIDENCE_STREAMS = 3  # 与 note() 默认每条规则最多 3 条证据一致
+MULTI_STREAM_EVIDENCE_URLS = 2     # 每条流证据最多列 2 个 URL，避免一行被截断
+
+
+def _settle_multi_stream_evidence(candidate: Candidate) -> None:
+    """跨流命中的证据：每条告警类流一行「流名 · URL 路径…」。
+
+    只写流名（如「WAF / ZTNA-AUTH」）看不出为什么算跨流：值班员没法判断是
+    同一次扫描打到了多个设备，还是两条流各自的噪音。带上各流命中的 URL
+    路径即可一目了然；路径已归一（小写、去 query / fragment），不含参数值。
+    该流日志没带 URL 时仍保留流名并标注「无 URL」，不隐藏这条流。
+    """
+    for stream in sorted(candidate.alert_streams)[:MULTI_STREAM_EVIDENCE_STREAMS]:
+        paths = candidate.alert_stream_urls.get(stream) or []
+        if paths:
+            candidate.note(
+                "multi_stream",
+                f"{stream} · " + ", ".join(paths[:MULTI_STREAM_EVIDENCE_URLS]),
+            )
+        else:
+            candidate.note("multi_stream", f"{stream} · 无 URL")
+
+
 def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                      action_maps: dict[str, dict[str, dict[str, str]]] | None = None,
                      ip_whitelist: set[str] | None = None,
@@ -1774,6 +1801,14 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         if stream:
             candidate.streams.add(stream)
             candidate.alert_streams.add(stream)
+            # 跨流命中证据要能看出各告警流打的是哪些 URL：按流存归一化路径，
+            # 噪音路径（favicon.ico / robots.txt）与 query 参数不记。
+            if url_value and not _is_ignored_url(url_value):
+                path = url_probe.normalize_path(url_value)
+                stream_urls = candidate.alert_stream_urls.setdefault(stream, [])
+                if (path and path not in stream_urls
+                        and len(stream_urls) < ALERT_STREAM_URL_LIMIT):
+                    stream_urls.append(path)
         if rule_name and len(candidate.samples) < 3 and rule_name not in candidate.samples:
             candidate.samples.append(rule_name[:80])
 
@@ -1891,7 +1926,7 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         if (_rule_enabled("multi_stream", thresholds)
                 and len(candidate.alert_streams) >= _rule_dim("multi_stream", "streams", thresholds)):
             candidate.add_rule("multi_stream")
-            candidate.note("multi_stream", " / ".join(sorted(candidate.alert_streams)))
+            _settle_multi_stream_evidence(candidate)
         # 计数型规则：达阈值才升级，计数值写进 rule_counts 供告警详情展示
         if (_rule_enabled("waf_reject", thresholds)
                 and candidate.waf_rejects >= _rule_dim("waf_reject", "hits", thresholds)):
