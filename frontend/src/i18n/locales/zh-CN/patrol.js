@@ -144,6 +144,7 @@ export default {
     title: '历史批次',
     empty: '暂无记录',
     view: '查看',
+    colAi: 'AI 研判',
   },
   recent: {
     title: '历史候选 IP（{n}）',
@@ -452,6 +453,7 @@ export default {
     title: 'AI 异常研判',
     hint: '把本轮脱敏后的告警摘要交给 AI，从边界安全产品（IPS / WAF / 零信任等）与访问行为视角判断异常；AI 只解释、只建议，不参与候选与封禁判定。',
     emptyHint: '本轮暂无 AI 研判结果：有候选的巡检轮次会自动研判，也可以点右侧按钮重跑。',
+    notTriggered: '本轮未触发 AI 研判（该轮无候选/账号异常，或为 AI 研判上线前的历史轮次）。',
     rerun: '重新研判',
     noSummary: '模型未给出总结',
     behaviorLabel: '访问行为：',

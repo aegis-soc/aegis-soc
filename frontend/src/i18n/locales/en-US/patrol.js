@@ -144,6 +144,7 @@ export default {
     title: 'Past runs',
     empty: 'No runs yet',
     view: 'View',
+    colAi: 'AI review',
   },
   recent: {
     title: 'Candidate IPs in range ({n})',
@@ -452,6 +453,7 @@ export default {
     title: 'AI anomaly review',
     hint: 'Sends a redacted digest of this round\'s alerts to AI to judge anomalies from an edge-product (IPS / WAF / zero trust, etc.) and access-behavior view. AI explains and advises only; it does not affect candidates or blocking.',
     emptyHint: 'No AI review for this round yet: rounds with candidates are analyzed automatically, or click the button to re-run.',
+    notTriggered: 'AI review was not triggered for this round (no candidates/account anomalies, or a round recorded before AI review existed).',
     rerun: 'Re-analyze',
     noSummary: 'The model returned no summary',
     behaviorLabel: 'Access behavior: ',

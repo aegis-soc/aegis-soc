@@ -232,6 +232,9 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
   blocked）、`risk_level`（normal / suspicious / high）、`summary`、`behavior`、`findings[]`
   （`candidate` 编号、`ip` 页面回填、`label`、`reason`、`risk`）、`advice[]`、模型名与时间；
   页面不渲染原始解析过程以外的内容，解析失败保留模型原文供人工判读；
+- **展示**：顶部「AI 异常研判」卡片展示最近一轮；「历史批次」表新增「AI 研判」状态列，
+  展开任意行可看该轮完整结论并（有权限时）点「重新研判」重跑该轮，批次详情抽屉同样带
+  「AI 异常研判」区块；公共展示组件 `frontend/src/components/PatrolAiResult.vue`。
 - **数据边界**：候选只以 `c1` / `c2` … 编号发送，**不发** IP、账号、目标资产、报文、Cookie、
   错误原文；只发聚合计数、流名（不含 stream_id）、规则 key / 中文名 / 权重 / 次数、候选严重度 /
   条数 / 规则、路径模板（`feature` 档才附 query 参数名且值恒 `***`），单次最多 20 个候选；

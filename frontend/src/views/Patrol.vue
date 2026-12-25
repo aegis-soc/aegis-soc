@@ -100,35 +100,7 @@
           </el-button>
         </div>
         <div class="text-muted ai-hint">{{ t('patrol.ai.hint') }}</div>
-        <template v-if="aiAnalysis">
-          <template v-if="aiAnalysis.status === 'ok' && aiAnalysis.parsed !== false">
-            <div class="ai-summary">{{ aiAnalysis.summary || t('patrol.ai.noSummary') }}</div>
-            <div v-if="aiAnalysis.behavior" class="ai-behavior">
-              <span class="ai-behavior-label">{{ t('patrol.ai.behaviorLabel') }}</span>{{ aiAnalysis.behavior }}
-            </div>
-            <div v-if="(aiAnalysis.findings || []).length" class="ai-findings">
-              <div v-for="(f, i) in aiAnalysis.findings" :key="i" class="ai-finding">
-                <el-tag size="small" :type="findingRiskType(f.risk)" effect="plain">
-                  {{ findingRiskText(f.risk) }}
-                </el-tag>
-                <span v-if="f.ip" class="mono ai-cand">{{ f.ip }}</span>
-                <span v-else-if="f.candidate" class="mono ai-cand">{{ f.candidate }}</span>
-                <span class="ai-finding-label">{{ f.label || t('patrol.ai.unknownType') }}</span>
-                <span class="ai-finding-reason">{{ f.reason }}</span>
-              </div>
-            </div>
-            <ul v-if="(aiAnalysis.advice || []).length" class="ai-advice">
-              <li v-for="(a, i) in aiAnalysis.advice" :key="i">{{ a }}</li>
-            </ul>
-          </template>
-          <template v-else-if="aiAnalysis.status === 'ok'">
-            <div class="ai-raw">{{ aiAnalysis.text }}</div>
-            <div class="text-muted ai-hint">{{ t('patrol.ai.parseFallback') }}</div>
-          </template>
-          <el-alert v-else type="info" :closable="false" show-icon
-                    :title="aiStatusText" :description="aiAnalysis.error || ''" />
-        </template>
-        <div v-else class="text-muted ai-hint">{{ t('patrol.ai.emptyHint') }}</div>
+        <PatrolAiResult :analysis="aiAnalysis" />
       </div>
 
       <!-- 执行日志：默认收起，点标题才展开。巡检是个黑盒——页面上只有「候选 8」时，
@@ -633,6 +605,27 @@
     <div class="table-card" style="margin-top: 16px">
       <div class="card-title">{{ t('patrol.history.title') }}</div>
       <el-table :data="runs" v-loading="loading" size="small" :empty-text="t('patrol.history.empty')">
+        <el-table-column type="expand" width="36">
+          <template #default="{ row }">
+            <div class="hist-ai">
+              <div class="hist-ai-head">
+                <span class="detail-label" style="margin: 0">{{ t('patrol.ai.title') }}</span>
+                <el-tag v-if="row.ai_analysis" size="small" :type="aiTagTypeOf(row.ai_analysis)" effect="plain">
+                  {{ aiTextOf(row.ai_analysis) }}
+                </el-tag>
+                <span v-if="row.ai_analysis?.status === 'ok'" class="ai-meta">{{ aiMetaOf(row.ai_analysis) }}</span>
+                <el-button v-if="canRun && row.ai_analysis" link type="primary" size="small"
+                           :loading="aiRerunId === row.id" @click="rerunHistoryAi(row)">
+                  {{ t('patrol.ai.rerun') }}
+                </el-button>
+                <el-button link type="primary" size="small" @click="openDetail(row)">
+                  {{ t('patrol.detail.title') }}
+                </el-button>
+              </div>
+              <PatrolAiResult :analysis="row.ai_analysis" :empty-text="t('patrol.ai.notTriggered')" />
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column :label="t('patrol.col.time')" width="170">
           <template #default="{ row }"><span class="mono">{{ fmtTime(row.created_at) }}</span></template>
         </el-table-column>
@@ -641,6 +634,14 @@
             <el-tag size="small" :type="row.status === 'ok' ? 'success' : row.status === 'skipped' ? 'info' : row.status === 'degraded' ? 'warning' : 'danger'">
               {{ statusText(row.status) }}
             </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('patrol.history.colAi')" width="120">
+          <template #default="{ row }">
+            <el-tag v-if="row.ai_analysis" size="small" :type="aiTagTypeOf(row.ai_analysis)" effect="plain">
+              {{ aiTextOf(row.ai_analysis) }}
+            </el-tag>
+            <span v-else class="text-muted">—</span>
           </template>
         </el-table-column>
         <el-table-column :label="t('patrol.col.window')" min-width="180">
@@ -1022,6 +1023,10 @@
           </el-table>
         </div>
         <div class="detail-block">
+          <div class="detail-label">{{ t('patrol.ai.title') }}</div>
+          <PatrolAiResult :analysis="detail.ai_analysis" :empty-text="t('patrol.ai.notTriggered')" />
+        </div>
+        <div class="detail-block">
           <div class="detail-label">{{ t('patrol.detail.summary') }}</div>
           <pre class="detail-json">{{ JSON.stringify(detail.summary, null, 2) }}</pre>
         </div>
@@ -1299,6 +1304,7 @@ import { Connection, InfoFilled, Lock, Search, Setting, VideoPlay, Warning } fro
 import { api } from '../api'
 import { store } from '../store'
 import RuleEvidence from '../components/RuleEvidence.vue'
+import PatrolAiResult from '../components/PatrolAiResult.vue'
 import { fmtDateTime as fmtTime, fmtShort, parseServerTime } from '../utils/time'
 
 const { t, te } = useI18n()
@@ -1685,33 +1691,32 @@ const aiHasInput = computed(() => {
 const aiMeta = computed(() => {
   const a = aiAnalysis.value
   if (!a) return ''
+  return aiMetaOf(a)
+})
+function aiMetaOf(a) {
+  if (!a) return ''
   return t('patrol.ai.meta', { model: a.model || '—', time: fmtTime(a.created_at) })
-})
-const aiRiskTagType = computed(() => {
-  const level = aiAnalysis.value?.risk_level
-  if (level === 'high') return 'danger'
-  if (level === 'suspicious') return 'warning'
-  if (level === 'normal') return 'success'
+}
+// 同一套标签规则同时用于「本轮」卡片和历史批次清单
+function aiTagTypeOf(a) {
+  if (!a) return 'info'
+  if (a.status === 'ok') {
+    const level = a.risk_level
+    if (level === 'high') return 'danger'
+    if (level === 'suspicious') return 'warning'
+    if (level === 'normal') return 'success'
+    return 'info'
+  }
+  if (a.status === 'failed' || a.status === 'blocked') return 'danger'
   return 'info'
-})
-const aiStatusTagType = computed(() => {
-  const st = aiAnalysis.value?.status
-  if (st === 'ok') return aiRiskTagType.value
-  if (st === 'failed' || st === 'blocked') return 'danger'
-  return 'info'
-})
-const aiStatusText = computed(() => {
-  const a = aiAnalysis.value
+}
+function aiTextOf(a) {
   if (!a) return pick('patrol.ai.status', 'skipped')
   if (a.status === 'ok') return pick('patrol.ai.risk', a.risk_level || 'unknown')
   return pick('patrol.ai.status', a.status)
-})
-function findingRiskText(risk) { return pick('patrol.ai.findingRisk', risk || 'unknown') }
-function findingRiskType(risk) {
-  if (risk === 'high') return 'danger'
-  if (risk === 'medium') return 'warning'
-  return 'info'
 }
+const aiStatusTagType = computed(() => aiTagTypeOf(aiAnalysis.value))
+const aiStatusText = computed(() => aiTextOf(aiAnalysis.value))
 async function rerunAi() {
   const runId = run.value?.id
   if (!runId || aiLoading.value) return
@@ -1731,6 +1736,33 @@ async function rerunAi() {
     /* 拦截器已提示 */
   } finally {
     aiLoading.value = false
+  }
+}
+// 历史批次（任意一轮）重跑 AI 研判：结果写回该轮，并同步到清单 / 详情 / 本轮卡片
+const aiRerunId = ref(null)
+async function rerunHistoryAi(row) {
+  const runId = row?.id
+  if (!runId || aiRerunId.value) return
+  aiRerunId.value = runId
+  try {
+    const data = await api.patrolAiAnalysis(runId)
+    const next = data?.ai_analysis || null
+    runs.value = runs.value.map((r) => (r.id === runId ? { ...r, ai_analysis: next } : r))
+    if (detail.value && detail.value.id === runId) {
+      detail.value = { ...detail.value, ai_analysis: next }
+    }
+    if (run.value && run.value.id === runId) {
+      run.value = { ...run.value, ai_analysis: next }
+    }
+    if (next?.status === 'ok') {
+      ElMessage.success(t('patrol.ai.toastDone'))
+    } else if (next) {
+      ElMessage.warning(next.error || pick('patrol.ai.status', next.status || 'failed'))
+    }
+  } catch (e) {
+    /* 拦截器已提示 */
+  } finally {
+    aiRerunId.value = null
   }
 }
 const globalWhitelistVisible = ref(false)
@@ -2333,6 +2365,8 @@ onMounted(async () => {
 .ai-finding-reason { color: var(--el-text-color-regular); }
 .ai-advice { margin: 4px 0 0; padding-left: 18px; font-size: 13px; line-height: 1.7; color: var(--el-text-color-regular); }
 .ai-raw { font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; background: var(--el-fill-color-light); border-radius: 6px; padding: 8px 10px; margin-bottom: 6px; }
+.hist-ai { padding: 6px 12px 8px 44px; }
+.hist-ai-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
 .stream-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .stream-chip { display: flex; align-items: center; gap: 8px; font-size: 12px; background: var(--el-fill-color-light); border-radius: 6px; padding: 5px 10px; }
 .stream-chip.stream-bad { background: var(--el-color-danger-light-9); }

@@ -350,3 +350,7 @@ def test_rerun_ai_analysis_endpoint_updates_run(client, auth_headers, monkeypatc
     assert data["status"] == "ok" and data["summary"] == "未见明显异常"
     detail = client.get(f"/api/v1/patrols/{run_id}", headers=auth_headers).json()["data"]
     assert detail["ai_analysis"]["summary"] == "未见明显异常"
+    # 历史批次清单同样带每轮的 AI 研判结果（前端在历史清单里直接展示/展开）
+    listed = client.get("/api/v1/patrols", headers=auth_headers).json()["data"]["items"]
+    row = next(i for i in listed if i["id"] == run_id)
+    assert row["ai_analysis"]["summary"] == "未见明显异常"
