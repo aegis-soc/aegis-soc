@@ -866,25 +866,41 @@ const topBlocks = computed(() => {
 // ---------------------------------------------------------------- 图表
 const graphEl = ref(null)
 let graphChart = null
+let graphObserver = null
 
 function renderGraph() {
   if (!graphEl.value) return
+  const rel = relations.value
+  if (!rel || !(rel.edges || []).length) {
+    if (graphChart) graphChart.clear()
+    return
+  }
+  // 容器被 v-show 隐藏（如仅零信任 ZTNA_AUTH 命中：本地 5 层没有关联边，
+  // 要等实时结果回来才有图）时 clientWidth/clientHeight 为 0。此时绝不能
+  // echarts.init：画布会按 0（或默认小尺寸）建好，之后图被挤成一个小长方形
+  // 且不会自己恢复。等容器真正显示、拿到有效尺寸再初始化/重绘。
+  const width = graphEl.value.clientWidth
+  const height = graphEl.value.clientHeight
+  if (!width || !height) return
   if (!graphChart) {
     graphChart = echarts.init(graphEl.value)
     graphChart.on('click', (params) => {
       if (params.dataType !== 'node') return
-      const rel = relations.value
-      const node = (rel?.nodes || []).find((n) => n.id === params.data.id)
+      const relNow = relations.value
+      const node = (relNow?.nodes || []).find((n) => n.id === params.data.id)
       if (!node || node.is_center) return
       if (node.kind !== 'ip' && node.kind !== 'domain') return
       q.value = node.value
       runSearch()
     })
-  }
-  const rel = relations.value
-  if (!rel || !(rel.edges || []).length) {
-    graphChart.clear()
-    return
+    // 侧边栏收起/展开、布局变化不会触发 window.resize，盯住容器尺寸兜底
+    if (typeof ResizeObserver !== 'undefined') {
+      graphObserver = new ResizeObserver(() => graphChart?.resize())
+      graphObserver.observe(graphEl.value)
+    }
+  } else {
+    // 每次重绘前把画布同步到容器当前尺寸（隐藏期间显示出来也靠这一步兜回来）
+    graphChart.resize({ width, height })
   }
   const categories = NODE_KINDS.map((kind) => ({ name: t('traceSearch.relation.kind.' + kind) }))
   const catIndex = { ip: 0, domain: 1, user: 2 }
@@ -1190,8 +1206,10 @@ function applyRouteQuery() {
   runSearch()
 }
 
-// 节点点击/重搜后，关系或时间线数据变化时同步重绘
-watch(relations, () => { renderGraph() })
+// 节点点击/重搜后，关系或时间线数据变化时同步重绘。
+// flush: 'post' 等 DOM 更新完（v-show 生效、容器有真实宽高）再画，
+// 避免「先隐藏态初始化画布」导致仅零信任命中时图被压成一小块。
+watch(relations, () => { renderGraph() }, { flush: 'post' })
 // 同页内再次带参跳转、或浏览器前进/后退改了参数时重新应用；
 // 用拼接串比较，参数未变（如仅 replace 其他 query 键）不重复搜索
 watch(
@@ -1209,6 +1227,8 @@ onBeforeUnmount(() => {
   stopPolling()
   if (focusTimer) { clearTimeout(focusTimer); focusTimer = null }
   window.removeEventListener('resize', onResize)
+  graphObserver?.disconnect()
+  graphObserver = null
   graphChart?.dispose()
   graphChart = null
 })

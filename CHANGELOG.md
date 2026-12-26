@@ -34,6 +34,12 @@
   `docs/user-manual.md`、`docs/design.md`。
 
 ### 修复
+- **全局搜索「关联关系」在仅零信任 ZTNA_AUTH 命中时被压成一小块**：本地 5 层不含零信任流，
+  初始关系为空时关系图容器 `v-show=false`（隐藏），实时日志结果回来才有关联边；`watch(relations)`
+  在 DOM 更新前触发，容器尺寸为 0 时 `echarts.init` 按 0/默认小尺寸建了画布，之后显示出来图仍
+  缩在卡片左侧小长方形里、旁边大片空白。现容器无有效宽高时不初始化，等显示后再画；
+  `watch(relations)` 改为 `flush: 'post'`；每次重绘前 `resize` 到容器当前尺寸；新增
+  `ResizeObserver` 跟随侧边栏/布局变化（卸载时断开）。不改力导向布局与视觉样式。
 - **跨流命中 `multi_stream` 把同源访问类流也算进去**：判定原用 `candidate.streams`，
   其中会混入访问类流（如零信任 ZTNA 主流经 `nemesiis_exploit` 单条命中或
   `ip_multi_account` 合并带入），与告警类 `ZTNA-AUTH` 凑成 2 条流即误报跨流。现新增
