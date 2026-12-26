@@ -58,3 +58,26 @@ def test_ensure_columns_tolerates_concurrent_duplicate(monkeypatch):
     migrations.ensure_columns(engine, "edge_event_hourly", {"proxy_ips": "TEXT"})
 
     assert _columns(engine, "edge_event_hourly").count("proxy_ips") == 1
+
+
+def test_sqlite_old_db_gets_patrol_setting_columns(monkeypatch, tmp_path):
+    """SQLite 老库在 bootstrap 阶段也要补列。
+
+    回归：bootstrap 曾只在非 SQLite 分支调用 _create_missing_tables，
+    而 upgrade_sqlite_schema 只补了少数列；缺 patrol_setting.ineffective_hits
+    时全局搜索读巡检配置直接 500（no such column: patrol_setting.ineffective_hits）。
+    """
+    from app import bootstrap
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'old.db'}")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE patrol_setting (id INTEGER PRIMARY KEY, enabled BOOLEAN)"))
+        conn.execute(text("CREATE TABLE patrol_run (id INTEGER PRIMARY KEY, status VARCHAR(16))"))
+    monkeypatch.setattr(bootstrap, "engine", engine)
+
+    bootstrap._create_missing_tables()
+
+    setting_cols = _columns(engine, "patrol_setting")
+    for name in ("ineffective_hits", "notify", "thresholds"):
+        assert name in setting_cols
+    assert "ai_analysis" in _columns(engine, "patrol_run")

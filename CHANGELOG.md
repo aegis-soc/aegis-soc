@@ -34,6 +34,14 @@
   `docs/user-manual.md`、`docs/design.md`。
 
 ### 修复
+- **SQLite 老库启动时不补后加列，全局搜索等页面 500**：`bootstrap.run_bootstrap` 原只在非 SQLite
+  分支调用 `_create_missing_tables()`，SQLite 走 `init_db` 里的 `upgrade_sqlite_schema` 只补了
+  `edge_event_hourly` / `patrol_run.ai_analysis` 等少数列；旧本地库（如 11 月的 `_local.db`）缺
+  `patrol_setting.ineffective_hits / notify / thresholds`、`patrol_candidate` 封禁判定列、
+  `lba_collect_state` 计数列，打开全局搜索读巡检配置直接报 `no such column:
+  patrol_setting.ineffective_hits`（500）。现 SQLite 分支同样执行 `_create_missing_tables()`
+  （幂等，缺列自动 `ALTER TABLE ADD COLUMN`）；`tests/test_migrations.py` 新增 SQLite 老库补列
+  回归 1 项（4 passed）。
 - **全局搜索「关联关系」在仅零信任 ZTNA_AUTH 命中时被压成一小块**：本地 5 层不含零信任流，
   初始关系为空时关系图容器 `v-show=false`（隐藏），实时日志结果回来才有关联边；`watch(relations)`
   在 DOM 更新前触发，容器尺寸为 0 时 `echarts.init` 按 0/默认小尺寸建了画布，之后显示出来图仍

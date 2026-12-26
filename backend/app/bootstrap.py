@@ -403,11 +403,13 @@ def run_bootstrap() -> None:
     # 补表 + 播种都在同一把锁内：两个 uvicorn worker 并发 create_all/ALTER/
     # insert 同一角色或设备会撞唯一键。SQLite 为单进程，锁函数直接放行。
     with _bootstrap_lock():
-        if not settings.is_sqlite:
-            # 老库升级补表：create_all 幂等（只建缺失表，不动已有表结构与数据）。
-            # 新版本新增的表若只写在 sql/init.sql 里，老库永远赶不上——
-            # lba_collect_state 缺失曾导致巡检/行为分析页整体 500。
-            _create_missing_tables()
+        # 老库升级补表：create_all 幂等（只建缺失表，不动已有表结构与数据）。
+        # 新版本新增的表若只写在 sql/init.sql 里，老库永远赶不上——
+        # lba_collect_state 缺失曾导致巡检/行为分析页整体 500。
+        # SQLite 老库同样要补列：init_db 里的 upgrade_sqlite_schema 只覆盖少数列
+        # （如 patrol_run.ai_analysis），patrol_setting.ineffective_hits / notify /
+        # thresholds 等后加列缺失时，全局搜索等页面读巡检配置会直接 500。
+        _create_missing_tables()
 
         with SessionLocal() as db:
             for role in ROLES:
