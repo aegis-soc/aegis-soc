@@ -6,6 +6,7 @@
         <p class="page-desc">{{ t('patrol.desc') }}</p>
       </div>
       <div style="display: flex; gap: 8px">
+        <el-button :icon="Tickets" @click="router.push('/patrol-reports')">{{ t('patrol.reports.entry') }}</el-button>
         <el-button :icon="Lock" @click="openGlobalWhitelist">{{ t('patrol.whitelist.globalButton') }}</el-button>
         <el-button :icon="Setting" @click="openConfig">{{ t('patrol.config') }}</el-button>
         <el-button :icon="Connection" :loading="mcpLoading" @click="testMcp">{{ t('patrol.connectivity') }}</el-button>
@@ -1300,7 +1301,7 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Connection, InfoFilled, Lock, Search, Setting, VideoPlay, Warning } from '@element-plus/icons-vue'
+import { Connection, InfoFilled, Lock, Search, Setting, Tickets, VideoPlay, Warning } from '@element-plus/icons-vue'
 import { api } from '../api'
 import { store } from '../store'
 import RuleEvidence from '../components/RuleEvidence.vue'

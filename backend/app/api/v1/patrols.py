@@ -15,18 +15,20 @@ from app.common import BizError, client_ip, ok
 from app.database import get_db, utcnow
 from app.deps import require_perms
 from app.engines.validation import check_whitelist, validate_ioc
-from app.models import (IocIndicator, PatrolCandidate, PatrolRuleWhitelist,
-                        PatrolRun, SystemUser)
+from app.models import (IocIndicator, PatrolCandidate, PatrolReport,
+                        PatrolRuleWhitelist, PatrolRun, SystemUser)
 from app.schemas import (
     PatrolBanIn,
     PatrolCandidateOut,
     PatrolConfigIn,
     PatrolDetailOut,
     PatrolProbeIn,
+    PatrolReportGenerateIn,
+    PatrolReportOut,
     PatrolRuleWhitelistIn,
     PatrolRunOut,
 )
-from app.services import patrol_ai, patrol_settings
+from app.services import patrol_ai, patrol_report, patrol_settings
 from app.services.audit import write_audit
 from app.services.patrol import (RULES, load_config, mcp_probe, mcp_status,
                                  rule_catalog, run_patrol)
@@ -757,6 +759,68 @@ def ban_candidate(
     return ok(
         ban_candidate_ip(db, body, user=user, ip_address=client_ip(request))
     )
+
+
+@router.get("/patrols/reports")
+def list_patrol_reports(
+    report_type: str = Query("daily", alias="type", description="daily / weekly / monthly"),
+    db: Session = Depends(get_db),
+    _=Depends(require_perms("inspection:read")),
+):
+    """巡检日报 / 周报 / 月报列表（按周期倒序，只含保留期内历史）。
+
+    报告数量很少（日报最多 30 份、周报 4 份、月报 2 份），列表直接带聚合统计
+    与 AI 总结，前端切换周期无需二次请求。
+    """
+    if report_type not in patrol_report.REPORT_TYPES:
+        raise BizError("报告类型取值非法：daily / weekly / monthly", 400, 400)
+    rows = (
+        db.query(PatrolReport)
+        .filter(PatrolReport.report_type == report_type)
+        .order_by(PatrolReport.period_start.desc())
+        .limit(60)
+        .all()
+    )
+    return ok({
+        "type": report_type,
+        "items": [PatrolReportOut.model_validate(row).model_dump(mode="json") for row in rows],
+        "retention": patrol_report.REPORT_RETENTION,
+    })
+
+
+@router.post("/patrols/reports/generate")
+def generate_patrol_report(
+    body: PatrolReportGenerateIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: SystemUser = Depends(require_perms("inspection:run")),
+):
+    """生成 / 重新生成一份巡检报告（默认昨日 / 上周 / 上月；可指定周期）。
+
+    同步调用 AI 生成总结；未配置 AI 或档位为「不外发」时只落统计，AI 状态记 skipped。
+    """
+    if body.report_type not in patrol_report.REPORT_TYPES:
+        raise BizError("报告类型取值非法：daily / weekly / monthly", 400, 400)
+    try:
+        row = patrol_report.generate(
+            db, body.report_type, body.period_key,
+            force=body.force, operator=user.username,
+        )
+    except ValueError as exc:
+        raise BizError(str(exc), 400, 400) from exc
+    write_audit(
+        db, "PATROL_REPORT_GENERATE", operator=user.username, role_code=user.role_code,
+        target_type="patrol_report", target_id=str(row.id),
+        content={
+            "report_type": row.report_type, "period_key": row.period_key,
+            "status": row.status, "force": body.force,
+            "ai_status": (row.ai_analysis or {}).get("status"),
+            "risk_level": (row.ai_analysis or {}).get("risk_level"),
+        },
+        client_ip=client_ip(request),
+    )
+    db.commit()
+    return ok({"report": PatrolReportOut.model_validate(row).model_dump(mode="json")})
 
 
 @router.post("/patrols/{run_id}/ai-analysis")

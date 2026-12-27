@@ -507,6 +507,24 @@ CREATE TABLE IF NOT EXISTS `patrol_rule_whitelist` (
   KEY `idx_patrol_rule_wl_ip` (`ip_value`)
 ) ENGINE=InnoDB COMMENT='巡检规则级 IP 白名单';
 
+-- 巡检日报 / 周报 / 月报：按周期聚合巡检统计并附 AI 总结；只保留一个月左右
+-- （日报 30 天、周报 4 份、月报 2 份），每日清理任务删除过期行，不做长期归档
+CREATE TABLE IF NOT EXISTS `patrol_report` (
+  `id`           BIGINT      NOT NULL AUTO_INCREMENT,
+  `report_type`  VARCHAR(16) NOT NULL COMMENT 'daily / weekly / monthly',
+  `period_key`   VARCHAR(16) NOT NULL COMMENT '2026-12-26 / 2026-W52 / 2026-12',
+  `period_start` DATETIME(3) NOT NULL COMMENT '统计区间起点（UTC，左闭）',
+  `period_end`   DATETIME(3) NOT NULL COMMENT '统计区间终点（UTC，右开）',
+  `status`       VARCHAR(16) NOT NULL DEFAULT 'ok' COMMENT 'ok / empty',
+  `stats`        JSON        NULL COMMENT '聚合统计：轮次/候选/判定分布/规则 Top/重点 IP',
+  `ai_analysis`  JSON        NULL COMMENT 'AI 总结：状态/风险等级/总结/要点/建议',
+  `generated_by` VARCHAR(64) NULL,
+  `generated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_patrol_report_period` (`report_type`, `period_key`),
+  KEY `idx_patrol_report_type_end` (`report_type`, `period_end`)
+) ENGINE=InnoDB COMMENT='巡检日报/周报/月报';
+
 -- 人机对话（自然语言查询）：会话 + 消息。payload 存渲染块，dsl 存解析结果
 CREATE TABLE IF NOT EXISTS `chat_session` (
   `id`            BIGINT      NOT NULL AUTO_INCREMENT,

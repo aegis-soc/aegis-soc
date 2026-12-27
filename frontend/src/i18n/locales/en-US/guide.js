@@ -18,7 +18,7 @@ export default {
     },
     analysis: {
       title: 'AI analysis',
-      desc: 'AI inspection (three-stream rule scan + AI triage on sanitized summary), platform health check, login behavior analysis (LBA), edge-product analysis (IPS / WAF / situational awareness), AI assistant and dashboard AI summary.',
+      desc: 'AI inspection (three-stream rule scan + AI triage on sanitized summary + daily / weekly / monthly reports), platform health check, login behavior analysis (LBA), edge-product analysis (IPS / WAF / situational awareness), AI assistant and dashboard AI summary.',
       ready: 'Live: AI inspection · health check · behavior / edge analysis · AI assistant',
       action: 'Open AI inspection',
       linkHealth: 'Health check',
@@ -59,7 +59,7 @@ export default {
     items: {
       logSources: { name: 'Data sources', desc: 'Graylog connection, log streams and field mapping, probe' },
       trace: { name: 'Global search', desc: 'Cross-source log search: local tiers first + live Graylog query' },
-      patrol: { name: 'AI inspection', desc: 'Three-stream rule scan, candidates and cross-stream evidence, AI triage, rule allowlist' },
+      patrol: { name: 'AI inspection', desc: 'Three-stream rule scan, candidates and cross-stream evidence, AI triage, rule allowlist, daily / weekly / monthly reports' },
       inspections: { name: 'Platform health check', desc: '12 checks, weighted health score, block gaps and AI summary' },
       dashboard: { name: 'Dashboard', desc: 'Alerts / blocklist / devices / tasks / behavior / edge / inspection status + AI summary' },
       lba: { name: 'Login behavior analysis', desc: 'Account login behavior, unusual devices and high-risk users' },

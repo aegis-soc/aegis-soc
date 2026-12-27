@@ -242,6 +242,28 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 - **边界**：AI 只解释、不计算、不执行封禁——不参与规则判定、候选生成与处置预判，结果仅供人查看；
   研判失败或拦截不影响本轮巡检状态与候选。
 
+### 日报 / 周报 / 月报（巡检报告）
+
+把一段时间的巡检结果收拢成可回看的运营报告，页面入口：左侧菜单「巡检报告」或 AI 巡检页顶部
+「日报 / 周报 / 月报」按钮（`/patrol-reports`）。
+
+- **周期口径**（北京时间，库内仍是 UTC）：日报 `YYYY-MM-DD`（自然日）；周报 `YYYY-Www`
+  （ISO 周，周一~周日）；月报 `YYYY-MM`（自然月）。每周期一份（`patrol_report` 唯一键
+  `report_type + period_key`），重新生成覆盖同一行。
+- **聚合内容**（`services/patrol_report.py`）：巡检轮次与 ok/degraded/failed/skipped 分布、
+  抓取条数、候选/过闸门/实际封禁数、去重 IP 数、账号异常数、封禁未生效 IP 数、巡检缺口轮次、
+  候选判定分布、规则与账号规则命中 Top、重点候选 IP（内部页面展示，不外发）。
+- **AI 总结**：输出 `risk_level / summary / highlights / advice`（与首页大盘总结同一结构）。
+  只发聚合计数与规则名，**不含** IP / 账号 / 域名 / URL / 日志原文（`full` 档也不放宽）；
+  统一经 `ai.guard.send`（`purpose=patrol_report_<type>`）。未配置 AI / 档位 `none` 时只落统计
+  与跳过状态；周期内无巡检数据时不调用模型，报告状态 `empty`。
+- **生成时机**：Beat 每天 00:10（`aegis.patrol_report`）生成昨日日报；昨日为周日顺带上周周报、
+  为月末顺带上月月报；已存在报告不重复调模型。页面右上角「生成最新日报/周报/月报」与详情
+  「重新生成」强制重算（`POST /api/v1/patrols/reports/generate`，`inspection:run`，写审计
+  `PATROL_REPORT_GENERATE`）。
+- **保留策略**：只保留近一个月左右——日报 30 天、周报 4 期、月报 2 期；每日清理任务
+  （`retention.cleanup_hourly`）删除过期报告，不做长期归档。
+
 ## 4. L1 规则表（仅告警类）
 
 | key | 名称 | 判据 | 权重 |

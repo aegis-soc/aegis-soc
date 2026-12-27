@@ -31,6 +31,13 @@ def build_beat_schedule() -> dict[str, Any]:
             "schedule": 60.0,
             "options": {"queue": "aegis"},
         },
+        # 巡检日报 / 周报 / 月报：每天 00:10（Asia/Shanghai）生成昨日日报，
+        # 昨日为周日/月末时顺带生成周报/月报，并清理保留期外的报告
+        "patrol-report-daily": {
+            "task": "aegis.patrol_report",
+            "schedule": crontab(minute=10, hour=0),
+            "options": {"queue": "aegis"},
+        },
         # LBA 行为分析采集器：每 5 分钟增量预聚合零信任日志到 MySQL，
         # 页面读本地表秒开；采集器未运行时页面自动回落实时聚合
         "lba-collect-every-5-minutes": {

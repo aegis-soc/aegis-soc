@@ -548,6 +548,28 @@ class PatrolDetailOut(PatrolRunOut):
     candidates: list[PatrolCandidateOut] = []
 
 
+class PatrolReportOut(_Out):
+    """巡检日报 / 周报 / 月报（聚合统计 + AI 总结）。"""
+
+    id: int
+    report_type: str
+    period_key: str
+    period_start: datetime
+    period_end: datetime
+    status: str
+    stats: Any = None
+    ai_analysis: Any = None
+    generated_by: str | None = None
+    generated_at: datetime
+
+
+class PatrolReportGenerateIn(BaseModel):
+    report_type: str = "daily"
+    # 缺省 = 最近一个已结束周期（昨日 / 上周 / 上月）
+    period_key: str | None = None
+    force: bool = True
+
+
 # ---------------- 日志巡检配置 ----------------
 class PatrolStreamConfig(BaseModel):
     """一条日志源（Graylog 流）的配置。

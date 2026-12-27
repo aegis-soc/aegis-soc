@@ -269,6 +269,18 @@ RBAC 角色：
 落库表 `patrol_rule_whitelist`（唯一键 `rule_key + ip_value`）；每轮巡检在跨窗补建之后、闸门判定之前
 按白名单剔除对应规则命中，剔除后无规则剩余的候选不再落库。口径见 `graylog-patrol.md`。
 
+### 日志巡检（日报 / 周报 / 月报）
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/patrols/reports?type=daily\|weekly\|monthly` | `inspection:read` | 报告列表（按周期倒序，最多返回 60 条；实际只保留 日报 30 天 / 周报 4 期 / 月报 2 期）。列表直接带 `stats` 聚合统计与 `ai_analysis` 总结，另回 `retention` 口径；非法 `type` 返回 400 |
+| POST | `/patrols/reports/generate` | `inspection:run` | 生成 / 重新生成报告：`{report_type, period_key?, force?}`；`period_key` 缺省取最近一个已结束周期（昨日 / 上周 / 上月），格式 `YYYY-MM-DD` / `YYYY-Www` / `YYYY-MM`；成功返回 `{report}` 并写审计 `PATROL_REPORT_GENERATE` |
+
+周期按北京时间切分、库内 UTC 存储；每日 00:10（Beat `aegis.patrol_report`）自动生成昨日日报，
+昨日为周日 / 月末顺带生成周报 / 月报，随后清理过期报告。AI 总结统一经 `ai.guard.send`
+（`purpose=patrol_report_daily|weekly|monthly`），只发聚合计数与规则名；`stats.top_candidates`
+只在内部页面展示、不进入 AI payload。口径见 `graylog-patrol.md`、`ai-data-boundary.md`。
+
 ### 全局搜索（只读溯源）
 
 | 方法 | 路径 | 权限 | 说明 |

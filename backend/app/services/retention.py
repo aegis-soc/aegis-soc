@@ -61,11 +61,19 @@ def cleanup_hourly(
         result[f"{key}_cutoff"] = cutoff.isoformat()
 
     db.commit()
-    if any(result[f"{k}_deleted"] for k in ("edge", "lba", "patrol")):
+    # 巡检日报 / 周报 / 月报只留一个月左右历史（日报 30 天、周报 4 份、月报 2 份），
+    # 无需长期保存：过期直接删行，避免报告表无限增长。
+    from app.services.patrol_report import cleanup_reports
+    reports_deleted = cleanup_reports(db, moment)
+    result["reports_deleted"] = reports_deleted
+    if any(result[f"{k}_deleted"] for k in ("edge", "lba", "patrol")) or any(
+            reports_deleted.values()):
         logger.info(
-            "保留期清理完成：edge=%s 行（早于 %s），lba=%s 行（早于 %s），patrol=%s 行（早于 %s）",
+            "保留期清理完成：edge=%s 行（早于 %s），lba=%s 行（早于 %s），patrol=%s 行（早于 %s），"
+            "reports=%s",
             result["edge_deleted"], result["edge_cutoff"] or "-",
             result["lba_deleted"], result["lba_cutoff"] or "-",
             result["patrol_deleted"], result["patrol_cutoff"] or "-",
+            reports_deleted,
         )
     return result

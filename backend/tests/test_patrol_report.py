@@ -1,0 +1,350 @@
+"""巡检日报 / 周报 / 月报：周期口径、聚合统计、AI 边界、生成幂等与保留策略。"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta
+
+from app.database import SessionLocal
+from app.models import PatrolCandidate, PatrolReport, PatrolRun
+from app.services import patrol_report
+from app.services.ai.guard import AiReply
+
+
+def _add_run(db, created_at: datetime, *, status: str = "ok", fetched: int = 100,
+             candidates: int = 2, would_block: int = 1, summary: dict | None = None,
+             window_minutes: int = 5) -> PatrolRun:
+    run = PatrolRun(
+        trigger="cron", mode="dry-run", status=status,
+        window_start=created_at - timedelta(minutes=window_minutes),
+        window_end=created_at,
+        fetched=fetched, candidate_count=candidates, would_block=would_block,
+        summary=summary if summary is not None else {}, created_at=created_at,
+    )
+    db.add(run)
+    db.flush()
+    return run
+
+
+def test_period_bounds_use_beijing_time():
+    daily = patrol_report.resolve_period("daily", "2026-12-26")
+    # 北京时间 12-26 00:00 ~ 12-27 00:00 == UTC 12-25 16:00 ~ 12-26 16:00
+    assert daily["start"] == datetime(2026, 12, 25, 16, 0)
+    assert daily["end"] == datetime(2026, 12, 26, 16, 0)
+    assert daily["key"] == "2026-12-26"
+
+    weekly = patrol_report.resolve_period("weekly", "2026-W52")
+    # ISO 周：2026-12-21（周一）~ 2026-12-28（下周一）北京时间
+    assert weekly["start"] == datetime(2026, 12, 20, 16, 0)
+    assert weekly["end"] == datetime(2026, 12, 27, 16, 0)
+
+    monthly = patrol_report.resolve_period("monthly", "2026-12")
+    assert monthly["start"] == datetime(2026, 11, 30, 16, 0)
+    assert monthly["end"] == datetime(2026, 12, 31, 16, 0)
+
+    # 北京时间 12-27 10:00（UTC 02:00）取上一完整周期
+    now = datetime(2026, 12, 27, 2, 0)
+    assert patrol_report.previous_period("daily", now)["key"] == "2026-12-26"
+    assert patrol_report.previous_period("weekly", now)["key"] == "2026-W51"
+    assert patrol_report.previous_period("monthly", now)["key"] == "2026-11"
+
+    for bad in (("daily", "2026-13-40"), ("weekly", "2026-W99"),
+                ("monthly", "2026-13"), ("daily", "20261226"),
+                ("yearly", "2026")):
+        try:
+            patrol_report.resolve_period(*bad)
+        except ValueError:
+            pass
+        else:  # pragma: no cover - 断言失败分支
+            raise AssertionError(f"应拒绝非法周期：{bad}")
+
+
+def test_build_stats_aggregates_runs_and_candidates(client):
+    period = patrol_report.resolve_period("daily", "2026-12-26")
+    start, end = period["start"], period["end"]
+    db = SessionLocal()
+    try:
+        run_a = _add_run(
+            db, start + timedelta(hours=1), fetched=300, candidates=2, would_block=1,
+            summary={
+                "rules": [
+                    {"key": "scan_sensitive_file", "name": "敏感文件探测", "count": 3},
+                    {"key": "auth_redirect_scan", "name": "认证重定向扫描", "count": 1},
+                ],
+                "account_rules": [{"key": "acct_multi_ip", "name": "账号多地登录", "count": 2}],
+                "account_total": 2,
+                "coverage": {"status": "partial"},
+            },
+        )
+        run_b = _add_run(
+            db, start + timedelta(hours=2), status="degraded", fetched=120,
+            candidates=1, would_block=0,
+            summary={
+                "rules": [{"key": "scan_sensitive_file", "name": "敏感文件探测", "count": 2}],
+                "coverage": {"status": "full"},
+            },
+        )
+        # 周期外的轮次不应计入
+        _add_run(db, end + timedelta(hours=1), fetched=999, candidates=9, would_block=9)
+
+        db.add_all([
+            PatrolCandidate(run_id=run_a.id, ip_value="45.33.21.61", hits=10,
+                            severity=4, decision="would_block"),
+            PatrolCandidate(run_id=run_a.id, ip_value="45.33.21.61", hits=4,
+                            severity=3, decision="ban_ineffective"),
+            PatrolCandidate(run_id=run_b.id, ip_value="198.51.100.9", hits=2,
+                            severity=2, decision="would_block"),
+        ])
+        db.commit()
+
+        stats = patrol_report.build_stats(db, start, end)
+    finally:
+        db.close()
+
+    assert stats["runs"] == {"total": 2, "ok": 1, "degraded": 1, "failed": 0,
+                             "skipped": 0, "running": 0, "other": 0}
+    assert stats["fetched"] == 420
+    assert stats["candidates"] == 3 and stats["would_block"] == 1
+    assert stats["account_findings"] == 2 and stats["gap_runs"] == 1
+    assert stats["unique_ips"] == 2
+    assert stats["ineffective_ips"] == 1
+    assert stats["decisions"] == {"would_block": 2, "ban_ineffective": 1}
+    assert stats["rules"][0] == {"key": "scan_sensitive_file", "name": "敏感文件探测",
+                                 "count": 5}
+    assert stats["account_rules"][0]["key"] == "acct_multi_ip"
+    top = {row["ip"]: row for row in stats["top_candidates"]}
+    # 同一 IP 多轮合并：命中累加、严重度取最大、轮次计数
+    assert top["45.33.21.61"] == {"ip": "45.33.21.61", "hits": 14, "severity": 4,
+                                  "rounds": 2}
+    assert top["198.51.100.9"]["rounds"] == 1
+
+
+def test_build_payload_has_no_ips_or_details():
+    stats = {
+        "runs": {"total": 4, "ok": 3, "degraded": 1},
+        "fetched": 900, "candidates": 5, "would_block": 2, "blocked": 1,
+        "unique_ips": 3, "account_findings": 1, "ineffective_ips": 1, "gap_runs": 1,
+        "decisions": {"would_block": 2, "skipped_whitelist": 1, "weird": "x"},
+        "rules": [{"key": "scan_sensitive_file", "name": "敏感文件探测", "count": 6}],
+        "account_rules": [{"key": "acct_multi_ip", "name": "账号多地登录", "count": 2}],
+        "top_candidates": [{"ip": "45.33.21.61", "hits": 12, "severity": 5, "rounds": 3}],
+    }
+    payload = patrol_report.build_payload("daily", "2026-12-26", stats)
+    blob = json.dumps(payload, ensure_ascii=False)
+    assert "45.33.21.61" not in blob
+    assert "top_candidates" not in payload
+    assert payload["period"] == "2026-12-26" and payload["report_type"] == "daily"
+    assert payload["runs"]["total"] == 4 and payload["runs"]["failed"] == 0
+    assert payload["decisions"] == {"skipped_whitelist": 1, "would_block": 2}
+    assert payload["rules_top"] == [{"rule": "scan_sensitive_file",
+                                     "name": "敏感文件探测", "count": 6}]
+    assert payload["account_rules_top"][0]["rule"] == "acct_multi_ip"
+
+
+def test_generate_persists_ai_result_and_is_idempotent(client, monkeypatch):
+    period = patrol_report.resolve_period("daily", "2026-12-26")
+    db = SessionLocal()
+    calls: list[dict] = []
+    try:
+        run = _add_run(db, period["start"] + timedelta(hours=1), fetched=50, candidates=1,
+                       would_block=1, summary={"rules": [], "account_total": 0})
+        db.add(PatrolCandidate(run_id=run.id, ip_value="45.33.21.61", hits=8,
+                               severity=4, decision="would_block"))
+        db.commit()
+
+        def fake_send(**kwargs):
+            calls.append(kwargs)
+            return AiReply(json.dumps({
+                "risk_level": "high",
+                "summary": "当日存在可封禁候选，需要核查",
+                "highlights": [{"label": "可封禁", "detail": "1 个 IP 过闸门"}],
+                "advice": ["核对候选日志后再封禁"],
+            }, ensure_ascii=False), "ok", "")
+
+        monkeypatch.setattr(patrol_report.ai_client, "configured", lambda: True)
+        monkeypatch.setattr(patrol_report.ai_client, "model_name", lambda *a, **k: "test-model")
+        monkeypatch.setattr(patrol_report.ai_guard, "current_level", lambda: "summary")
+        monkeypatch.setattr(patrol_report.ai_guard, "send", fake_send)
+
+        row = patrol_report.generate(db, "daily", "2026-12-26", force=True,
+                                     operator="tester")
+        db.commit()
+        first_id = row.id
+        assert row.status == "ok" and row.generated_by == "tester"
+        assert row.ai_analysis["status"] == "ok"
+        assert row.ai_analysis["risk_level"] == "high"
+        assert row.ai_analysis["summary"] == "当日存在可封禁候选，需要核查"
+        assert row.stats["period"]["key"] == "2026-12-26"
+        assert row.stats["runs"]["total"] == 1
+
+        # 外发边界：只有聚合数据与规则名，不含 IP / 候选明细
+        assert len(calls) == 1
+        sent = calls[0]
+        assert sent["purpose"] == "patrol_report_daily"
+        assert sent["instruction"] == patrol_report.instruction_for("daily")
+        assert sent["fields"] == patrol_report.AUDIT_FIELDS
+        blob = json.dumps(sent["payload"], ensure_ascii=False)
+        assert "45.33.21.61" not in blob and "top_candidates" not in blob
+        assert sent["payload"]["candidates"] == 1
+
+        # 定时幂等：已有 AI 结果时不重复调用模型
+        again = patrol_report.generate(db, "daily", "2026-12-26", force=False,
+                                       operator="celery")
+        assert again.id == first_id and len(calls) == 1
+
+        # 手动强制刷新：覆盖同一行并重新调用
+        refreshed = patrol_report.generate(db, "daily", "2026-12-26", force=True,
+                                           operator="tester")
+        assert refreshed.id == first_id and len(calls) == 2
+        assert db.query(PatrolReport).count() == 1
+    finally:
+        db.close()
+
+
+def test_analyze_degrades_when_ai_skipped_or_reply_not_json(client, monkeypatch):
+    db = SessionLocal()
+    try:
+        monkeypatch.setattr(patrol_report.ai_client, "configured", lambda: False)
+        skipped = patrol_report.analyze(db, "daily", "2026-12-26", {})
+        assert skipped["status"] == "skipped" and "AI 接入" in skipped["error"]
+
+        monkeypatch.setattr(patrol_report.ai_client, "configured", lambda: True)
+        monkeypatch.setattr(patrol_report.ai_client, "model_name", lambda *a, **k: "m")
+        monkeypatch.setattr(patrol_report.ai_guard, "current_level", lambda: "none")
+        none = patrol_report.analyze(db, "daily", "2026-12-26", {})
+        assert none["status"] == "skipped" and "不外发" in none["error"]
+
+        monkeypatch.setattr(patrol_report.ai_guard, "current_level", lambda: "summary")
+        monkeypatch.setattr(patrol_report.ai_guard, "send",
+                            lambda **kw: AiReply("模型直接给了文字结论", "ok", ""))
+        raw = patrol_report.analyze(db, "weekly", "2026-W52", {})
+        assert raw["status"] == "ok" and raw["parsed"] is False
+        assert raw["text"] == "模型直接给了文字结论"
+        assert raw["purpose"] == "patrol_report_weekly"
+        assert "不是约定的 JSON" in raw["error"]
+
+        monkeypatch.setattr(patrol_report.ai_guard, "send",
+                            lambda **kw: AiReply(None, "blocked", "出口复检命中：ip"))
+        blocked = patrol_report.analyze(db, "monthly", "2026-12", {})
+        assert blocked["status"] == "blocked" and "出口复检" in blocked["error"]
+    finally:
+        db.close()
+
+
+def test_empty_period_skips_ai_but_still_persists(client, monkeypatch):
+    db = SessionLocal()
+    calls: list[dict] = []
+    try:
+        monkeypatch.setattr(patrol_report.ai_client, "configured", lambda: True)
+        monkeypatch.setattr(patrol_report.ai_client, "model_name", lambda *a, **k: "m")
+        monkeypatch.setattr(patrol_report.ai_guard, "current_level", lambda: "summary")
+        monkeypatch.setattr(patrol_report.ai_guard, "send",
+                            lambda **kw: calls.append(kw) or AiReply("{}", "ok", ""))
+
+        row = patrol_report.generate(db, "daily", "2026-12-26", force=True)
+        db.commit()
+        assert row.status == "empty" and row.stats["runs"]["total"] == 0
+        assert row.ai_analysis["status"] == "skipped"
+        assert "没有巡检数据" in row.ai_analysis["error"]
+        assert calls == []
+    finally:
+        db.close()
+
+
+def test_cleanup_reports_keeps_one_month_history(client):
+    now = datetime(2026, 12, 26, 12, 0)
+    db = SessionLocal()
+    try:
+        def add(report_type: str, key: str, start: datetime, end: datetime) -> None:
+            db.add(PatrolReport(
+                report_type=report_type, period_key=key, period_start=start,
+                period_end=end, status="ok", stats={}, ai_analysis={},
+            ))
+
+        # 日报：31 天前过期，29 天前保留
+        add("daily", "2026-11-25", now - timedelta(days=32), now - timedelta(days=31))
+        add("daily", "2026-11-27", now - timedelta(days=30), now - timedelta(days=29))
+        # 周报：5 份 → 保留最新 4 份
+        base = now - timedelta(days=7 * 5)
+        for i in range(5):
+            start = base + timedelta(days=7 * i)
+            add("weekly", f"2026-W{40 + i:02d}", start, start + timedelta(days=7))
+        # 月报：3 份 → 保留最新 2 份
+        for month in (9, 10, 11):
+            start = datetime(2026, month, 1)
+            end = datetime(2026, month + 1, 1) if month < 12 else datetime(2027, 1, 1)
+            add("monthly", f"2026-{month:02d}", start, end)
+        db.commit()
+
+        deleted = patrol_report.cleanup_reports(db, now=now)
+
+        assert deleted == {"daily": 1, "weekly": 1, "monthly": 1}
+        assert db.query(PatrolReport).filter_by(report_type="daily").count() == 1
+        weeks = [r.period_key for r in db.query(PatrolReport)
+                 .filter_by(report_type="weekly").order_by(PatrolReport.period_start).all()]
+        assert weeks == ["2026-W41", "2026-W42", "2026-W43", "2026-W44"]
+        months = [r.period_key for r in db.query(PatrolReport)
+                  .filter_by(report_type="monthly").order_by(PatrolReport.period_start).all()]
+        assert months == ["2026-10", "2026-11"]
+    finally:
+        db.close()
+
+
+def test_generate_due_daily_weekly_monthly(client, monkeypatch):
+    db = SessionLocal()
+    try:
+        monkeypatch.setattr(patrol_report.ai_client, "configured", lambda: False)
+
+        # 北京时间 2026-12-28 00:10（周一）：昨天 12-27 是周日 → 日报 + 上周周报
+        monday = datetime(2026, 12, 27, 16, 10)
+        result = patrol_report.generate_due(db, now=monday)
+        keys = {(g["report_type"], g["period_key"]) for g in result["generated"]}
+        assert keys == {("daily", "2026-12-27"), ("weekly", "2026-W52")}
+
+        # 北京时间 2027-01-01 00:10：昨天 12-31 是月末 → 日报 + 上月月报
+        new_year = datetime(2026, 12, 31, 16, 10)
+        result = patrol_report.generate_due(db, now=new_year)
+        keys = {(g["report_type"], g["period_key"]) for g in result["generated"]}
+        assert keys == {("daily", "2026-12-31"), ("monthly", "2026-12")}
+
+        assert db.query(PatrolReport).filter_by(report_type="daily").count() == 2
+    finally:
+        db.close()
+
+
+def test_reports_api_lists_and_generates(client, auth_headers, monkeypatch):
+    monkeypatch.setattr(patrol_report.ai_client, "configured", lambda: False)
+    db = SessionLocal()
+    try:
+        period = patrol_report.resolve_period("daily", "2026-12-26")
+        run = _add_run(db, period["start"] + timedelta(hours=1), fetched=42,
+                       candidates=1, would_block=1)
+        db.add(PatrolCandidate(run_id=run.id, ip_value="45.33.21.61", hits=6,
+                               severity=4, decision="would_block"))
+        db.commit()
+    finally:
+        db.close()
+
+    empty = client.get("/api/v1/patrols/reports?type=daily", headers=auth_headers)
+    assert empty.status_code == 200 and empty.json()["data"]["items"] == []
+
+    bad = client.get("/api/v1/patrols/reports?type=yearly", headers=auth_headers)
+    assert bad.status_code == 400
+
+    resp = client.post(
+        "/api/v1/patrols/reports/generate",
+        json={"report_type": "daily", "period_key": "2026-12-26", "force": True},
+        headers=auth_headers,
+    )
+    assert resp.status_code == 200, resp.text
+    report = resp.json()["data"]["report"]
+    assert report["report_type"] == "daily" and report["period_key"] == "2026-12-26"
+    assert report["status"] == "ok"
+    assert report["stats"]["candidates"] == 1
+    assert report["stats"]["top_candidates"][0]["ip"] == "45.33.21.61"
+    assert report["ai_analysis"]["status"] == "skipped"
+
+    listed = client.get("/api/v1/patrols/reports?type=daily", headers=auth_headers)
+    data = listed.json()["data"]
+    assert data["type"] == "daily" and len(data["items"]) == 1
+    assert data["items"][0]["period_key"] == "2026-12-26"
+    assert data["retention"] == {"daily": "30d", "weekly": "4", "monthly": "2"}

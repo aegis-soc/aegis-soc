@@ -118,6 +118,7 @@ const baseMenus = [
         ],
       },
       { path: '/patrol', titleKey: 'menu.patrol', icon: 'Aim' },
+      { path: '/patrol-reports', titleKey: 'menu.patrolReports', icon: 'Tickets' },
       { path: '/threat-domains', titleKey: 'menu.threatDomains', icon: 'Notebook' },
       { path: '/inspections', titleKey: 'menu.inspections', icon: 'Search' },
       { path: '/chat', titleKey: 'menu.chat', icon: 'ChatDotRound' },

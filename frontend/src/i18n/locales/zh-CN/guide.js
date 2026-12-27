@@ -18,7 +18,7 @@ export default {
     },
     analysis: {
       title: 'AI 分析',
-      desc: 'AI 巡检（三流规则扫描 + 脱敏摘要 AI 异常研判）、平台健康体检、用户行为分析（LBA）、边界产品分析（IPS / WAF / 态势感知）、AI 助手与首页 AI 大盘总结。',
+      desc: 'AI 巡检（三流规则扫描 + 脱敏摘要 AI 异常研判 + 日报/周报/月报）、平台健康体检、用户行为分析（LBA）、边界产品分析（IPS / WAF / 态势感知）、AI 助手与首页 AI 大盘总结。',
       ready: '已上线：AI 巡检 · 平台体检 · 行为 / 边界分析 · AI 助手',
       action: '去 AI 巡检',
       linkHealth: '平台体检',
@@ -59,7 +59,7 @@ export default {
     items: {
       logSources: { name: '数据源', desc: 'Graylog 连接、日志流与字段映射、取数探测' },
       trace: { name: '全局搜索', desc: '跨来源日志检索：本地 5 层优先 + Graylog 实时查询' },
-      patrol: { name: 'AI 巡检', desc: '三流规则扫描、候选与跨流证据、AI 异常研判、规则白名单' },
+      patrol: { name: 'AI 巡检', desc: '三流规则扫描、候选与跨流证据、AI 异常研判、规则白名单、日报/周报/月报' },
       inspections: { name: '平台健康体检', desc: '12 项检查、加权健康分、封禁缺口与 AI 总结' },
       dashboard: { name: '首页大盘', desc: '告警 / 黑名单 / 设备 / 任务 / 行为 / 边界 / 巡检态势 + AI 大盘总结' },
       lba: { name: '登录行为分析', desc: '账号登录行为、异常设备与高危用户识别' },

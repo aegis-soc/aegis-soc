@@ -66,6 +66,10 @@ export const api = {
   patrolRunDetail: (id, params) => http.get(`/patrols/${id}`, { params, timeout: 30000 }),
   // 对该轮巡检手动重跑 AI 异常研判（同步等模型返回，最多约 25s）
   patrolAiAnalysis: (id) => http.post(`/patrols/${id}/ai-analysis`, null, { timeout: 60000 }),
+  // 巡检日报 / 周报 / 月报：列表直接带聚合统计与 AI 总结（日报 30 天、周报 4 期、月报 2 期）
+  patrolReports: (params) => http.get('/patrols/reports', { params, timeout: 30000 }),
+  // 生成 / 重新生成指定周期报告（同步等 AI 总结，最长约 30s）
+  patrolReportGenerate: (data) => http.post('/patrols/reports/generate', data, { timeout: 90000 }),
   patrolMcpStatus: () => http.get('/patrols/mcp/status', { timeout: 60000 }),
   patrolConfig: () => http.get('/patrols/config', { timeout: 30000 }),
   patrolConfigSave: (data) => http.put('/patrols/config', data),

@@ -14,6 +14,7 @@ export default {
   wafAnalysis: 'WAF 日志分析',
   situAnalysis: '态势感知分析',
   patrol: 'AI 巡检',
+  patrolReports: '巡检报告',
   threatDomains: '恶意域名清单',
   inspections: '平台健康体检',
   chat: 'AI 助手',

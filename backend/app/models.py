@@ -637,6 +637,37 @@ class PatrolIpRound(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 
+class PatrolReport(Base):
+    """巡检日报 / 周报 / 月报：按周期聚合巡检数据并附 AI 总结。
+
+    只保留近期报告（日报 30 天、周报 4 份、月报 2 份，见 ``services.retention``），
+    不做长期归档：报告是给当天/当周/当月复盘用的，过期直接删除，避免表无限增长。
+
+    一个周期一份（``uk_patrol_report_period``），重复生成按 ``force`` 覆盖同一行；
+    ``stats`` 存聚合后的数字（轮次/候选/规则 Top/判定分布等），``ai_analysis``
+    存 AI 结论（状态/风险等级/总结/要点/建议），字段口径与 ``patrol_run.ai_analysis``
+    及大盘 AI 总结保持一致，前端复用同一类渲染。
+    """
+
+    __tablename__ = "patrol_report"
+    __table_args__ = (
+        UniqueConstraint("report_type", "period_key", name="uk_patrol_report_period"),
+        Index("idx_patrol_report_type_end", "report_type", "period_end"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    report_type: Mapped[str] = mapped_column(String(16), nullable=False)   # daily / weekly / monthly
+    period_key: Mapped[str] = mapped_column(String(16), nullable=False)    # 2026-12-26 / 2026-W52 / 2026-12
+    # 周期的 UTC 起止（左闭右开）；周期按北京时间自然日/周/月切分
+    period_start: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    period_end: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="ok")  # ok / empty
+    stats: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    ai_analysis: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    generated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    generated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
 class ChatSession(Base):
     """人机对话会话：一次"开个新对话"就是一条。
 

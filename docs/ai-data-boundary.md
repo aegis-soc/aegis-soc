@@ -110,6 +110,21 @@ DeviceID 与设备指纹、`.env` / `web.config` 等配置原文、数据库连�
 统一经 `ai.guard.send`（档位闸门 → 出口复检 → `ai_call_log`）；页面按指标指纹缓存 10 分钟，
 「重新生成」传 `force=1` 强制重算。模型只解释数字、给建议，不改任何统计口径、不执行封禁。
 
+## 巡检报告摘要（`purpose=patrol_report_daily / weekly / monthly`）
+
+巡检日报 / 周报 / 月报的 AI 总结只发**聚合统计**（`backend/app/services/patrol_report.py` 的 `build_payload`）：
+
+| 发什么 | 怎么处理 |
+|---|---|
+| 周期与状态 | 报告类型（daily / weekly / monthly）、周期 key；轮次总数与 ok / degraded / failed / skipped / running 计数 |
+| 总量 | 抓取日志条数、候选 IP 数、过闸门可封数、实际封禁数、去重 IP 数、账号异常数、封禁未生效 IP 数、巡检缺口轮次数 |
+| 判定分布 | 候选判定枚举（would_block / skipped_* / ban_ineffective）与次数；只保留白名单格式的键、丢弃 ≤0 的项 |
+| 规则 Top | 规则 key、名称、命中次数（前 8）；账号规则前 6 |
+| 绝不发送 | 重点候选 IP 列表（`top_candidates`）、任何 IP、账号、域名、URL、日志原文、错误原文；`full` 档同样不发送这些明细 |
+
+统一经 `ai.guard.send`（档位闸门 → 出口复检 → `ai_call_log`）；无巡检数据时不调用模型。
+报告只保留一个月左右历史（日报 30 天 / 周报 4 份 / 月报 2 份），过期直接删除。
+
 ## 档位开关
 
 | 值 | 行为 |
