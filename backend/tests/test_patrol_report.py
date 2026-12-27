@@ -5,7 +5,8 @@ import json
 from datetime import datetime, timedelta
 
 from app.database import SessionLocal
-from app.models import PatrolCandidate, PatrolReport, PatrolRun
+from app.models import PatrolCandidate, PatrolReport, PatrolRun, SystemUser
+from app.security import hash_password
 from app.services import patrol_report
 from app.services.ai.guard import AiReply
 
@@ -289,6 +290,70 @@ def test_cleanup_reports_keeps_one_month_history(client):
         db.close()
 
 
+def test_decisions_with_same_normalized_key_are_summed(client):
+    period = patrol_report.resolve_period("daily", "2026-12-26")
+    db = SessionLocal()
+    try:
+        run = _add_run(db, period["start"] + timedelta(hours=1))
+        db.add_all([
+            PatrolCandidate(run_id=run.id, ip_value="45.33.21.61", hits=2,
+                            severity=3, decision="WOULD_BLOCK"),
+            PatrolCandidate(run_id=run.id, ip_value="45.33.21.62", hits=1,
+                            severity=2, decision="would_block"),
+        ])
+        db.commit()
+        stats = patrol_report.build_stats(db, period["start"], period["end"])
+        # 大小写/脏值归一到同一 key 时应累加，而不是后一条覆盖前一条
+        assert stats["decisions"] == {"would_block": 2}
+    finally:
+        db.close()
+
+
+def test_rejects_unfinished_period(client):
+    db = SessionLocal()
+    try:
+        # 北京时间 2026-12-27 10:00（UTC 02:00）：当天 / 当周 / 当月都还没结束
+        now = datetime(2026, 12, 27, 2, 0)
+        for report_type, key in (("daily", "2026-12-27"), ("weekly", "2026-W52"),
+                                 ("monthly", "2026-12"), ("daily", "2027-01-01")):
+            try:
+                patrol_report.generate(db, report_type, key, now=now)
+            except ValueError:
+                pass
+            else:  # pragma: no cover - 断言失败分支
+                raise AssertionError(f"应拒绝未结束周期：{report_type} {key}")
+        assert db.query(PatrolReport).count() == 0
+    finally:
+        db.close()
+
+
+def test_generate_due_isolates_failures(client, monkeypatch):
+    db = SessionLocal()
+    try:
+        monkeypatch.setattr(patrol_report.ai_client, "configured", lambda: False)
+        real_generate = patrol_report.generate
+        calls: list[str] = []
+
+        def flaky_generate(db_, report_type, *args, **kwargs):
+            calls.append(report_type)
+            if report_type == "weekly":
+                raise RuntimeError("boom")
+            return real_generate(db_, report_type, *args, **kwargs)
+
+        monkeypatch.setattr(patrol_report, "generate", flaky_generate)
+
+        # 北京时间 2026-12-28 00:10（周一）：日报 + 周报；周报失败不回滚日报
+        monday = datetime(2026, 12, 27, 16, 10)
+        result = patrol_report.generate_due(db, now=monday)
+        assert calls == ["daily", "weekly"]
+        assert [g["report_type"] for g in result["generated"]] == ["daily"]
+        assert result["failed"][0]["report_type"] == "weekly"
+        assert db.query(PatrolReport).filter_by(report_type="daily",
+                                                period_key="2026-12-27").count() == 1
+    finally:
+        db.close()
+
+
 def test_generate_due_daily_weekly_monthly(client, monkeypatch):
     db = SessionLocal()
     try:
@@ -348,3 +413,118 @@ def test_reports_api_lists_and_generates(client, auth_headers, monkeypatch):
     assert data["type"] == "daily" and len(data["items"]) == 1
     assert data["items"][0]["period_key"] == "2026-12-26"
     assert data["retention"] == {"daily": "30d", "weekly": "4", "monthly": "2"}
+
+
+def test_payload_keeps_other_runs_and_buckets_unknown_decisions():
+    """AI 报文的分项要能与总数自洽，判定只发已知枚举。"""
+    stats = {
+        "runs": {"total": 5, "ok": 3, "degraded": 1, "other": 1},
+        "decisions": {"would_block": 2, "WOULD_BLOCK": 1, "skipped_repeat": 1,
+                      "45.33.21.61 已封": 3, "": 9, "skipped_existing": 0},
+        "rules": [], "account_rules": [],
+    }
+    payload = patrol_report.build_payload("daily", "2026-12-26", stats)
+    # other 也要发：否则模型看到 total=5 却只有 4 个分项，会推断出错误的失败率
+    assert payload["runs"]["other"] == 1
+    assert sum(v for k, v in payload["runs"].items() if k != "total") == payload["runs"]["total"]
+    # 大小写归一后累加；未知键（可能夹带 IP）归入 other，不出现在报文里
+    assert payload["decisions"] == {"would_block": 3, "skipped_repeat": 1, "other": 3}
+    assert "45.33.21.61" not in json.dumps(payload, ensure_ascii=False)
+
+
+def test_scheduled_run_retries_when_ai_was_skipped(client, monkeypatch):
+    """AI 当时没配好 → 报告只有统计；配好后的下一次定时应补上研判，而不是被幂等挡住。"""
+    db = SessionLocal()
+    calls: list[dict] = []
+    try:
+        period = patrol_report.resolve_period("daily", "2026-12-26")
+        run = _add_run(db, period["start"] + timedelta(hours=1), fetched=10, candidates=1)
+        db.add(PatrolCandidate(run_id=run.id, ip_value="45.33.21.61", hits=3,
+                               severity=3, decision="would_block"))
+        db.commit()
+
+        monkeypatch.setattr(patrol_report.ai_client, "configured", lambda: False)
+        first = patrol_report.generate(db, "daily", "2026-12-26", force=False,
+                                       operator="celery")
+        db.commit()
+        assert first.ai_analysis["status"] == "skipped"
+
+        # 再跑一次仍未配置：不重复调模型，也不报错
+        again = patrol_report.generate(db, "daily", "2026-12-26", force=False,
+                                       operator="celery")
+        db.commit()
+        assert again.id == first.id and calls == []
+
+        monkeypatch.setattr(patrol_report.ai_client, "configured", lambda: True)
+        monkeypatch.setattr(patrol_report.ai_client, "model_name", lambda *a, **k: "m")
+        monkeypatch.setattr(patrol_report.ai_guard, "current_level", lambda: "summary")
+        monkeypatch.setattr(
+            patrol_report.ai_guard, "send",
+            lambda **kw: calls.append(kw) or AiReply(
+                json.dumps({"risk_level": "normal", "summary": "当日巡检正常"}), "ok", ""),
+        )
+        fixed = patrol_report.generate(db, "daily", "2026-12-26", force=False,
+                                       operator="celery")
+        db.commit()
+        assert fixed.id == first.id and len(calls) == 1
+        assert fixed.ai_analysis["status"] == "ok"
+
+        # 这次真出了结论 → 幂等生效，不再调模型
+        patrol_report.generate(db, "daily", "2026-12-26", force=False, operator="celery")
+        assert len(calls) == 1
+    finally:
+        db.close()
+
+
+def test_generate_recovers_from_concurrent_insert(client, monkeypatch):
+    """页面连点 / 与定时任务撞车：唯一键冲突后改为更新对方那一行，而不是 500。"""
+    db = SessionLocal()
+    rival = SessionLocal()
+    try:
+        monkeypatch.setattr(patrol_report.ai_client, "configured", lambda: False)
+        real_build_stats = patrol_report.build_stats
+
+        def racing_build_stats(db_, start, end):
+            stats = real_build_stats(db_, start, end)
+            # 本次生成期间，另一路请求把同一周期的报告先插了进去
+            rival.add(PatrolReport(
+                report_type="daily", period_key="2026-12-26",
+                period_start=start, period_end=end, status="empty",
+                stats={}, ai_analysis={"status": "skipped"}, generated_by="celery",
+            ))
+            rival.commit()
+            return stats
+
+        monkeypatch.setattr(patrol_report, "build_stats", racing_build_stats)
+        row = patrol_report.generate(db, "daily", "2026-12-26", force=True,
+                                     operator="tester")
+        db.commit()
+        assert row.generated_by == "tester"
+        assert db.query(PatrolReport).filter_by(
+            report_type="daily", period_key="2026-12-26").count() == 1
+    finally:
+        rival.close()
+        db.close()
+
+
+def test_reports_api_read_only_role_cannot_generate(client, auth_headers):
+    """只读审计员能看报告，不能触发 AI 生成（inspection:run）。"""
+    with SessionLocal() as db:
+        if db.query(SystemUser).filter(SystemUser.username == "audit1").first() is None:
+            db.add(SystemUser(
+                username="audit1", password_hash=hash_password("Audit@123456"),
+                role_code="auditor", status=1,
+            ))
+        db.commit()
+
+    login = client.post("/api/v1/auth/login",
+                        json={"username": "audit1", "password": "Audit@123456"})
+    assert login.status_code == 200, login.text
+    headers = {"Authorization": f"Bearer {login.json()['data']['access_token']}"}
+
+    assert client.get("/api/v1/patrols/reports?type=daily", headers=headers).status_code == 200
+    denied = client.post("/api/v1/patrols/reports/generate", headers=headers,
+                         json={"report_type": "daily", "period_key": "2026-12-26"})
+    assert denied.status_code == 403
+    # 未登录同样进不来
+    assert client.get("/api/v1/patrols/reports?type=daily").status_code in (401, 403)

@@ -580,7 +580,7 @@ class PatrolCandidate(Base):
     # 只读 rules 也不受影响，且 samples 还给摘要 top_ips 复用。
     samples: Mapped[Any | None] = mapped_column(JSON, nullable=True)
     evidence: Mapped[Any | None] = mapped_column(JSON, nullable=True)
-    # would_block / skipped_internal / skipped_whitelist / skipped_existing / skipped_repeat
+    # would_block / skipped_whitelist / skipped_existing / skipped_repeat / ban_ineffective
     decision: Mapped[str] = mapped_column(String(24), nullable=False, default="would_block")
     decision_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
     first_seen: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

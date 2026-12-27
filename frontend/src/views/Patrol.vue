@@ -1307,6 +1307,7 @@ import { store } from '../store'
 import RuleEvidence from '../components/RuleEvidence.vue'
 import PatrolAiResult from '../components/PatrolAiResult.vue'
 import { fmtDateTime as fmtTime, fmtShort, parseServerTime } from '../utils/time'
+import { aiRiskText, aiTagType, decisionLabel, decisionTagType as decisionType, pickLabel } from '../utils/patrolTags'
 
 const { t, te } = useI18n()
 const route = useRoute()
@@ -1652,20 +1653,10 @@ const RULE_TYPE = {
   web_attack_payload: 'danger', webshell_access: 'danger',
   nemesiis_exploit: 'danger',
 }
-const DECISION_TYPE = {
-  would_block: 'danger', skipped_whitelist: 'info',
-  skipped_existing: 'success', skipped_repeat: 'warning',
-  ban_ineffective: 'danger',
-}
-
-function pick(namespace, value) {
-  if (!value) return '-'
-  const key = `${namespace}.${value}`
-  return te(key) ? t(key) : value
-}
+// 文案与判定标签口径统一在 utils/patrolTags.js（报告页、AI 结果组件共用）
+function pick(namespace, value) { return pickLabel(namespace, value, t, te) }
 function ruleType(key) { return RULE_TYPE[key] || 'info' }
-function decisionText(key) { return pick('patrol.decision', key) }
-function decisionType(key) { return DECISION_TYPE[key] || 'info' }
+function decisionText(key) { return decisionLabel(key, t, te) }
 
 function isBanned(ip) { return bannedIps.value.has(ip) }
 
@@ -1698,24 +1689,9 @@ function aiMetaOf(a) {
   if (!a) return ''
   return t('patrol.ai.meta', { model: a.model || '—', time: fmtTime(a.created_at) })
 }
-// 同一套标签规则同时用于「本轮」卡片和历史批次清单
-function aiTagTypeOf(a) {
-  if (!a) return 'info'
-  if (a.status === 'ok') {
-    const level = a.risk_level
-    if (level === 'high') return 'danger'
-    if (level === 'suspicious') return 'warning'
-    if (level === 'normal') return 'success'
-    return 'info'
-  }
-  if (a.status === 'failed' || a.status === 'blocked') return 'danger'
-  return 'info'
-}
-function aiTextOf(a) {
-  if (!a) return pick('patrol.ai.status', 'skipped')
-  if (a.status === 'ok') return pick('patrol.ai.risk', a.risk_level || 'unknown')
-  return pick('patrol.ai.status', a.status)
-}
+// 同一套标签规则用于「本轮」卡片、历史批次清单与巡检报告页（见 utils/patrolTags.js）
+const aiTagTypeOf = aiTagType
+function aiTextOf(a) { return aiRiskText(a, t, te) }
 const aiStatusTagType = computed(() => aiTagTypeOf(aiAnalysis.value))
 const aiStatusText = computed(() => aiTextOf(aiAnalysis.value))
 async function rerunAi() {

@@ -9,7 +9,7 @@
         <el-button :icon="Refresh" :loading="loading" @click="loadReports()">
           {{ t('patrol.reports.refresh') }}
         </el-button>
-        <el-button type="primary" :icon="MagicStick" :loading="generating" @click="doGenerate()">
+        <el-button v-if="canRun" type="primary" :icon="MagicStick" :loading="generating" @click="doGenerate()">
           {{ t('patrol.reports.generate', { type: typeLabel }) }}
         </el-button>
       </div>
@@ -75,7 +75,7 @@
                 }) }}
               </div>
             </div>
-            <el-button size="small" :loading="generating" @click="doGenerate(current.period_key)">
+            <el-button v-if="canRun" size="small" :loading="generating" @click="doGenerate(current.period_key)">
               {{ t('patrol.reports.regenerate') }}
             </el-button>
           </div>
@@ -232,7 +232,9 @@ import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { MagicStick, Refresh } from '@element-plus/icons-vue'
 import { api } from '../api'
+import { store } from '../store'
 import { fmtDateTime as fmtTime } from '../utils/time'
+import { aiRiskText, aiTagType, decisionLabel, decisionTagType as decisionType } from '../utils/patrolTags'
 
 const { t, te } = useI18n()
 
@@ -241,11 +243,6 @@ const TYPE_OPTIONS = [
   { value: 'weekly', label: 'patrol.reports.tab.weekly' },
   { value: 'monthly', label: 'patrol.reports.tab.monthly' },
 ]
-const DECISION_TYPE = {
-  would_block: 'danger', skipped_whitelist: 'info',
-  skipped_existing: 'success', skipped_repeat: 'warning',
-  ban_ineffective: 'danger',
-}
 
 const reportType = ref('daily')
 const items = ref([])
@@ -254,32 +251,18 @@ const loading = ref(false)
 const generating = ref(false)
 
 const typeLabel = computed(() => t(`patrol.reports.type.${reportType.value}`))
+// 生成/重新生成要 inspection:run，只读审计员看不到按钮（与「AI 巡检」页一致）
+const canRun = computed(() => store.role !== 'auditor')
 const s = computed(() => current.value?.stats || {})
 const ai = computed(() => current.value?.ai_analysis || null)
 const decisionRows = computed(() => Object.entries(s.value.decisions || {})
   .map(([key, count]) => ({ key, count }))
   .sort((a, b) => b.count - a.count))
 
-function riskType(analysis) {
-  if (!analysis) return 'info'
-  if (analysis.status === 'ok') {
-    if (analysis.risk_level === 'high') return 'danger'
-    if (analysis.risk_level === 'suspicious') return 'warning'
-    if (analysis.risk_level === 'normal') return 'success'
-    return 'info'
-  }
-  return (analysis.status === 'failed' || analysis.status === 'blocked') ? 'danger' : 'info'
-}
-function riskText(analysis) {
-  if (!analysis) return t('patrol.ai.status.skipped')
-  if (analysis.status === 'ok') return t(`patrol.ai.risk.${analysis.risk_level || 'unknown'}`)
-  return t(`patrol.ai.status.${analysis.status}`)
-}
-function decisionText(key) {
-  const path = `patrol.decision.${key}`
-  return te(path) ? t(path) : (key || '—')
-}
-function decisionType(key) { return DECISION_TYPE[key] || 'info' }
+// 风险与判定标签口径与「AI 巡检」页共用，见 utils/patrolTags.js
+const riskType = aiTagType
+function riskText(analysis) { return aiRiskText(analysis, t, te) }
+function decisionText(key) { return decisionLabel(key, t, te) }
 
 function rangeText(row) {
   const period = row.stats?.period || {}

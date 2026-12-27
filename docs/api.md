@@ -273,8 +273,8 @@ RBAC 角色：
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/patrols/reports?type=daily\|weekly\|monthly` | `inspection:read` | 报告列表（按周期倒序，最多返回 60 条；实际只保留 日报 30 天 / 周报 4 期 / 月报 2 期）。列表直接带 `stats` 聚合统计与 `ai_analysis` 总结，另回 `retention` 口径；非法 `type` 返回 400 |
-| POST | `/patrols/reports/generate` | `inspection:run` | 生成 / 重新生成报告：`{report_type, period_key?, force?}`；`period_key` 缺省取最近一个已结束周期（昨日 / 上周 / 上月），格式 `YYYY-MM-DD` / `YYYY-Www` / `YYYY-MM`；成功返回 `{report}` 并写审计 `PATROL_REPORT_GENERATE` |
+| GET | `/patrols/reports?type=daily\|weekly\|monthly` | `inspection:read` | 报告列表（按周期倒序，每类最多返回保留期 +1 条：日报 31 / 周报 5 / 月报 3；实际只保留 日报 30 天 / 周报 4 期 / 月报 2 期）。列表直接带 `stats` 聚合统计与 `ai_analysis` 总结，另回 `retention` 口径；非法 `type` 返回 400 |
+| POST | `/patrols/reports/generate` | `inspection:run` | 生成 / 重新生成报告：`{report_type, period_key?, force?}`；`period_key` 缺省取最近一个已结束周期（昨日 / 上周 / 上月），格式 `YYYY-MM-DD` / `YYYY-Www` / `YYYY-MM`；**只允许已结束周期**（未结束 / 未来周期返回 400）；成功返回 `{report}` 并写审计 `PATROL_REPORT_GENERATE` |
 
 周期按北京时间切分、库内 UTC 存储；每日 00:10（Beat `aegis.patrol_report`）自动生成昨日日报，
 昨日为周日 / 月末顺带生成周报 / 月报，随后清理过期报告。AI 总结统一经 `ai.guard.send`

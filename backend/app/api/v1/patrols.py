@@ -778,7 +778,7 @@ def list_patrol_reports(
         db.query(PatrolReport)
         .filter(PatrolReport.report_type == report_type)
         .order_by(PatrolReport.period_start.desc())
-        .limit(60)
+        .limit(patrol_report.REPORT_LIST_LIMIT.get(report_type, 31))
         .all()
     )
     return ok({

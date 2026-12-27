@@ -35,6 +35,7 @@
 <script setup>
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { aiRiskText, pickLabel } from '../utils/patrolTags'
 
 const props = defineProps({
   // PatrolRun.ai_analysis 落库字典；为空表示该轮未触发 AI 研判
@@ -45,18 +46,10 @@ const props = defineProps({
 
 const { t, te } = useI18n()
 
-function pick(namespace, value) {
-  if (!value) return '-'
-  const key = `${namespace}.${value}`
-  return te(key) ? t(key) : value
+const statusText = computed(() => aiRiskText(props.analysis, t, te))
+function findingRiskText(risk) {
+  return pickLabel('patrol.ai.findingRisk', risk || 'unknown', t, te)
 }
-const statusText = computed(() => {
-  const a = props.analysis
-  if (!a) return t('patrol.ai.status.skipped')
-  if (a.status === 'ok') return pick('patrol.ai.risk', a.risk_level || 'unknown')
-  return pick('patrol.ai.status', a.status)
-})
-function findingRiskText(risk) { return pick('patrol.ai.findingRisk', risk || 'unknown') }
 function findingRiskType(risk) {
   if (risk === 'high') return 'danger'
   if (risk === 'medium') return 'warning'

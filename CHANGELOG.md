@@ -35,6 +35,8 @@
   `docs/user-manual.md`、`docs/design.md`。
 
 ### 修复
+- **巡检日报 / 周报 / 月报 review 修正**：`POST /patrols/reports/generate` 只允许**已结束**周期（未结束 / 未来周期返回 400）——避免手动生成半截周报后，周期结束时定时任务按「已有 AI 结果不重复调模型」跳过、最终报告停在半截数据；判定分布聚合按归一化 key **累加**（原先后一条同 key 会覆盖前一条）；定时任务 `generate_due` 每份报告独立提交、单份失败只记 `failed` 不回滚其它报告（清理失败同样不拖累）；并发插入同一周期改为回滚后更新同一行；无数据报告的 `purpose` 补齐为 `patrol_report_<type>`。前端 AI 风险标签口径（`aiTagType` / `aiRiskText`）抽到 `frontend/src/utils/patrolTags.js`，AI 巡检页 / 历史展开 / 巡检报告页共用。`tests/test_patrol_report.py` 新增 3 项（判定累加、未结束周期拒绝、定时任务失败隔离）。
+- **巡检报告第二轮 review：口径自洽、外发枚举收敛与聚合性能**：① AI 报文补 `runs.other` 分项（原先未知状态轮次只进总数不进分项，模型会算出错误的失败率）；② 判定分布只发已知枚举（`would_block` / `skipped_*` / `ban_ineffective`），未知键统一归入 `other`，与 `docs/ai-data-boundary.md` 的「固定枚举」口径一致，避免脏值夹带明细出网；③ 定时幂等条件改为「AI 真出了结论（`status=ok`）才跳过」——原先只要 `ai_analysis` 非空就跳过，导致 AI 未配置 / 调用失败 / 被拦截时生成的报告永远补不上研判；④ `build_stats` 的轮次计数与总量改由 SQL `GROUP BY status` 聚合（月报覆盖近 9000 轮时不再逐行搬 5 个数值列），`summary` 大字段单独流式读，候选去重 / 封禁未生效统计统一用 join 取代 `run_id IN (子查询)`；⑤ 并发唯一键冲突回滚后改用 `first()` 查回同一行（对方若回滚则重新插入），不再让 `NoResultFound` 冒成 500；⑥ 列表接口 limit 由固定 60 改为按类型取保留期 +1（日报 31 / 周报 5 / 月报 3），少传整月聚合 JSON；⑦ 前端把处置判定标签（`DECISION_TYPE` / `decisionText` / `decisionType`）与文案回退 `pickLabel` 一并收进 `utils/patrolTags.js`（原 `patrolAi.js` 更名），消除巡检页与报告页的重复映射；报告页「生成 / 重新生成」按钮按 `inspection:run` 门控（只读审计员不再看到点了会 403 的按钮）。`tests/test_patrol_report.py` 再增 4 项（other 分项与未知判定归并、AI 跳过后定时补算、并发插入回退更新、只读角色权限），共 16 项。
 - **SQLite 老库启动时不补后加列，全局搜索等页面 500**：`bootstrap.run_bootstrap` 原只在非 SQLite
   分支调用 `_create_missing_tables()`，SQLite 走 `init_db` 里的 `upgrade_sqlite_schema` 只补了
   `edge_event_hourly` / `patrol_run.ai_analysis` 等少数列；旧本地库（如 11 月的 `_local.db`）缺

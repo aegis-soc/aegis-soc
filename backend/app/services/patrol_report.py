@@ -30,6 +30,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import utcnow
@@ -50,13 +51,21 @@ REPORT_RETENTION = {
     "weekly": f"{WEEKLY_RETENTION_COUNT}",
     "monthly": f"{MONTHLY_RETENTION_COUNT}",
 }
+# 列表接口每类最多回多少份：保留期 + 1 的余量（清理任务 hourly 才跑，
+# 刚生成的那份可能还没被裁掉）。统一 limit 60 会把整月日报的聚合 JSON 全带上。
+REPORT_LIST_LIMIT = {
+    "daily": DAILY_RETENTION_DAYS + 1,
+    "weekly": WEEKLY_RETENTION_COUNT + 1,
+    "monthly": MONTHLY_RETENTION_COUNT + 1,
+}
 
 # 周期按北京时间（UTC+8）切分；与 lba / 边界采集等模块展示口径一致
 DISPLAY_TZ = timezone(timedelta(hours=8))
 
 AI_MAX_RULES = 8
 AI_MAX_ACCOUNT_RULES = 6
-AI_MAX_TOP_IPS = 8
+# 重点候选 IP 只给页面看，不进 AI 报文（所以名字不带 AI_ 前缀）
+TOP_CANDIDATES_LIMIT = 8
 
 PURPOSE_PREFIX = "patrol_report"
 
@@ -67,8 +76,11 @@ AUDIT_FIELDS = [
     "decisions", "rules_top", "account_rules_top",
 ]
 
-_RUN_STATUS_KEYS = ("total", "ok", "degraded", "failed", "skipped", "running")
-_RISK_LEVELS = ("critical", "high", "medium", "low")
+_RUN_STATUS_KEYS = ("total", "ok", "degraded", "failed", "skipped", "running", "other")
+# 判定枚举（与 services.patrol 实际写入、patrol_ban.DECISION_LABELS 同口径）。
+# AI 报文只发这些固定键，其余归入 other：未知字符串可能夹带明细，不该原样出网。
+DECISION_KEYS = ("would_block", "skipped_whitelist", "skipped_existing",
+                 "skipped_repeat", "ban_ineffective")
 _RISK_ALIASES = {
     "high": "high", "critical": "high", "severe": "high", "高": "high", "高危": "high", "高风险": "high",
     "suspicious": "suspicious", "medium": "suspicious", "warn": "suspicious",
@@ -129,8 +141,10 @@ def _iso_z(value: datetime) -> str:
 
 
 def _as_int(value: Any, default: int = 0) -> int:
-    if value is None or isinstance(value, bool):
-        return int(value or default) if isinstance(value, bool) else default
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return int(value)
     try:
         return int(value)
     except (TypeError, ValueError):
@@ -292,26 +306,40 @@ def build_stats(db: Session, start: datetime, end: datetime) -> dict[str, Any]:
     rule_counts: dict[str, dict[str, Any]] = {}
     account_rule_counts: dict[str, dict[str, Any]] = {}
 
-    stmt = (
-        select(
-            PatrolRun.status, PatrolRun.fetched, PatrolRun.candidate_count,
-            PatrolRun.would_block, PatrolRun.blocked, PatrolRun.summary,
+    in_period = (PatrolRun.created_at >= start, PatrolRun.created_at < end)
+
+    # 数值与状态计数交给 SQL 聚合：月报要覆盖近 9000 轮（5 分钟一轮），
+    # 逐行搬 5 个数值列既慢又占内存，这里只回几行分组结果。
+    agg = (
+        db.query(
+            PatrolRun.status,
+            func.count(PatrolRun.id),
+            func.coalesce(func.sum(PatrolRun.fetched), 0),
+            func.coalesce(func.sum(PatrolRun.candidate_count), 0),
+            func.coalesce(func.sum(PatrolRun.would_block), 0),
+            func.coalesce(func.sum(PatrolRun.blocked), 0),
         )
-        .where(PatrolRun.created_at >= start, PatrolRun.created_at < end)
-        .order_by(PatrolRun.id.asc())
+        .filter(*in_period)
+        .group_by(PatrolRun.status)
+        .all()
     )
-    for row in db.execute(stmt).yield_per(500):
-        status = str(row.status or "").strip().lower() or "unknown"
-        runs["total"] += 1
+    for status_raw, count, fetched_sum, candidate_sum, would_block_sum, blocked_sum in agg:
+        status = str(status_raw or "").strip().lower() or "unknown"
+        total = _as_int(count)
+        runs["total"] += total
         if status in runs and status != "total":
-            runs[status] += 1
+            runs[status] += total
         else:
-            runs["other"] += 1
-        fetched += _as_int(row.fetched)
-        candidates += _as_int(row.candidate_count)
-        would_block += _as_int(row.would_block)
-        blocked += _as_int(row.blocked)
-        summary = _as_dict(row.summary)
+            runs["other"] += total
+        fetched += _as_int(fetched_sum)
+        candidates += _as_int(candidate_sum)
+        would_block += _as_int(would_block_sum)
+        blocked += _as_int(blocked_sum)
+
+    # summary 是 JSON 大字段，只取这一列流式读：规则 Top / 账号异常 / 缺口都在里面
+    stmt = select(PatrolRun.summary).where(*in_period).order_by(PatrolRun.id.asc())
+    for (raw_summary,) in db.execute(stmt).yield_per(500):
+        summary = _as_dict(raw_summary)
         account_findings += _as_int(summary.get("account_total"))
         coverage = summary.get("coverage")
         if isinstance(coverage, dict) and str(coverage.get("status") or "").lower() == "partial":
@@ -319,37 +347,32 @@ def build_stats(db: Session, start: datetime, end: datetime) -> dict[str, Any]:
         _accumulate_rules(rule_counts, summary.get("rules"))
         _accumulate_rules(account_rule_counts, summary.get("account_rules"))
 
-    # 候选侧：按「轮次落在周期内」关联，避免跨零点轮次的候选日期漂移
-    in_period = select(PatrolRun.id).where(
-        PatrolRun.created_at >= start, PatrolRun.created_at < end)
+    # 候选侧：按「轮次落在周期内」关联，避免跨零点轮次的候选日期漂移。
+    # 统一用 join（而不是 run_id IN 子查询）：MySQL 对 IN 子查询常退化成
+    # 逐行依赖子查询，几十万候选行时明显更慢。
     joined = (
         db.query(PatrolCandidate)
         .join(PatrolRun, PatrolCandidate.run_id == PatrolRun.id)
-        .filter(PatrolRun.created_at >= start, PatrolRun.created_at < end)
+        .filter(*in_period)
     )
 
     decisions: dict[str, int] = {}
     for decision, count in (
-        db.query(PatrolCandidate.decision, func.count(PatrolCandidate.id))
-        .join(PatrolRun, PatrolCandidate.run_id == PatrolRun.id)
-        .filter(PatrolRun.created_at >= start, PatrolRun.created_at < end)
+        joined.with_entities(PatrolCandidate.decision, func.count(PatrolCandidate.id))
         .group_by(PatrolCandidate.decision)
         .all()
     ):
         key = str(decision or "").strip().lower()[:24] or "unknown"
-        decisions[key] = _as_int(count)
+        # 原始判定经小写/截断后可能撞成同一个 key，累加而不是覆盖
+        decisions[key] = decisions.get(key, 0) + _as_int(count)
 
     unique_ips = int(
-        db.query(func.count(func.distinct(PatrolCandidate.ip_value)))
-        .filter(PatrolCandidate.run_id.in_(in_period))
+        joined.with_entities(func.count(func.distinct(PatrolCandidate.ip_value)))
         .scalar() or 0
     )
     ineffective_ips = int(
-        db.query(func.count(func.distinct(PatrolCandidate.ip_value)))
-        .filter(
-            PatrolCandidate.run_id.in_(in_period),
-            PatrolCandidate.decision == "ban_ineffective",
-        )
+        joined.with_entities(func.count(func.distinct(PatrolCandidate.ip_value)))
+        .filter(PatrolCandidate.decision == "ban_ineffective")
         .scalar() or 0
     )
 
@@ -366,7 +389,7 @@ def build_stats(db: Session, start: datetime, end: datetime) -> dict[str, Any]:
             func.sum(PatrolCandidate.hits).desc(),
             PatrolCandidate.ip_value.asc(),
         )
-        .limit(AI_MAX_TOP_IPS)
+        .limit(TOP_CANDIDATES_LIMIT)
         .all()
     )
     top_candidates = [
@@ -431,8 +454,11 @@ def build_payload(report_type: str, period_key: str,
         for key, value in sorted(raw_decisions.items()):
             name = str(key or "").strip().lower()[:24]
             count = _as_int(value)
-            if name and count > 0:
-                decisions[name] = count
+            if not name or count <= 0:
+                continue
+            # 只发已知判定枚举；未知键归入 other——脏值可能夹带明细，不该原样出网
+            bucket = name if name in DECISION_KEYS else "other"
+            decisions[bucket] = decisions.get(bucket, 0) + count
 
     return {
         "report_type": report_type,
@@ -571,13 +597,30 @@ def analyze(db: Session, report_type: str, period_key: str,
 
 # ---------------------------------------------------------------- 生成与保留
 
-def _empty_analysis(period_key: str) -> dict[str, Any]:
+def _empty_analysis(report_type: str) -> dict[str, Any]:
     reason = "本周期没有巡检数据，未调用 AI"
     return {
         "status": "skipped", "reason": reason, "error": reason,
         "level": ai_guard.current_level(), "model": "",
-        "purpose": PURPOSE_PREFIX, "created_at": _iso_now(),
+        "purpose": f"{PURPOSE_PREFIX}_{report_type}", "created_at": _iso_now(),
     }
+
+
+def _apply_report(row: PatrolReport, period: dict[str, Any], stats: dict[str, Any],
+                  analysis: dict[str, Any], operator: str) -> None:
+    row.period_start = period["start"]
+    row.period_end = period["end"]
+    row.status = "ok" if stats["runs"]["total"] > 0 else "empty"
+    row.stats = stats
+    row.ai_analysis = analysis
+    row.generated_by = operator
+    row.generated_at = utcnow()
+
+
+def _ai_completed(analysis: Any) -> bool:
+    """AI 是否真给出了结论。skipped / failed / blocked 都不算——那时报告只有
+    统计没有研判，下次定时（或补跑）应该再试一次，而不是被幂等挡在门外。"""
+    return isinstance(analysis, dict) and analysis.get("status") == "ok"
 
 
 def generate(db: Session, report_type: str = "daily", period_key: str | None = None,
@@ -586,13 +629,19 @@ def generate(db: Session, report_type: str = "daily", period_key: str | None = N
     """生成或刷新一份报告。
 
     - ``period_key`` 缺省 → 最近一个已结束周期（昨日/上周/上月，以 ``now`` 为准）；
-    - 已存在且 ``force=False`` 且有 AI 结果 → 原样返回（定时任务幂等，不重复调模型）；
-    - 无巡检数据时仍落库空报告，但不调用 AI（省 token）。
+    - 已存在且 ``force=False`` 且 AI 已出结论 → 原样返回（定时任务幂等，不重复调模型）；
+      AI 当时被跳过/失败/拦截的报告不算完成，下次定时会补算；
+    - 无巡检数据时仍落库空报告，但不调用 AI（省 token）；
+    - 未结束（含未来）的周期直接拒绝：半截周报落库带上 AI 结果后，定时任务
+      在周期结束后会按「已有结果不重复调模型」跳过，最终周报永远停在三天的数。
     """
     if report_type not in REPORT_TYPES:
         raise ValueError("report_type 取值非法：daily / weekly / monthly")
+    moment = now or utcnow()
     period = (resolve_period(report_type, period_key) if period_key
-              else previous_period(report_type, now))
+              else previous_period(report_type, moment))
+    if period["end"] > moment:
+        raise ValueError("该周期尚未结束，只能生成已结束周期的报告")
     key = period["key"]
     existing = (
         db.query(PatrolReport)
@@ -600,7 +649,7 @@ def generate(db: Session, report_type: str = "daily", period_key: str | None = N
                 PatrolReport.period_key == key)
         .first()
     )
-    if existing is not None and not force and existing.ai_analysis:
+    if existing is not None and not force and _ai_completed(existing.ai_analysis):
         return existing
 
     stats = build_stats(db, period["start"], period["end"])
@@ -612,22 +661,35 @@ def generate(db: Session, report_type: str = "daily", period_key: str | None = N
         "end_day": (period["end_day"] - timedelta(days=1)).isoformat(),
     }
     if stats["runs"]["total"] == 0 and stats["candidates"] == 0:
-        analysis = _empty_analysis(key)
+        analysis = _empty_analysis(report_type)
     else:
         analysis = analyze(db, report_type, key, stats)
 
-    row = existing
-    if row is None:
-        row = PatrolReport(report_type=report_type, period_key=key)
+    created = existing is None
+    row = existing or PatrolReport(report_type=report_type, period_key=key)
+    if created:
         db.add(row)
-    row.period_start = period["start"]
-    row.period_end = period["end"]
-    row.status = "ok" if stats["runs"]["total"] > 0 else "empty"
-    row.stats = stats
-    row.ai_analysis = analysis
-    row.generated_by = operator
-    row.generated_at = utcnow()
-    db.flush()
+    _apply_report(row, period, stats, analysis, operator)
+    try:
+        db.flush()
+    except IntegrityError:
+        # 并发（页面连点 / 与定时任务撞车）下另一请求刚插了同一周期：改为更新那一行。
+        # 用 first 而不是 one：对方若随后回滚，这里查不到行，重新插一份即可，
+        # 不该让 NoResultFound 冒到接口层变成 500。
+        if not created:
+            raise
+        db.rollback()
+        row = (
+            db.query(PatrolReport)
+            .filter(PatrolReport.report_type == report_type,
+                    PatrolReport.period_key == key)
+            .first()
+        )
+        if row is None:
+            row = PatrolReport(report_type=report_type, period_key=key)
+            db.add(row)
+        _apply_report(row, period, stats, analysis, operator)
+        db.flush()
     return row
 
 
@@ -667,24 +729,38 @@ def cleanup_reports(db: Session, now: datetime | None = None) -> dict[str, int]:
 
 def generate_due(db: Session, now: datetime | None = None,
                  operator: str = "celery") -> dict[str, Any]:
-    """每日定时入口：生成昨日日报；昨日为周日/月末时补上周报/月报；清理过期报告。"""
+    """每日定时入口：生成昨日日报；昨日为周日/月末时补上周报/月报；清理过期报告。
+
+    每份报告单独提交、单独兜底：某一份失败只记 ``failed``，不会回滚已生成的
+    其它报告，也不会让整次定时任务失败重跑。
+    """
     moment = now or utcnow()
     generated: list[dict[str, Any]] = []
+    failed: list[dict[str, Any]] = []
 
-    daily = generate(db, "daily", force=False, operator=operator, now=moment)
-    generated.append({"report_type": "daily", "period_key": daily.period_key,
-                      "status": daily.status})
+    def _run_one(report_type: str) -> None:
+        try:
+            row = generate(db, report_type, force=False, operator=operator, now=moment)
+            db.commit()
+            generated.append({"report_type": report_type, "period_key": row.period_key,
+                              "status": row.status})
+        except Exception as exc:  # noqa: BLE001 - 一份失败不拖累其它报告
+            db.rollback()
+            failed.append({"report_type": report_type, "error": str(exc)[:200]})
+            logger.warning("巡检报告生成失败（%s）：%s", report_type, exc)
 
+    _run_one("daily")
     yesterday = _local_date(moment) - timedelta(days=1)
     if yesterday.weekday() == 6:          # 周日 → 上周周报
-        weekly = generate(db, "weekly", force=False, operator=operator, now=moment)
-        generated.append({"report_type": "weekly", "period_key": weekly.period_key,
-                          "status": weekly.status})
+        _run_one("weekly")
     if (yesterday + timedelta(days=1)).month != yesterday.month:  # 月末 → 上月月报
-        monthly = generate(db, "monthly", force=False, operator=operator, now=moment)
-        generated.append({"report_type": "monthly", "period_key": monthly.period_key,
-                          "status": monthly.status})
+        _run_one("monthly")
 
-    db.commit()
-    deleted = cleanup_reports(db, moment)
-    return {"generated": generated, "deleted": deleted}
+    deleted: dict[str, int] = {"daily": 0, "weekly": 0, "monthly": 0}
+    try:
+        deleted = cleanup_reports(db, moment)
+    except Exception as exc:  # noqa: BLE001 - 清理失败不影响已生成的报告
+        db.rollback()
+        failed.append({"report_type": "cleanup", "error": str(exc)[:200]})
+        logger.warning("巡检报告清理失败：%s", exc)
+    return {"generated": generated, "failed": failed, "deleted": deleted}

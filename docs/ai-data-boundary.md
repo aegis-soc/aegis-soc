@@ -116,9 +116,9 @@ DeviceID 与设备指纹、`.env` / `web.config` 等配置原文、数据库连�
 
 | 发什么 | 怎么处理 |
 |---|---|
-| 周期与状态 | 报告类型（daily / weekly / monthly）、周期 key；轮次总数与 ok / degraded / failed / skipped / running 计数 |
+| 周期与状态 | 报告类型（daily / weekly / monthly）、周期 key；轮次总数与 ok / degraded / failed / skipped / running / other 计数（分项之和 = 总数） |
 | 总量 | 抓取日志条数、候选 IP 数、过闸门可封数、实际封禁数、去重 IP 数、账号异常数、封禁未生效 IP 数、巡检缺口轮次数 |
-| 判定分布 | 候选判定枚举（would_block / skipped_* / ban_ineffective）与次数；只保留白名单格式的键、丢弃 ≤0 的项 |
+| 判定分布 | 只发已知判定枚举（`would_block` / `skipped_whitelist` / `skipped_existing` / `skipped_repeat` / `ban_ineffective`）与次数；未知键统一归入 `other`、丢弃 ≤0 的项——脏值可能夹带 IP 等明细，不该原样出网 |
 | 规则 Top | 规则 key、名称、命中次数（前 8）；账号规则前 6 |
 | 绝不发送 | 重点候选 IP 列表（`top_candidates`）、任何 IP、账号、域名、URL、日志原文、错误原文；`full` 档同样不发送这些明细 |
 

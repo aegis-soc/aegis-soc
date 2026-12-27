@@ -294,7 +294,7 @@ def patrol_report_task() -> dict[str, Any]:
     """巡检日报 / 周报 / 月报：Beat 每天 00:10 生成昨日日报。
 
     昨日为周日时顺带上周周报、为月末时顺带上月月报；随后按保留策略清理过期报告。
-    已存在的报告不重复调用 AI（幂等），手动在页面「重新生成」才会强制刷新。
+    AI 已出结论的报告不重复调用（幂等）；当时被跳过 / 失败 / 拦截的下次定时会补算，手动「重新生成」强制刷新。
     """
     from app.services.patrol_report import generate_due
 

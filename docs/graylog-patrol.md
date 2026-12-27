@@ -250,19 +250,27 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 - **周期口径**（北京时间，库内仍是 UTC）：日报 `YYYY-MM-DD`（自然日）；周报 `YYYY-Www`
   （ISO 周，周一~周日）；月报 `YYYY-MM`（自然月）。每周期一份（`patrol_report` 唯一键
   `report_type + period_key`），重新生成覆盖同一行。
-- **聚合内容**（`services/patrol_report.py`）：巡检轮次与 ok/degraded/failed/skipped 分布、
-  抓取条数、候选/过闸门/实际封禁数、去重 IP 数、账号异常数、封禁未生效 IP 数、巡检缺口轮次、
-  候选判定分布、规则与账号规则命中 Top、重点候选 IP（内部页面展示，不外发）。
+- **聚合内容**（`services/patrol_report.py`）：巡检轮次与 ok/degraded/failed/skipped/running/other
+  分布（分项之和 = 总数）、抓取条数、候选/过闸门/实际封禁数、去重 IP 数、账号异常数、封禁未生效 IP 数、
+  巡检缺口轮次、候选判定分布、规则与账号规则命中 Top、重点候选 IP（内部页面展示，不外发）。
+  轮次计数与总量由 SQL `GROUP BY status` 聚合，`summary` 大字段单独流式读——月报要覆盖近 9000 轮
+  （5 分钟一轮），逐行搬数值列既慢又占内存。
 - **AI 总结**：输出 `risk_level / summary / highlights / advice`（与首页大盘总结同一结构）。
   只发聚合计数与规则名，**不含** IP / 账号 / 域名 / URL / 日志原文（`full` 档也不放宽）；
   统一经 `ai.guard.send`（`purpose=patrol_report_<type>`）。未配置 AI / 档位 `none` 时只落统计
   与跳过状态；周期内无巡检数据时不调用模型，报告状态 `empty`。
 - **生成时机**：Beat 每天 00:10（`aegis.patrol_report`）生成昨日日报；昨日为周日顺带上周周报、
-  为月末顺带上月月报；已存在报告不重复调模型。页面右上角「生成最新日报/周报/月报」与详情
+  为月末顺带上月月报；**AI 已出结论**（`ai_analysis.status=ok`）的报告不重复调模型，当时被跳过 /
+  失败 / 拦截的报告下次定时会补算研判。页面右上角「生成最新日报/周报/月报」与详情
   「重新生成」强制重算（`POST /api/v1/patrols/reports/generate`，`inspection:run`，写审计
-  `PATROL_REPORT_GENERATE`）。
+  `PATROL_REPORT_GENERATE`）。只允许生成**已结束**的周期（当天 / 本周 / 本月等未结束周期
+  由后端拒绝并返回 400）：半截周期若落库并带上 AI 结果，周期结束后定时任务会按「已有结果
+  不重复调模型」跳过，最终报告会永远停在半截数据上。定时任务里每份报告独立提交、互不拖累。
 - **保留策略**：只保留近一个月左右——日报 30 天、周报 4 期、月报 2 期；每日清理任务
   （`retention.cleanup_hourly`）删除过期报告，不做长期归档。
+  **依赖提醒**：报告是对 `patrol_run` / `patrol_candidate` 明细的事后聚合，月报要覆盖整月轮次
+  （5 分钟一轮 ≈ 8900 轮）。这两张表目前**没有**清理任务；若将来给它们加保留期，必须不短于
+  40 天（最长自然月 + 余量），否则月报/周报会因明细被删而统计不全。
 
 ## 4. L1 规则表（仅告警类）
 
