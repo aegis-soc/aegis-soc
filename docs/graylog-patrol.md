@@ -793,16 +793,19 @@ P1 打开 `assist` / `auto` 后，`would_block` 会走已有 policy 链路（白
 ### 候选单 IP 手动封禁（行内「封禁」按钮）
 
 P0 dry-run 下 `would_block` 只标不下发。需要人工封禁时，巡检页**按单个 IP**提供
-「封禁」按钮（本轮候选表、历史候选 IP 表、历史批次详情表三处，只对 `would_block` 行出现），
-点击弹确认框选时长（2 小时 / 24 小时默认 / 7 天 / 永久）和备注，确认后调用
-`POST /api/v1/patrols/candidates/ban`：
+「封禁」按钮（本轮候选表、历史候选 IP 表、历史批次详情表三处，对 `would_block` 与
+`skipped_repeat` 行出现——后者只是自动巡检的 24h 去重，IP 并未进黑名单，人工确认
+可覆盖去重直接封禁），点击弹确认框选时长（2 小时 / 24 小时默认 / 7 天 / 永久）和备注，
+确认后调用 `POST /api/v1/patrols/candidates/ban`：
 
 - 权限 `ioc:*`（写黑名单并下发设备，不是只读的 `inspection:*`）；写审计
   `PATROL_MANUAL_BAN` + `IOC_MANUAL_DISPATCH`；
 - 请求 `{ip, run_id?, duration_seconds?, remark?}`：`duration_seconds` 默认 86400，
-  `0` 为永久；`run_id` 可选，指定时要求该批次里有这个 IP 且判定为 `would_block`；
+  `0` 为永久；`run_id` 可选，指定时要求该批次里有这个 IP 且判定为
+  `would_block` / `skipped_repeat`；
 - 服务端复核（不信任前端）：只接受单个 IP（拒绝网段 / 内网 / 保留地址）→ 候选中判定
-  必须为 `would_block` → 白名单优先（403）→ 已在生效黑名单则拒绝（不重复建流水）；
+  必须为 `would_block` / `skipped_repeat` → 白名单优先（403）→ 已在生效黑名单则拒绝
+  （不重复建流水）；
 - 通过后复用黑名单手动新增链路：写 `IocIndicator`（`source_type=PATROL`、
   `source_detail=patrol:{run_id}:{operator}`、备注带批次）+ `IocIpDetail`，
   `create_block_tasks_for_ioc` 生成 `BLOCK` 任务并下发，归属地异步回填；

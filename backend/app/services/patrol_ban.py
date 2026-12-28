@@ -41,8 +41,11 @@ def ban_candidate_ip(
     """人工确认后封禁**单个**巡检候选 IP，返回逐项结果（失败抛 BizError）。
 
     校验顺序：单 IP 合法性（内网/保留/网段拒绝）→ 候选中存在且判定为
-    ``would_block`` → 白名单优先（403）→ 是否已在生效黑名单（避免重复流水）。
-    通过后按手动黑名单同一链路创建 IOC、生成并下发 BLOCK 任务、写审计。
+    ``would_block`` / ``skipped_repeat`` → 白名单优先（403）→ 是否已在生效黑名单
+    （避免重复流水）。通过后按手动黑名单同一链路创建 IOC、生成并下发 BLOCK 任务、写审计。
+
+    ``skipped_repeat`` 只是自动 dry-run 的 24h 去重（上一轮标过、本轮不重复标记），
+    IP 本身通过了全部闸门且**不在黑名单**——人工确认应当能覆盖去重直接封禁。
     """
     raw = (body.ip or "").strip()
     if "/" in raw:
@@ -60,10 +63,11 @@ def ban_candidate_ip(
     ).first()
     if candidate is None:
         raise BizError("该 IP 不在巡检候选中，无法一键封禁", 400, 400)
-    if candidate.decision != "would_block":
+    if candidate.decision not in ("would_block", "skipped_repeat"):
         label = DECISION_LABELS.get(candidate.decision, candidate.decision)
         raise BizError(
-            f"该 IP 当前判定为「{label}」，只有「可封禁」候选才能封禁", 400, 400
+            f"该 IP 当前判定为「{label}」，只有「可封禁」或「24h 内已标记」候选才能封禁",
+            400, 400,
         )
 
     hit, matched = check_whitelist(db, ip_value)

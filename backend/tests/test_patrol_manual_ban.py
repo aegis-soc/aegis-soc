@@ -1,6 +1,7 @@
 """巡检候选单 IP 手动封禁（POST /api/v1/patrols/candidates/ban）。
 
-覆盖：只允许 ``would_block`` 单 IP；白名单优先 403；内网/网段/非候选拒绝；
+覆盖：只允许 ``would_block`` / ``skipped_repeat`` 单 IP（24h 重复仅是自动去重，
+人工确认可覆盖）；白名单优先 403；内网/网段/非候选拒绝；
 已在生效黑名单不重复建流水；封禁写入 patrol 来源 IOC + BLOCK 任务 + 审计，
 且不改写巡检历史判定；永久/定时长；需要 ``ioc:*`` 权限。
 """
@@ -124,6 +125,42 @@ def test_ban_would_block_candidate_creates_ioc_tasks_and_audit(client, auth_head
     assert again.status_code == 400
     assert "已在生效黑名单" in again.json()["msg"]
     assert len(_iocs(IP)) == 1
+
+
+def test_ban_skipped_repeat_candidate_allowed(client, auth_headers):
+    """「24h 内已标记」只是自动 dry-run 去重：IP 通过了全部闸门且未进黑名单，
+    人工确认应能覆盖去重直接封禁（2026-12-28 反馈：历史轮出现过的 IP 只有加白没有封禁）。"""
+    ip = "45.83.220.50"
+    run_id, cand_id = _seed_candidate(ip, decision="skipped_repeat")
+
+    resp = client.post(
+        "/api/v1/patrols/candidates/ban",
+        headers=auth_headers,
+        json={"ip": ip, "run_id": run_id},
+    )
+    assert resp.status_code == 200, resp.text
+    rows = _iocs(ip)
+    assert len(rows) == 1 and rows[0].status == "active"
+    assert rows[0].source_type == "PATROL"
+
+    with SessionLocal() as db:
+        # 历史判定同样不改写：下一轮由闸门自然改成 skipped_existing
+        cand = db.get(PatrolCandidate, cand_id)
+        assert cand.decision == "skipped_repeat"
+
+
+def test_ban_rejects_skipped_existing(client, auth_headers):
+    """已在黑名单的候选不需要再封：判定校验先行拒绝（不产生新流水）。"""
+    ip = "45.83.220.51"
+    run_id, _ = _seed_candidate(ip, decision="skipped_existing")
+    resp = client.post(
+        "/api/v1/patrols/candidates/ban",
+        headers=auth_headers,
+        json={"ip": ip, "run_id": run_id},
+    )
+    assert resp.status_code == 400
+    assert "已在黑名单" in resp.json()["msg"]
+    assert _iocs(ip) == []
 
 
 def test_ban_rejects_non_blockable_and_invalid_requests(client, auth_headers):

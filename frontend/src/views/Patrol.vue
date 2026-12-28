@@ -333,7 +333,7 @@
           <el-table-column :label="t('patrol.col.oper')" width="176">
             <template #default="{ row }">
               <div class="oper-cell">
-                <el-button v-if="row.decision === 'would_block' && !isBanned(row.ip_value)"
+                <el-button v-if="canManualBan(row.decision) && !isBanned(row.ip_value)"
                            link type="danger" size="small"
                            @click="openBan(row.ip_value, run.id)">{{ t('patrol.ban.button') }}</el-button>
                 <el-tag v-else-if="isBanned(row.ip_value)" size="small" type="danger" effect="plain">
@@ -567,13 +567,17 @@
         <el-table-column :label="t('patrol.col.oper')" width="200">
           <template #default="{ row }">
             <div class="oper-cell">
-              <el-button v-if="row.decision === 'would_block' && !isBanned(row.ip_value)"
+              <el-button v-if="canManualBan(row.decision) && !isBanned(row.ip_value)"
                          link type="danger" size="small"
                          @click="openBan(row.ip_value, row.last_run_id)">{{ t('patrol.ban.button') }}</el-button>
               <el-tag v-else-if="isBanned(row.ip_value)" size="small" type="danger" effect="plain">
                 {{ t('patrol.ban.banned') }}
               </el-tag>
-              <el-button v-if="(row.rules || []).length" link type="warning" size="small"
+              <!-- 加白只给「已在黑名单」的 IP：仅在历史轮被标记（24h 内已标记）的 IP
+                   并未进黑名单，主动作是封禁；其余误报加白走右上「规则白名单」弹窗 -->
+              <el-button v-if="(row.rules || []).length
+                               && (isBanned(row.ip_value) || isBlacklistedDecision(row.decision))"
+                         link type="warning" size="small"
                          @click="openWhitelist(row)">
                 {{ (row.rules || []).some((r) => isRuleWhitelisted(r.key, row.ip_value))
                   ? t('patrol.whitelist.manage') : t('patrol.whitelist.button') }}
@@ -1012,7 +1016,7 @@
             </el-table-column>
             <el-table-column :label="t('patrol.col.oper')" width="80">
               <template #default="{ row }">
-                <el-button v-if="row.decision === 'would_block' && !isBanned(row.ip_value)"
+                <el-button v-if="canManualBan(row.decision) && !isBanned(row.ip_value)"
                            link type="danger" size="small"
                            @click="openBan(row.ip_value, detail.id)">{{ t('patrol.ban.button') }}</el-button>
                 <el-tag v-else-if="isBanned(row.ip_value)" size="small" type="danger" effect="plain">
@@ -1307,7 +1311,7 @@ import { store } from '../store'
 import RuleEvidence from '../components/RuleEvidence.vue'
 import PatrolAiResult from '../components/PatrolAiResult.vue'
 import { fmtDateTime as fmtTime, fmtShort, parseServerTime } from '../utils/time'
-import { aiRiskText, aiTagType, decisionLabel, decisionTagType as decisionType, pickLabel } from '../utils/patrolTags'
+import { aiRiskText, aiTagType, canManualBan, decisionLabel, decisionTagType as decisionType, isBlacklistedDecision, pickLabel } from '../utils/patrolTags'
 
 const { t, te } = useI18n()
 const route = useRoute()

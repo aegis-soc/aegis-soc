@@ -236,7 +236,7 @@ RBAC 角色：
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| POST | `/patrols/candidates/ban` | `ioc:*` | 按单个 IP 封禁巡检候选：仅 `would_block` 可封；服务端复核白名单（403）/内网/网段/已封；复用黑名单手动新增链路写 `PATROL` 来源 IOC、生成并下发 `BLOCK` 任务；写审计 `PATROL_MANUAL_BAN`；不改写巡检历史行 |
+| POST | `/patrols/candidates/ban` | `ioc:*` | 按单个 IP 封禁巡检候选：`would_block` / `skipped_repeat` 可封（后者只是 24h 自动去重，IP 并未进黑名单，人工确认可覆盖）；服务端复核白名单（403）/内网/网段/已封；复用黑名单手动新增链路写 `PATROL` 来源 IOC、生成并下发 `BLOCK` 任务；写审计 `PATROL_MANUAL_BAN`；不改写巡检历史行 |
 
 `POST /patrols/candidates/ban` 请求示例：
 
@@ -250,7 +250,7 @@ RBAC 角色：
 ```
 
 `duration_seconds` 默认 `86400`（24 小时），`0` 或 `null` 表示永久；`run_id` 可选，
-指定时要求该批次存在该 IP 且判定为 `would_block`。响应 `data` 含 `id` / `ip` /
+指定时要求该批次存在该 IP 且判定为 `would_block` / `skipped_repeat`。响应 `data` 含 `id` / `ip` /
 `candidate_id` / `run_id` / `duration_seconds` / `expire_at` / `task_count` / `remark`。
 口径见 `graylog-patrol.md`。
 

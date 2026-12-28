@@ -50,3 +50,17 @@ export function decisionTagType(key) {
 export function decisionLabel(key, t, te) {
   return pickLabel('patrol.decision', key, t, te)
 }
+
+/**
+ * 是否允许人工封禁：与后端 patrol_ban 校验同口径。
+ * skipped_repeat 只是自动巡检的 24h 去重（历史轮标过、并未进黑名单），
+ * 人工确认可以覆盖去重直接封禁；已在黑名单 / 白名单豁免等则不行。
+ */
+export function canManualBan(decision) {
+  return decision === 'would_block' || decision === 'skipped_repeat'
+}
+
+/** 是否「已在黑名单」：历史候选表的加白按钮只给这类 IP（含已封仍命中）。 */
+export function isBlacklistedDecision(decision) {
+  return decision === 'skipped_existing' || decision === 'ban_ineffective'
+}
