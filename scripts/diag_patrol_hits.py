@@ -34,7 +34,14 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "backend"))
+# 兼容两种运行位置：
+#   本机仓库：scripts/ 与 backend/ 平级，app 包在 backend/app；
+#   api 容器：scripts 挂载在 /app/scripts，app 包就在 /app/app（没有 backend 层）。
+_HERE = os.path.dirname(os.path.abspath(__file__))
+for _cand in (os.path.join(_HERE, "..", "backend"), os.path.join(_HERE, "..")):
+    _cand = os.path.abspath(_cand)
+    if os.path.isdir(os.path.join(_cand, "app")) and _cand not in sys.path:
+        sys.path.insert(0, _cand)
 
 from app.database import SessionLocal, utcnow  # noqa: E402
 from app.models import PatrolCandidate, PatrolIpRound, PatrolRun  # noqa: E402
