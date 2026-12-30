@@ -255,6 +255,12 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
   巡检缺口轮次、候选判定分布、规则与账号规则命中 Top、重点候选 IP（内部页面展示，不外发）。
   轮次计数与总量由 SQL `GROUP BY status` 聚合，`summary` 大字段单独流式读——月报要覆盖近 9000 轮
   （5 分钟一轮），逐行搬数值列既慢又占内存。
+- **重点候选「命中条数」口径**：取留痕表 `patrol_ip_round` 的「新增区间」计数按 IP 求和
+  （相邻轮首尾相接、不重叠）。**不能**直接 `SUM(patrol_candidate.hits)`：跨窗补建候选
+  （`history.from_history=true`）的 `hits` 存的是「近 1h 滚动累计」，只要达标每轮都补建一次，
+  跨轮相加会把同一条日志按轮重复累加（曾出现真实 391 条被算成 4692）。留痕只保留约 2 天，
+  覆盖不了周报/月报整段时退回「只累加单窗候选 hits」（排除补建累计）——宁可少算慢速 IP
+  低于阈值的轮次，也不重复计数。
 - **AI 总结**：输出 `risk_level / summary / highlights / advice`（与首页大盘总结同一结构）。
   只发聚合计数与规则名，**不含** IP / 账号 / 域名 / URL / 日志原文（`full` 档也不放宽）；
   统一经 `ai.guard.send`（`purpose=patrol_report_<type>`）。未配置 AI / 档位 `none` 时只落统计

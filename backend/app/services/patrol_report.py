@@ -29,12 +29,13 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import utcnow
-from app.models import PatrolCandidate, PatrolReport, PatrolRun
+from app.models import PatrolCandidate, PatrolIpRound, PatrolReport, PatrolRun
+from app.runtime import runtime
 from app.services.ai import client as ai_client
 from app.services.ai import guard as ai_guard
 
@@ -376,32 +377,59 @@ def build_stats(db: Session, start: datetime, end: datetime) -> dict[str, Any]:
         .scalar() or 0
     )
 
+    # 重点候选 IP 的「命中数」口径（修复跨轮重复求和导致的虚增）：
+    # 候选行的 hits 有两种含义——
+    #   · 单窗候选（history.from_history 非 true）：本轮新增区间计数，可跨轮相加；
+    #   · 跨窗补建候选（from_history=true）：存的是「近 1h 滚动累计」，只要达标每轮
+    #     都补建一次，直接 SUM 会把同一条日志按轮重复累加（曾出现 391 → 4692）。
+    # 因此优先用留痕表 patrol_ip_round 的「新增区间」计数（相邻轮首尾相接、不重叠，
+    # 正是为跨窗 SUM 设计的口径）；留痕只保留约 2 天，覆盖不了周报/月报整段时，
+    # 退回「只累加单窗候选 hits」——宁可少算慢速 IP 的低于阈值轮，也不重复计数。
+    span_days = max(1, int((end - start).total_seconds() // 86400))
+    keep_days = int(runtime.patrol_round_retention_days or 0)
+    ledger_covers = keep_days == 0 or keep_days >= span_days
+    ledger_hits: dict[str, int] = {}
+    if ledger_covers:
+        ledger_hits = {
+            str(ip): int(total or 0)
+            for ip, total in (
+                db.query(PatrolIpRound.ip_value, func.sum(PatrolIpRound.hits))
+                .join(PatrolRun, PatrolIpRound.run_id == PatrolRun.id)
+                .filter(*in_period)
+                .group_by(PatrolIpRound.ip_value)
+                .all()
+            )
+        }
+
+    # 单窗候选 hits 之和（排除补建候选的滚动累计）：留痕缺席时的兜底口径，
+    # 也用于留痕未覆盖到的 IP（如仅有低于 LEDGER_MIN_HITS 的单窗高危机）。
+    is_rebuilt = PatrolCandidate.history["from_history"].as_boolean().is_(True)
     top_rows = (
         joined.with_entities(
             PatrolCandidate.ip_value,
-            func.sum(PatrolCandidate.hits).label("hits"),
+            func.sum(case((is_rebuilt, 0), else_=PatrolCandidate.hits)).label("hits"),
             func.max(PatrolCandidate.severity).label("severity"),
             func.count(PatrolCandidate.id).label("rounds"),
         )
         .group_by(PatrolCandidate.ip_value)
-        .order_by(
-            func.max(PatrolCandidate.severity).desc(),
-            func.sum(PatrolCandidate.hits).desc(),
-            PatrolCandidate.ip_value.asc(),
-        )
-        .limit(TOP_CANDIDATES_LIMIT)
         .all()
     )
-    top_candidates = [
-        {
-            "ip": str(row.ip_value or "")[:64],
-            "hits": _as_int(row.hits),
+    ranked = []
+    for row in top_rows:
+        ip = str(row.ip_value or "")[:64]
+        if not ip:
+            continue
+        genuine = _as_int(row.hits)
+        # 留痕覆盖该 IP 就用留痕的真实新增计数；否则用单窗候选之和兜底
+        hits = (ledger_hits.get(ip) or genuine) if ledger_covers else genuine
+        ranked.append({
+            "ip": ip,
+            "hits": int(hits),
             "severity": _as_int(row.severity),
             "rounds": _as_int(row.rounds),
-        }
-        for row in top_rows
-        if row.ip_value
-    ]
+        })
+    ranked.sort(key=lambda x: (-x["severity"], -x["hits"], x["ip"]))
+    top_candidates = ranked[:TOP_CANDIDATES_LIMIT]
 
     return {
         "runs": runs,

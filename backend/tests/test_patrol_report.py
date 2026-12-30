@@ -5,7 +5,7 @@ import json
 from datetime import datetime, timedelta
 
 from app.database import SessionLocal
-from app.models import PatrolCandidate, PatrolReport, PatrolRun, SystemUser
+from app.models import PatrolCandidate, PatrolIpRound, PatrolReport, PatrolRun, SystemUser
 from app.security import hash_password
 from app.services import patrol_report
 from app.services.ai.guard import AiReply
@@ -117,6 +117,94 @@ def test_build_stats_aggregates_runs_and_candidates(client):
     assert top["45.33.21.61"] == {"ip": "45.33.21.61", "hits": 14, "severity": 4,
                                   "rounds": 2}
     assert top["198.51.100.9"]["rounds"] == 1
+
+
+def _add_ledger(db, run: PatrolRun, ip: str, hits: int, *, severity: int = 4) -> None:
+    db.add(PatrolIpRound(
+        run_id=run.id, ip_value=ip, agg_start=run.window_start, agg_end=run.window_end,
+        hits=hits, waf_rejects=0, brute_logins=0, severity=severity,
+    ))
+
+
+def test_top_candidates_not_inflated_by_history_rebuild(client):
+    """跨窗补建候选的 hits 是近 1h 滚动累计，跨轮 SUM 会重复计数（391→4692）。
+
+    修复后命中数取留痕表「新增区间」计数；留痕缺席时退回只累加单窗候选。
+    """
+    period = patrol_report.resolve_period("daily", "2026-12-26")
+    start = period["start"]
+    db = SessionLocal()
+    try:
+        # 单窗真实命中一轮：391 条，留痕同步记 391
+        run_real = _add_run(db, start + timedelta(hours=1))
+        db.add(PatrolCandidate(run_id=run_real.id, ip_value="92.23.3.84", hits=391,
+                               severity=4, decision="would_block"))
+        _add_ledger(db, run_real, "92.23.3.84", 391)
+        # 之后 11 轮都是跨窗补建：hits 仍是滚动累计 391，但本轮并无新增告警（无留痕）
+        for i in range(11):
+            run = _add_run(db, start + timedelta(hours=1, minutes=5 * (i + 1)))
+            db.add(PatrolCandidate(
+                run_id=run.id, ip_value="92.23.3.84", hits=391, severity=4,
+                decision="skipped_repeat",
+                history={"from_history": True, "hits_1h": 391, "hits_24h": 391,
+                         "rounds_24h": 1},
+            ))
+        db.commit()
+        stats = patrol_report.build_stats(db, start, period["end"])
+    finally:
+        db.close()
+
+    top = {row["ip"]: row for row in stats["top_candidates"]}
+    # 真实命中是 391，而不是 391×12=4692；轮次仍如实计 12
+    assert top["92.23.3.84"]["hits"] == 391
+    assert top["92.23.3.84"]["rounds"] == 12
+
+
+def test_top_candidates_fallback_without_ledger(client):
+    """留痕未覆盖（如周报/月报超出保留期）：只累加单窗候选，绝不重复计补建累计。"""
+    period = patrol_report.resolve_period("daily", "2026-12-26")
+    start = period["start"]
+    db = SessionLocal()
+    try:
+        run_real = _add_run(db, start + timedelta(hours=1))
+        db.add(PatrolCandidate(run_id=run_real.id, ip_value="92.23.3.84", hits=391,
+                               severity=4, decision="would_block"))
+        for i in range(5):
+            run = _add_run(db, start + timedelta(hours=1, minutes=5 * (i + 1)))
+            db.add(PatrolCandidate(
+                run_id=run.id, ip_value="92.23.3.84", hits=391, severity=4,
+                decision="skipped_repeat", history={"from_history": True, "hits_1h": 391},
+            ))
+        # 不写任何留痕 → 走单窗兜底口径
+        db.commit()
+        stats = patrol_report.build_stats(db, start, period["end"])
+    finally:
+        db.close()
+    top = {row["ip"]: row for row in stats["top_candidates"]}
+    assert top["92.23.3.84"]["hits"] == 391  # 而非 391×6
+
+
+def test_top_candidates_slow_ip_uses_ledger_total(client):
+    """慢速 IP 从不进单窗候选、只被补建：命中数应取留痕真实累计，而不是 0 或重复值。"""
+    period = patrol_report.resolve_period("daily", "2026-12-26")
+    start = period["start"]
+    db = SessionLocal()
+    try:
+        # 每轮新增 4 条（低于单窗阈值），留痕逐轮记录；补建候选 hits=近1h累计12
+        for i in range(3):
+            run = _add_run(db, start + timedelta(hours=1, minutes=5 * i))
+            _add_ledger(db, run, "203.0.113.7", 4, severity=3)
+            db.add(PatrolCandidate(
+                run_id=run.id, ip_value="203.0.113.7", hits=12, severity=3,
+                decision="skipped_repeat", history={"from_history": True, "hits_1h": 12},
+            ))
+        db.commit()
+        stats = patrol_report.build_stats(db, start, period["end"])
+    finally:
+        db.close()
+    top = {row["ip"]: row for row in stats["top_candidates"]}
+    # 留痕真实累计 4×3=12，而不是补建累计 12×3=36，也不是 0
+    assert top["203.0.113.7"]["hits"] == 12
 
 
 def test_build_payload_has_no_ips_or_details():
