@@ -239,6 +239,7 @@ export default {
         accounts: 'Accounts',
         ips: 'Source IPs',
         uas: 'User-Agents',
+        severity: 'Escalated severity',
       },
       label: {
         rejectCount: 'REJECTs',
@@ -248,6 +249,7 @@ export default {
         srcIps: 'Distinct source IPs',
         uas: 'Distinct User-Agents',
         accounts: 'Distinct accounts',
+        credentialBlocked: 'Blocked logs w/ credentials',
       },
     },
     thTargets: 'Target IPs',

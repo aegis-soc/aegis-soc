@@ -1,0 +1,302 @@
+"""凭据盗用特征：**已拦截**的告警日志里，请求还带着身份凭据。
+
+为什么单条即判
+--------------
+``url_probe`` / ``ips_observed`` 那批规则判的是「形状」——探了多少类路径、
+铺开了多少个目标，因为单条告警可能是设备误报。凭据是另一回事：
+
+* 匿名扫描器不带凭据（它没有），正常业务被 WAF 拦下的概率本来就低；
+* 一条**已经被 WAF/IPS/态感拦下**的攻击请求，头上还挂着 ``Authorization:
+  Basic``、Bearer/JWT、会话 Cookie 或 ``token=``，最合理的解释是攻击者手里
+  有一份**盗来的凭据**（撞库/钓鱼/拖库/会话劫持所得），正在用它继续打。
+
+所以这里与 ``url_payload`` / ``webshell_access`` 同档：**单条即事件**，并且
+把候选严重度直接提到「严重」——处置不只是封 IP，还要吊销那份凭据、改口令、
+踢会话。封 IP 对盗用者往往无效（代理池/移动网络），凭据本身才是根。
+
+诚实边界
+--------
+1. 这是**特征命中**，不是盗用确认：命中只说明「拦截日志里有身份凭据」，
+   凭据是否真属他人、是否已泄露，要人工去 Graylog 核对原始请求与账号归属；
+2. 只认**已拦截**（``block`` / ``ban`` / ``reject``）的**告警类**日志。放行/
+   仅记录的攻击不带凭据也照样由别的规则判；访问类（零信任全量日志）每条正常
+   请求都带 Cookie，按 IP 判必然误伤，不在本模块口径内；
+3. 只认**身份/会话类**载体。分析类 Cookie（``_ga`` / ``Hm_lvt_``）、主题/语言
+   偏好、``Set-Cookie``（服务端下发的，不是客户端出示的）、CSRF/XSRF 令牌
+   （每会话一次性防伪标记，不是身份凭据）一律不算——把它们算进来，这条规则
+   就会变成「凡是有 Cookie 就严重」，噪音淹没真信号；
+4. 口令参数（``password=``）不算：那是登录尝试（爆破），不是凭据重放。
+
+脱敏纪律（**硬约束**）
+----------------------
+凭据原文等同口令：本模块**只输出载体名 + 类型 + ``***``**，任何函数都不返回
+凭据值本身，调用方（巡检证据、候选样本、告警记录、飞书卡片、AI 外发）因此
+不可能把原文写出去。需要核对原文时去 Graylog 看那条消息，平台不留副本。
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import unquote
+
+MAX_TEXT = 4096          # 单列最长判前 4KB：超长头（缓冲区填充/日志损坏）不必全扫
+MAX_HITS = 5             # 单条日志最多记 5 条命中，防一条日志刷满证据
+MAX_COOKIE_HITS = 2      # 其中 Cookie 最多 2 条：一个请求可能挂十几个会话类 Cookie
+MIN_VALUE_LEN = 8        # Cookie/令牌值的最短长度：``token=1`` 这类不是凭据
+EVIDENCE_MAX = 120
+
+# 「没给值」与「已失效」的字面量：设备常用 -/null 占位，登出后 Cookie 值写
+# deleted/expired。这些都不是凭据，判空要连它们一起判。
+BLANK_VALUES = frozenset({
+    "", "-", "null", "none", "n/a", "deleted", "expired", "logout",
+    "false", "true", "0",
+})
+
+# 身份凭据的名字特征（小写匹配，按词边界）：会话 / 令牌 / 认证 / 票据 / 密钥。
+# 边界用「前后不是字母数字」而不是 ``\b``：``session_id`` / ``connect.sid`` /
+# ``x-auth-token`` 里的下划线、点、连字符都算边界，而 ``sidebar`` 不会被
+# ``sid`` 误命中（后面跟着字母）。
+_CRED_NAME = re.compile(
+    r"(?<![a-z0-9])(?:session|sessionid|sessid|sess|sid|jsessionid|phpsessid|"
+    r"aspsessionid|castgc|token|jwt|auth|authorization|authentication|login|"
+    r"ticket|sso|cas|remember|credential|passport|secret|"
+    r"api[_\-.]?key|access[_\-.]?key)(?![a-z0-9])")
+# 明确不是身份凭据的名字：CSRF/XSRF 是每会话防伪标记，泄露它不等于泄露身份。
+_NOT_CREDENTIAL = re.compile(r"csrf|xsrf")
+
+# JWT：三段 base64url，首段固定 eyJ（{" 的 base64 前缀）。前后不接 base64url
+# 字符，避免从一长串随机串里截出假令牌。
+_JWT = re.compile(
+    r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{6,}\.[A-Za-z0-9_\-]{6,}\.[A-Za-z0-9_\-]{6,}")
+
+# Authorization 的方案名与凭据体
+_AUTH_SCHEME = re.compile(r"^([A-Za-z0-9._\-]+)[ \t]+(.*)$", re.S)
+
+# 请求头原文的分隔：真机有给真换行的，也有把 \r\n 转义成字面量的
+_HEADER_SPLIT = re.compile(r"\\r\\n|\\n|[\r\n]+")
+
+KIND_LABELS: dict[str, str] = {
+    "authorization_basic": "Basic 账号口令",
+    "authorization_bearer": "Bearer 令牌",
+    "authorization_digest": "Digest 认证凭据",
+    "authorization_other": "其它认证凭据",
+    "authorization_raw": "Authorization 凭据",
+    "jwt": "JWT 令牌",
+    "session_cookie": "会话/身份 Cookie",
+    "token_header": "令牌请求头",
+    "token_field": "设备令牌列",
+    "token_param": "URL 令牌参数",
+}
+CREDENTIAL_KINDS: tuple[str, ...] = tuple(KIND_LABELS)
+
+
+@dataclass(frozen=True)
+class CredentialHit:
+    """一条凭据命中：kind 归类、label 人话、carrier 载体（**已含掩码**）。
+
+    刻意不存凭据值：这个 dataclass 会被落库、进告警、进飞书卡片，任何一处
+    带上原文都是一次凭据泄露。需要原文只能回 Graylog 查那条消息。
+    """
+
+    kind: str
+    label: str
+    carrier: str
+
+    @property
+    def evidence(self) -> str:
+        return f"{self.carrier}（{self.label}·凭据已脱敏）"[:EVIDENCE_MAX]
+
+
+def _text(value: Any) -> str:
+    """取列值：list 取首元素（Graylog 多值列），dict 跳过，占位符按空处理。"""
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else ""
+    if isinstance(value, dict) or value is None:
+        return ""
+    text = str(value).strip()
+    return "" if text.lower() in BLANK_VALUES else text[:MAX_TEXT]
+
+
+def _is_value(text: str) -> bool:
+    """够不够格当凭据值：非占位符且长度达标（``token=1`` 不算）。"""
+    return bool(text) and text.lower() not in BLANK_VALUES \
+        and len(text) >= MIN_VALUE_LEN
+
+
+def _name_is_credential(name: str) -> bool:
+    lowered = (name or "").strip().lower()
+    return bool(lowered) and not _NOT_CREDENTIAL.search(lowered) \
+        and _CRED_NAME.search(lowered) is not None
+
+
+def _jwt_in(text: str) -> bool:
+    return "eyJ" in text and _JWT.search(text) is not None
+
+
+def _authorization_hits(value: str, carrier: str = "Authorization") -> list[CredentialHit]:
+    """Authorization 头：按方案分类。头本身就是显式凭据载体，值不设长度门槛
+    （``Basic YTpi`` 只有 4 字符也是真凭据），但必须非空。
+    """
+    text = (value or "").strip()
+    if not text or text.lower() in BLANK_VALUES:
+        return []
+    if _jwt_in(text):
+        return [CredentialHit("jwt", KIND_LABELS["jwt"], f"{carrier}: Bearer ***")]
+    match = _AUTH_SCHEME.match(text)
+    if match is None:
+        # 只有方案名没有凭据体（``Basic`` / ``Bearer``）：空头，不是凭据
+        if text.lower() in {"basic", "bearer", "digest", "negotiate", "ntlm", "token"}:
+            return []
+        # 设备把方案名剥掉了，只剩凭据体：仍是 Authorization 列的值，照判
+        return [CredentialHit("authorization_raw", KIND_LABELS["authorization_raw"],
+                              f"{carrier}: ***")]
+    scheme = match.group(1).lower()
+    body = match.group(2).strip()
+    if not body or body.lower() in BLANK_VALUES:
+        return []
+    if scheme == "basic":
+        return [CredentialHit("authorization_basic", KIND_LABELS["authorization_basic"],
+                              f"{carrier}: Basic ***")]
+    if scheme == "bearer":
+        return [CredentialHit("authorization_bearer", KIND_LABELS["authorization_bearer"],
+                              f"{carrier}: Bearer ***")]
+    if scheme == "digest":
+        return [CredentialHit("authorization_digest", KIND_LABELS["authorization_digest"],
+                              f"{carrier}: Digest ***")]
+    return [CredentialHit("authorization_other", KIND_LABELS["authorization_other"],
+                          f"{carrier}: {match.group(1)[:24]} ***")]
+
+
+def _cookie_hits(value: str) -> list[CredentialHit]:
+    """Cookie 头：只认身份/会话类名字 + 够长的值，最多 2 条。
+
+    分析类（``_ga`` / ``Hm_lvt_``）、偏好类（``theme`` / ``lang``）名字命不中
+    特征词，自然被排除；``sid=deleted`` 这类登出占位也排除。
+    """
+    out: list[CredentialHit] = []
+    for pair in (value or "").split(";"):
+        name, sep, raw = pair.partition("=")
+        if not sep:
+            continue
+        name = name.strip()
+        body = raw.strip().strip('"')
+        if not _name_is_credential(name) or not _is_value(body):
+            continue
+        out.append(CredentialHit("session_cookie", KIND_LABELS["session_cookie"],
+                                 f"Cookie: {name[:40]}=***"))
+        if len(out) >= MAX_COOKIE_HITS:
+            break
+    return out
+
+
+def _header_hits(blob: str) -> list[CredentialHit]:
+    """请求头原文：设备没有独立凭据列时，从这里解析出 Authorization / Cookie /
+    令牌头。``Set-Cookie`` 是服务端下发的，不是客户端出示的凭据，跳过。
+    """
+    out: list[CredentialHit] = []
+    for line in _HEADER_SPLIT.split(blob or ""):
+        name, sep, value = line.partition(":")
+        if not sep:
+            continue
+        key = name.strip().lower()
+        body = value.strip()
+        if not body:
+            continue
+        if key in {"authorization", "proxy-authorization"}:
+            out.extend(_authorization_hits(body, carrier=name.strip()[:40]))
+        elif key == "cookie":
+            out.extend(_cookie_hits(body))
+        elif key == "set-cookie":
+            continue
+        elif _name_is_credential(key) and _is_value(body):
+            out.append(CredentialHit("token_header", KIND_LABELS["token_header"],
+                                     f"Header {name.strip()[:40]}: ***"))
+    return out
+
+
+def _param_hits(query: str) -> list[CredentialHit]:
+    """查询串里的令牌参数：``?token=`` / ``?access_token=`` / ``?jwt=``。
+
+    只判参数名与值长度，**不返回参数值**；``password=`` 不在特征词里（那是
+    登录尝试，不是凭据重放）。
+    """
+    out: list[CredentialHit] = []
+    for pair in (query or "").split("&"):
+        name, sep, raw = pair.partition("=")
+        if not sep:
+            continue
+        name = unquote(name.strip())
+        body = unquote(raw.strip())
+        if not _name_is_credential(name) or not _is_value(body):
+            continue
+        out.append(CredentialHit("token_param", KIND_LABELS["token_param"],
+                                 f"Query {name[:40]}=***"))
+    return out
+
+
+def _query_of(url: str, query: str) -> str:
+    """把 URL 自带的查询串与独立 query 列合并（与 url_payload.join_url 同口径）。"""
+    text = (url or "").strip()
+    own = text.split("?", 1)[1].split("#", 1)[0] if "?" in text else ""
+    extra = (query or "").strip().lstrip("?")
+    if own and extra:
+        return f"{own}&{extra}"
+    return own or extra
+
+
+def scan(fields: dict[str, Any] | None) -> list[CredentialHit]:
+    """扫一条日志的凭据载体，返回命中（最多 5 条，**全部已脱敏**）。
+
+    ``fields`` 用平台契约字段名（由 ``patrol.FIELD_ALIASES`` 归一后传入）：
+    ``authorization`` / ``cookie`` / ``headers`` / ``token`` / ``query`` / ``url``。
+    本模块不认设备列名、不读整条原始日志——只判请求凭据，不翻报文正文。
+
+    判定顺序即证据优先级：Authorization → 请求头原文 → 设备令牌列 →
+    URL 令牌参数 → Cookie → 兜底 JWT。同 ``(kind, carrier)`` 只记一次。
+    """
+    values = {key: _text(value) for key, value in (fields or {}).items()}
+    auth = values.get("authorization", "")
+    cookie = values.get("cookie", "")
+    headers = values.get("headers", "")
+    token = values.get("token", "")
+    url = values.get("url", "")
+    query = _query_of(url, values.get("query", ""))
+    if not any((auth, cookie, headers, token, query)):
+        return []
+
+    hits: list[CredentialHit] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add(items: list[CredentialHit]) -> None:
+        for hit in items:
+            if len(hits) >= MAX_HITS:
+                return
+            key = (hit.kind, hit.carrier)
+            if key in seen:
+                continue
+            seen.add(key)
+            hits.append(hit)
+
+    if auth:
+        add(_authorization_hits(auth))
+    if headers:
+        add(_header_hits(headers))
+    if token:
+        if _jwt_in(token):
+            add([CredentialHit("jwt", KIND_LABELS["jwt"], "Field token: ***（JWT）")])
+        elif _is_value(token):
+            add([CredentialHit("token_field", KIND_LABELS["token_field"],
+                               "Field token: ***")])
+    if query:
+        add(_param_hits(query))
+    if cookie:
+        add(_cookie_hits(cookie))
+    # 兜底 JWT：凭据藏在别的列（如 headers 里的自定义头）时也要抓到。
+    # 先做便宜的子串判断再上正则，避免每条日志都跑一遍三段匹配。
+    if not any(h.kind == "jwt" for h in hits):
+        for text in (auth, headers, token, query, cookie):
+            if text and _jwt_in(text):
+                add([CredentialHit("jwt", KIND_LABELS["jwt"], "JWT ***")])
+                break
+    return hits

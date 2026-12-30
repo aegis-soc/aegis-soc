@@ -89,13 +89,18 @@ DEFAULT_OPTIONAL: dict[str, list[str]] = {
     # 列名不叫 url（如 request_uri）时，在字段映射里指到 url。
     "ips": ["direction", "rule_id", "dst_ip", "dst_port", "dst_domain", "protocol",
             "src_port", "url", "method", "query", "status_code", "content_type",
-            "in_bytes", "out_bytes", "device_id", "site_id"],
+            "in_bytes", "out_bytes", "device_id", "site_id",
+            # 凭据盗用（credential_replay）：设备给了才判得了，不给只是少一条线索
+            "authorization", "cookie", "headers", "token"],
     # WAF：方向与协议价值低（天生 inbound/http），会话与请求 ID 才是关联关键。
     # dst_domain 是 waf_observed「多域名」维度的唯一来源：一台 WAF 后面挂多个
     # 站点时，同一个源打多个 Host 才是「多站点探测」的形状。
     "waf": ["session_id", "rule_id", "method", "query", "status_code", "xff_raw",
             "dst_ip", "dst_port", "dst_domain", "protocol", "in_bytes", "out_bytes",
-            "content_type", "src_port", "device_id", "site_id"],
+            "content_type", "src_port", "device_id", "site_id",
+            # 凭据盗用：WAF 是最常带 Authorization/Cookie 的源。设备列名不同
+            # （http_cookie / request_header）时在 field_mapping 里指过来。
+            "authorization", "cookie", "headers", "token"],
     # 零信任：关联主战场——会话、认证结果、分配地址、授权资源全在这里。
     # 这里只放**契约字段名**，设备真实列名（如 ``employee_name``）由
     # ``field_mapping`` 吸收——换环境只改映射，不动这份清单。曾经把设备列名
@@ -109,7 +114,9 @@ DEFAULT_OPTIONAL: dict[str, list[str]] = {
     # url 同 IPS：给了才判得了载荷，不给只是少一条线索。
     "nta": ["direction", "session_id", "protocol", "dst_ip", "dst_port",
             "src_port", "url", "query", "in_bytes", "out_bytes", "status_code",
-            "method", "app_protocol", "duration", "device_id"],
+            "method", "app_protocol", "duration", "device_id",
+            # 凭据盗用：态感/全流量同样会还原 HTTP 头，给了就判
+            "authorization", "cookie", "headers", "token"],
 }
 
 DEFAULT_STREAMS: list[dict[str, Any]] = [
@@ -209,6 +216,12 @@ ROLE_LABELS: dict[str, str] = {
     "dst_port": "目标端口——多端口探测（复核字段）",
     "out_bytes": "响应字节——数据量偏离基线（复核字段）",
     "content_type": "内容类型——上传与 API 探测（复核字段）",
+    # ---- 凭据载体（2026-12-30）：凭据盗用规则 credential_replay 的原料 ----
+    # 四列都只用于判定，**值不落库**：证据只写「载体名 + 类型 + ***」。
+    "authorization": "Authorization头——凭据盗用判定（Basic/Bearer/Digest/JWT）；值只判定不落库（复核字段）",
+    "cookie": "Cookie头——会话凭据盗用判定；只认身份/会话类Cookie，分析类不算，值脱敏（复核字段）",
+    "headers": "请求头原文——设备没有独立凭据列时从这里解析Authorization/Cookie/令牌头（复核字段）",
+    "token": "令牌列——设备单列的token/access_token/api_key/jwt（复核字段）",
     # ---- 关联字段（2026-12-13，集团标准 v1.1）----
     "session_id": "会话/请求ID——关联分析第一优先线索；缺了只能按 IP+时间窗模糊关联并标待确认",
     "auth_result": "认证结果——登录爆破的正解（现状用 WAF 对登录页 REJECT 次数代判）",
@@ -575,6 +588,9 @@ DEFAULT_RULE_POLICY: dict[str, dict[str, int]] = {
     "web_attack_payload": {"enabled": 1},
     "webshell_access": {"enabled": 1},
     "nemesiis_exploit": {"enabled": 1},
+    # 凭据盗用：hits=1（单条即判）、severity=5（命中后严重度提到「严重」）。
+    # 现场若正常用户被 WAF 误拦且都带会话 Cookie，调高 hits 压噪，或整条关掉。
+    "credential_replay": {"enabled": 1, "hits": 1, "severity": 5},
     "slow_scan": {"enabled": 1, "hits": 200, "rounds": 24},
     "slow_bruteforce": {"enabled": 1, "rejects": 15},
     "persistent_source": {"enabled": 1, "rounds": 48, "hits": 100},
@@ -608,6 +624,9 @@ RULE_DIM_LIMITS: dict[tuple[str, str], tuple[int, int]] = {
     ("persistent_source", "rounds"): (2, 288),
     ("persistent_source", "hits"): (10, 100000),
     ("ip_multi_account", "accounts"): (2, 100),
+    ("credential_replay", "hits"): (1, 1000),
+    # 严重度档位与平台 1–5 口径一致（5=严重 → 告警 risk=critical）
+    ("credential_replay", "severity"): (1, 5),
     ("acct_multi_ip", "ips"): (2, 50),
     ("acct_multi_ua", "uas"): (2, 50),
     ("acct_auth_burst", "hits"): (2, 1000),
@@ -734,8 +753,14 @@ def normalize_streams(raw: Any) -> list[dict[str, Any]]:
         # 复核字段：老配置里没有这个键 → 按源补默认（不迁移，读时补齐）；
         # 显式给 [] 视为「用户清空过」，不回填——否则关掉某一列，下次保存又
         # 被默认值加回来，永远关不掉。
+        # 上限取 32 而不是 _string_list 的默认 16：请求列预算就是 32
+        # （patrol._request_fields），清单长度不该比预算还小。原来卡在 16 时
+        # IPS 默认清单正好 16 项，**再加任何一列都会在保存时被静默截掉**
+        # （2026-12-30 加凭据四列即触发：局部更新只改 value_mapping，
+        # 复核字段却少了 4 项，规则从此空转且不报错）。超出预算的列由
+        # _request_fields 按 OPTIONAL_PRIORITY 显式排队丢弃，不在这里暗截。
         if "optional_fields" in item:
-            optional = _string_list(item.get("optional_fields"))
+            optional = _string_list(item.get("optional_fields"), limit=32)
         else:
             optional = list(DEFAULT_OPTIONAL.get(code, []))
         optional = [f for f in optional if f not in required]

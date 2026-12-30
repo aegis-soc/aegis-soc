@@ -30,9 +30,16 @@ MCP 一次查询最多稳定取回 32 列（`_request_fields` 的硬预算），
 | 档 | 含义 | 字段 | 处理 |
 |---|---|---|---|
 | **A 判定/关联必需** | 缺了规则写不出来或关联做不成 | `ts` `src_ip` `action` `severity` `rule_id` `url`/`dst_ip` `session_id` `auth_result` `event_outcome` `username` | 进 `required_fields` 或 optional 最高优先，预算先保 |
-| **B 行为判定增强** | 决定"哪一类"规则能写 | `method` `query` `status_code` `dst_port` `src_port` `protocol` `direction` `in_bytes` `out_bytes` `content_type` `ua_raw` | optional，按优先级排队 |
+| **B 行为判定增强** | 决定"哪一类"规则能写 | `method` `query` `status_code` `dst_port` `src_port` `protocol` `direction` `in_bytes` `out_bytes` `content_type` `ua_raw` `authorization` `cookie` `headers` `token` | optional，按优先级排队 |
 | **C 只查证不判定** | 提升研判质量、压误报 | `duration` `device_id` `site_id` `client_type` `assigned_ip` `resource` `app_protocol` `http_host` `user_id` `user_type` | optional 末位，超预算先丢 |
-| **D 刻意不进平台** | 平台不是存储 | `raw_message`（原文）、`cookie`/`token`/请求体、非攻击类全量访问行 | 只留 `graylog_msg_id`，需要时回 Graylog 看原文 |
+| **D 刻意不进平台** | 平台不是存储 | `raw_message`（原文）、请求体、非攻击类全量访问行；**凭据值**（`cookie`/`token`/`authorization` 的原文） | 只留 `graylog_msg_id`，需要时回 Graylog 看原文 |
+
+> **2026-12-30 修订（凭据四列）**：`authorization` / `cookie` / `headers` / `token`
+> 从 D 档移到 B 档——「凭据盗用攻击」规则（`credential_replay`）必须看到它们才判得了
+> 「已拦截的攻击请求还带着盗来的凭据」。**但 D 档的原则没变：平台不存凭据值**。
+> 这四列只请求、只判定，`credential_probe` 输出的证据只有「载体名 + 类型 + `***`」，
+> 原文不落库、不进告警/飞书、不外发 AI（含 `full` 档）。要核对原文仍回 Graylog。
+> 零信任（访问类）不请求这四列：每条正常访问都带 Cookie，按 IP 判必然误伤。
 
 `raw_message` 这条要说清：**不取全文不等于不能举证**。平台每条候选都带 `graylog_msg_id`，点开就回跳 Graylog 原文（含脱敏前底稿，按集团 §7 的 M-01…M-06 在采集端脱敏）。把 10KB 原文塞进每次查询，只会挤掉两列真正能判的字段。
 

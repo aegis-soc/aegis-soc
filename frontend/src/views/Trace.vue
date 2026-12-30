@@ -703,7 +703,7 @@ const RULE_TYPE = {
   scan_dir_bruteforce: 'warning', scan_db_panel: 'warning',
   auth_redirect_scan: 'warning',
   web_attack_payload: 'danger', webshell_access: 'danger',
-  nemesiis_exploit: 'danger',
+  nemesiis_exploit: 'danger', credential_replay: 'danger',
 }
 
 const config = ref(null)

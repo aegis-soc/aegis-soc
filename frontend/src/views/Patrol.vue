@@ -1416,6 +1416,11 @@ const RULE_POLICY = [
   { key: 'web_attack_payload', group: 'ip', dims: [] },
   { key: 'webshell_access', group: 'ip', dims: [] },
   { key: 'nemesiis_exploit', group: 'ip', dims: [] },
+  // 凭据盗用：hits=已拦截且带凭据的条数（默认单条即判）；severity=命中后提升到的严重度
+  { key: 'credential_replay', group: 'ip', dims: [
+    { key: 'hits', min: 1, max: 1000, def: 1 },
+    { key: 'severity', min: 1, max: 5, def: 5 },
+  ] },
   { key: 'slow_scan', group: 'ip', dims: [
     { key: 'hits', min: 10, max: 100000, def: 200 },
     { key: 'rounds', min: 2, max: 288, def: 24 },
@@ -1452,6 +1457,7 @@ const DIM_LABEL_KEYS = {
   accounts: 'patrol.cfg.policy.dim.accounts',
   ips: 'patrol.cfg.policy.dim.ips',
   uas: 'patrol.cfg.policy.dim.uas',
+  severity: 'patrol.cfg.policy.dim.severity',
 }
 // 同名维度在不同规则里的口径不同（次数 / 条数 / 24h 累计），单独给更准确的标签
 const DIM_LABEL_OVERRIDES = {
@@ -1464,6 +1470,7 @@ const DIM_LABEL_OVERRIDES = {
   'acct_multi_ip.ips': 'patrol.cfg.policy.label.srcIps',
   'acct_multi_ua.uas': 'patrol.cfg.policy.label.uas',
   'ip_multi_account.accounts': 'patrol.cfg.policy.label.accounts',
+  'credential_replay.hits': 'patrol.cfg.policy.label.credentialBlocked',
 }
 function defaultThresholds() {
   const out = {}
@@ -1655,7 +1662,7 @@ const RULE_TYPE = {
   scan_dir_bruteforce: 'warning', scan_db_panel: 'warning',
   auth_redirect_scan: 'warning',
   web_attack_payload: 'danger', webshell_access: 'danger',
-  nemesiis_exploit: 'danger',
+  nemesiis_exploit: 'danger', credential_replay: 'danger',
 }
 // 文案与判定标签口径统一在 utils/patrolTags.js（报告页、AI 结果组件共用）
 function pick(namespace, value) { return pickLabel(namespace, value, t, te) }

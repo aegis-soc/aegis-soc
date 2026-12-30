@@ -220,7 +220,7 @@ Graylog 原始列 → ① field_mapping(平台字段→厂商列, 页面可配)
 
 > 设计要点：**数字枚举（如绿盟 IPS action 1/3/8）必须显式配置 value_mapping，不做启发式猜测**；时间列解析与巡检/LBA 同口径（ts → FIELD_ALIASES['timestamp'] 别名兜底），避免列名出入导致全部记录兜底成当前时间。
 
-**L1 规则表（19 条 IP 规则 + 4 条账号规则，`RULES` / `ACCOUNT_RULES`）**：
+**L1 规则表（21 条 IP 规则 + 4 条账号规则，`RULES` / `ACCOUNT_RULES`）**：
 
 | key | 名称 | 触发条件 |
 |---|---|---|
@@ -239,6 +239,8 @@ Graylog 原始列 → ① field_mapping(平台字段→厂商列, 页面可配)
 | auth_redirect_scan | 认证重定向扫描 | 告警类 `redirect_auth`（如 `ZTNA-AUTH`）同源不同 URL 路径 ≥ 6，不要求归类；任意路径下的 `favicon.ico` / `robots.txt` 对所有 URL 扫描规则统一不计（不进入类别、目录爆破、面板、WebShell、强特征与样本，仅 query 攻击特征照常判），不排除 `.js` / `.css` / `.png` |
 | web_attack_payload | URL 攻击载荷 | 参数含 sqli/xss/rce 载荷特征，**单条即判**（`url_payload.py`） |
 | webshell_access | WebShell 访问 | 请求已知后门文件名（`url_probe.webshell_of`），**单条即判**；泛名只认站点根 |
+| nemesiis_exploit | NemesIIS 漏洞利用（CVE-2026-142748） | URL 路径带 WinSxS 载具页 / VB 注入标记 / 三点或反斜杠穿越，**单条即判**，告警类与访问类三流共用（`url_exploit.py`） |
+| credential_replay | 凭据盗用攻击 | 告警类**已拦截**（block/ban/reject）日志里请求仍带身份凭据（Authorization Basic/Bearer/Digest、JWT、身份/会话 Cookie、token/api-key 头或 URL 参数），**单条即判**并把严重度提升到 5；证据只留载体名+类型+`***`，凭据原文不落库不外发（`credential_probe.py`） |
 | slow_scan / slow_bruteforce / persistent_source | 跨窗慢速 | 24h 累计条数/轮次、1h REJECT 累计（`patrol_ip_round`） |
 | ip_multi_account | 同源多账号 | 一个源 IP 对 ≥ 5 个账号发起访问（访问类唯一 IP 侧信号） |
 
@@ -246,7 +248,8 @@ Graylog 原始列 → ① field_mapping(平台字段→厂商列, 页面可配)
 
 **执行日志**：`patrol_run.steps`（JSON）按顺序记每一步（`{i, ms, phase, level, msg}`），
 `summary.rule_scan` 记每条规则的 `{scope, scanned, unit, hits, floor, floor_text, short, truncated}`，
-`summary.scan` 记 `{records, alert, access, with_url, with_url_alert, streams,
+`summary.scan` 记 `{records, alert, access, with_url, with_url_alert, auth_redirect,
+noise_redirect, blocked_alert, with_credential, streams,
 skipped{no_ip,proxy,non_public,whitelist}, window_seconds, per_stream_limit, streams_truncated}`。
 规则作用域由 `RULE_SCOPE` 映射（`stream:IPS` / `alert` / `with_url_alert` / `access` / `ledger`），
 所以「未扫到」（`scanned=0`）能区分「没取到列」与「日志干净」——这是解释「候选 0」的唯一依据。

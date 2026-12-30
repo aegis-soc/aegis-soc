@@ -314,12 +314,22 @@ Graylog 指定 `fields` 后**只回请求过的列**，所以不写进请求清�
 
 | 源 | 复核字段 |
 |---|---|
-| `ips` | `status_code` `method` `query` `dst_ip` `dst_port` `content_type` |
-| `waf` | 同上 + `out_bytes` |
-| `ztna` | `method` `query` `content_type` `dst_ip` `out_bytes`（`status_code` 已是必填） |
-| `nta` | `status_code` `method` `dst_ip` `dst_port` `out_bytes` |
+| `ips` | `status_code` `method` `query` `dst_ip` `dst_port` `content_type` + 凭据四列 |
+| `waf` | 同上 + `out_bytes` + 凭据四列 |
+| `ztna` | `method` `query` `content_type` `dst_ip` `out_bytes`（`status_code` 已是必填；**不请求凭据列**） |
+| `nta` | `status_code` `method` `dst_ip` `dst_port` `out_bytes` + 凭据四列 |
 
-**30 列预算的分配顺序**：必填 → 时间列 → 来源列 → 复核字段。反过来（先拼完
+> 完整清单以 `patrol_settings.DEFAULT_OPTIONAL` 为准（还含 `session_id` / `rule_id` /
+> `direction` / `protocol` / `src_port` / `in_bytes` / `device_id` / `site_id` 等）。
+> **凭据四列** = `authorization` `cookie` `headers` `token`（2026-12-30 新增），
+> 是「凭据盗用攻击」规则（`credential_replay`）的唯一原料：告警类日志已拦截
+> （block/ban/reject）且请求仍带 Authorization / JWT / 会话 Cookie / 令牌时单条即判、
+> 严重度提到 5。零信任是访问类，每条正常请求都带 Cookie，按 IP 判必然误伤，故不请求。
+> **老配置不会自动回填**（显式保存过的清单视为用户选择）：升级后要在日志源页把这四列
+> 加进复核字段或点「填入推荐值」，设备列名不同（`http_cookie` / `request_header`）做字段映射。
+
+**32 列预算的分配顺序**：必填 → 时间列 → 来源列 → 域名列 → 复核字段（内部按
+`patrol.OPTIONAL_PRIORITY` 排队：关联必需 → 行为判定 → 查证）。反过来（先拼完
 再截断）会把 `timestamp` 截掉，正是「时间窗静默失效且不报错」的来源。
 
 **刻意不收的泛名**：`status`、`bytes`、`method`、`query`（裸名）。这些名字在
@@ -333,8 +343,19 @@ Graylog 指定 `fields` 后**只回请求过的列**，所以不写进请求清�
 不能互相替代——同一个终端既可能跑浏览器也可能跑 `python-requests`。
 空 UA 返回空串而非 `other`：多数自动化工具干脆不发 UA，这本身就是证据。
 
-> 复核字段只做「可见」，不参与任何判定。判定要先看到真实填充率再写，
+> 复核字段**默认只做「可见」**，缺失不计入健康度。写新判定前要先看到真实填充率，
 > 否则就是给一个永远不响的规则表。
+> **例外**：已被规则引用的列参与判定——`url` / `query` 之于载荷与扫描规则、
+> `dst_ip` / `dst_port` / `dst_domain` 之于「铺开」形状规则、
+> `authorization` / `cookie` / `headers` / `token` 之于凭据盗用规则。
+> 它们仍按复核字段对待（不计缺失率），但**没请求就等于该规则整体空转**，
+> 所以巡检执行日志会专门报一行口径自检（如「已拦截告警 N 条，但一条都没取到凭据列」），
+> 把「我们没要」与「设备没有 / 真没攻击」区分开。
+>
+> **凭据列的脱敏纪律**：`authorization` / `cookie` / `headers` / `token` 的值只用于判定，
+> `credential_probe` 只输出「载体名 + 类型 + `***`」，凭据原文不落库、不进告警与飞书卡片、
+> 不外发给 AI（含 `full` 档）。「试取数据」的样本表按 `PROBE_SAMPLE_FIELDS` 白名单展示，
+> 不含这四列；只有管理员看的「服务端原始返回」摘要可能带原文，用于核对设备到底给没给。
 
 ### 3.7 值映射（厂商枚举 → 平台标准词表）
 

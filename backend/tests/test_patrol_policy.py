@@ -33,6 +33,8 @@ def test_rule_policy_defaults_cover_all_rules_and_match_constants():
         ("persistent_source", "rounds"): patrol.PERSIST_ROUNDS,
         ("persistent_source", "hits"): patrol.PERSIST_HITS,
         ("ip_multi_account", "accounts"): patrol.IP_MULTI_ACCOUNT_THRESHOLD,
+        ("credential_replay", "hits"): patrol.CREDENTIAL_REPLAY_HITS,
+        ("credential_replay", "severity"): patrol.CREDENTIAL_SEVERITY,
         ("acct_multi_ip", "ips"): patrol.ACCT_MULTI_IP_THRESHOLD,
         ("acct_multi_ua", "uas"): patrol.ACCT_MULTI_UA_THRESHOLD,
         ("acct_auth_burst", "hits"): patrol.ACCT_AUTH_BURST_THRESHOLD,

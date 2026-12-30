@@ -239,6 +239,7 @@ export default {
         accounts: '账号数',
         ips: '源 IP 数',
         uas: 'UA 数',
+        severity: '命中后严重度',
       },
       label: {
         rejectCount: 'REJECT 次数',
@@ -248,6 +249,7 @@ export default {
         srcIps: '不同源 IP 数',
         uas: '不同 UA 数',
         accounts: '不同账号数',
+        credentialBlocked: '拦截带凭据条数',
       },
     },
     thTargets: '目标 IP',

@@ -38,8 +38,9 @@ from app.database import utcnow
 from app.engines.validation import check_whitelist, validate_ioc
 from app.models import (AlertEvent, IocIndicator, PatrolCandidate, PatrolIpRound,
                         PatrolRuleWhitelist, PatrolRun)
-from app.services import (ip_verdict, patrol_ai, patrol_notify, patrol_settings,
-                          ua_probe, url_exploit, url_payload, url_probe)
+from app.services import (credential_probe, ip_verdict, patrol_ai, patrol_notify,
+                          patrol_settings, ua_probe, url_exploit, url_payload,
+                          url_probe)
 from app.services.mcp_client import McpError, McpHttpClient, mask_url, parse_tool_result
 from app.services.patrol_settings import (PatrolConfig, SOURCE_HINTS, DEFAULT_THRESHOLDS,
                                           mapping_steals_contract)
@@ -119,6 +120,27 @@ FIELD_ALIASES: dict[str, tuple[str, ...]] = {
         "sent_bytes", "out_bytes",
     ),
     "content_type": ("content_type", "mime_type", "cs_content_type"),
+    # ---- 凭据载体（2026-12-30）：凭据盗用规则 credential_replay 的唯一原料 ----
+    # 只收「明确指向请求凭据」的列名，泛名（value / data / auth）不收：错认一列
+    # 就会把业务字段当凭据，把普通拦截升级成严重告警。裸 headers / header 放末位
+    # 兜底——设备没有独立凭据列时，整段请求头原文里也能解析出 Authorization。
+    # **值只用于判定与脱敏证据**：credential_probe 不返回凭据原文，平台不留副本。
+    "authorization": (
+        "authorization", "http_authorization", "request_authorization",
+        "authorization_header", "auth_header", "proxy_authorization",
+    ),
+    "cookie": (
+        "cookie", "http_cookie", "request_cookie", "req_cookie", "cookies",
+        "cookie_raw", "http_cookie_raw",
+    ),
+    "headers": (
+        "request_header", "request_headers", "http_header", "http_headers",
+        "req_header", "req_headers", "headers_raw", "raw_header", "headers", "header",
+    ),
+    "token": (
+        "token", "access_token", "auth_token", "x_auth_token", "x_access_token",
+        "id_token", "api_key", "apikey", "jwt",
+    ),
     # ---- 集团标准 v1.1 对齐（2026-12-13）：语义唯一的名字才收 ----
     # 取舍见 docs/log-standard-align.md：这 14 个字段是标准里我们真缺的，
     # 名字取「集团字段名 + 常见厂商叫法」，泛名（result / type / host）一律不进，
@@ -201,7 +223,10 @@ OPTIONAL_PRIORITY: tuple[str, ...] = (
     # ② 行为判定：决定能不能写参数级 / 横向 / 外联规则
     # dst_domain 进这一档是因为 ips_observed 的多域名维度要读它——丢了这一列，
     # 「一个源打了多个站点」这条形状就判不出来。
+    # 凭据四列同理：credential_replay 只能从它们判「拦截日志里带着盗来的凭据」，
+    # 丢了就整条规则空转（与 dst_domain 一样是「功能整体失效」，不是少条线索）。
     "dst_ip", "dst_port", "dst_domain", "src_port", "protocol", "method", "query",
+    "authorization", "cookie", "token", "headers",
     "status_code", "in_bytes", "out_bytes", "content_type",
     # ③ 只查证：提升研判质量，丢了不影响判定
     "app_protocol", "duration", "device_id", "site_id", "client_type",
@@ -281,6 +306,11 @@ RULES: dict[str, tuple[str, int, str]] = {
     # 与上面两条 URL 规则不同，这条**同时扫访问类**（零信任全量日志同样
     # 看得到利用请求）——见 build_candidates 里早退之前的那段判定。
     "nemesiis_exploit": ("NemesIIS 漏洞利用（CVE-2026-142748）", 5, "URL 路径带 WinSxS/aspnet_webadmin 载具页、VB 注入标记（#ExternalSource / Shared Sub New）、三点穿越或反斜杠穿越，单条即判。匹配 WAF / IPS / 零信任三流"),
+    # 凭据盗用：与上面三条「单条即判」同档，但判的不是载荷而是**身份**。
+    # 匿名扫描器没有凭据；一条已被 WAF/IPS/态感拦下的攻击请求还挂着
+    # Authorization: Basic/Bearer、JWT、会话 Cookie 或 token=，最合理的解释是
+    # 攻击者拿着盗来的凭据在打。处置不只是封 IP，还要吊销凭据/改口令/踢会话。
+    "credential_replay": ("凭据盗用攻击", 5, "告警类产品（WAF / IPS / 态势感知）已拦截（block/ban/reject）的日志里，请求仍带着身份凭据——Authorization: Basic/Bearer/Digest、JWT、身份/会话类 Cookie、token/api-key 请求头或 URL 参数。单条即判，命中后严重度提升到 5（严重）。前提是数据源复核字段请求了 authorization / cookie / headers / token 列（列名不同做字段映射）；只认已拦截的告警类日志，访问类与放行/仅记录不计；分析类 Cookie、Set-Cookie、CSRF 令牌不算凭据；凭据原文一律脱敏，不落库、不外发、不进通知"),
     # 跨窗规则：单窗永远不达标，靠 patrol_ip_round 的 1h/24h 累计才看得见。
     # 这三条是「慢速攻击」的唯一出口——把攻击速率压到每窗 4 条即可躲过全部单窗阈值。
     "slow_scan": ("慢速扫描（跨窗）", 5, "24 小时内在多个窗口持续低频命中，累计条数超阈值"),
@@ -335,6 +365,9 @@ RULE_SCOPE: dict[str, tuple[str, str]] = {
     "web_attack_payload": ("with_url_alert", "带 URL 的告警日志"),
     # 唯一一条吃访问类的 URL 规则：零信任全量日志里也有利用请求
     "nemesiis_exploit": ("with_url", "带 URL 的日志（含访问类）"),
+    # 凭据盗用：原料是「已拦截 + 取到凭据列」的告警日志。两个数分开记，
+    # 「拦截 120 条但凭据列 0 条」才能被读成「没请求那几列」而不是「没人盗凭据」。
+    "credential_replay": ("with_credential", "带凭据列的已拦截告警日志"),
     # 跨窗规则的原料是每轮留痕（IP 快照），不是日志条数——量纲不同，单位单列
     "slow_scan": ("ledger", "24h 留痕 IP"),
     "slow_bruteforce": ("ledger", "24h 留痕 IP"),
@@ -346,6 +379,16 @@ ACCOUNT_SCOPE_LABEL = "访问类日志"
 HIGH_FREQ_THRESHOLD = 50   # 同一 IP 在本窗口内的日志条数
 WAF_REJECT_THRESHOLD = 5   # 同一 IP 窗口内 WAF REJECT 次数
 BRUTE_LOGIN_THRESHOLD = 10 # 同一 IP 窗口内登录页 REJECT 次数
+# ---- 凭据盗用（credential_replay）：单条即判 + 严重度提升 ----
+# 门槛默认 1：一条「已拦截且带身份凭据」的告警就够——凭据不是形状，不需要铺开。
+# 现场若发现大量正常用户被 WAF 误拦且都带会话 Cookie，把 hits 调高即可压噪。
+CREDENTIAL_REPLAY_HITS = 1
+# 命中后候选严重度提升到的档位（5=严重 → 通知/告警页 risk=critical）。
+# 取 max 而不是覆盖：设备本来就报 critical 时不该被降下来。
+CREDENTIAL_SEVERITY = 5
+# 「已拦截」的标准动作：与 ACTION_VOCABULARY 同口径，厂商数字枚举先经
+# value_mapping / classify_action 翻译。observe/pass/audit/unknown 不算拦截。
+INTERCEPT_ACTIONS = frozenset({"ban", "block", "reject"})
 # 单条规则留几条 REJECT 样本（url → 目标）。多了页面也不是给人看的，样本
 # 只用于值班员判断「打的是不是同一处、要不要封」。
 REJECT_SAMPLE_LIMIT = 6
@@ -474,6 +517,8 @@ RULE_THRESHOLDS: dict[str, str] = {
     "web_attack_payload": "命中 1 条载荷特征即算",
     "webshell_access": "请求 1 个别名为已知后门的文件即算",
     "nemesiis_exploit": "命中 1 条 CVE-2026-142748 特征即算",
+    "credential_replay": (f"已拦截告警带凭据 ≥{CREDENTIAL_REPLAY_HITS} 条即算，"
+                          f"严重度提升到 {CREDENTIAL_SEVERITY}"),
     "slow_scan": f"24h 累计 ≥{SLOW_SCAN_HITS} 条且 ≥{SLOW_SCAN_ROUNDS} 轮",
     "slow_bruteforce": f"1h 内 REJECT 累计 ≥{SLOW_BF_REJECTS_1H}",
     "persistent_source": f"24h 出现 ≥{PERSIST_ROUNDS} 轮且 ≥{PERSIST_HITS} 条",
@@ -578,6 +623,9 @@ def _rule_threshold_text(key: str,
                 f"≥{_rule_dim(key, 'hits', thresholds)} 条")
     if key == "ip_multi_account":
         return f"同 IP 访问 ≥{_rule_dim(key, 'accounts', thresholds)} 个账号"
+    if key == "credential_replay":
+        return (f"已拦截告警带凭据 ≥{_rule_dim(key, 'hits', thresholds)} 条，"
+                f"严重度提升到 {_rule_dim(key, 'severity', thresholds)}")
     if key == "acct_multi_ip":
         return f"≥{_rule_dim(key, 'ips', thresholds)} 个源 IP"
     if key == "acct_multi_ua":
@@ -640,6 +688,13 @@ def empty_scan_stat() -> dict[str, Any]:
         "with_url_alert": 0,  # 其中告警类：URL 规则真正的原料
         # redirect_auth 告警日志条数（已排除忽略的静态路径）：认证重定向扫描的原料
         "auth_redirect": 0,
+        # 凭据盗用规则的原料，两个数必须分开：
+        # blocked_alert = 告警类里「已拦截」（block/ban/reject）的条数；
+        # with_credential = 其中真取到凭据列（authorization/cookie/headers/token
+        # 任一有值）的条数。前者有量后者为 0，说明数据源没请求那几列（或设备
+        # 根本不给），规则无从判起——与「没人盗凭据」是两回事。
+        "blocked_alert": 0,
+        "with_credential": 0,
         # 被忽略的认证重定向噪音日志（favicon.ico / robots.txt 自动 302）：
         # 不计入 alert / 高频 / 跨流，单列供核对「记录 N 条为何告警是 0」
         "noise_redirect": 0,
@@ -658,7 +713,8 @@ def _rule_scanned(scope: str, scan: dict[str, Any], ledger_ips: int) -> tuple[in
     """规则作用域的扫描量：(数量, 单位)。"""
     if scope.startswith("stream:"):
         return int(scan["streams"].get(scope.split(":", 1)[1], 0)), "条"
-    if scope in {"alert", "access", "with_url", "with_url_alert", "auth_redirect"}:
+    if scope in {"alert", "access", "with_url", "with_url_alert", "auth_redirect",
+                 "blocked_alert", "with_credential"}:
         return int(scan.get(scope, 0)), "条"
     if scope == "ledger":
         return ledger_ips, "个 IP"
@@ -686,6 +742,7 @@ RULE_FLOOR: dict[str, tuple[int, str]] = {
     "web_attack_payload": (1, "单条命中载荷特征即可"),
     "webshell_access": (1, "单条后门文件名即可"),
     "nemesiis_exploit": (1, "单条命中 NemesIIS 利用特征即可"),
+    "credential_replay": (CREDENTIAL_REPLAY_HITS, "单条已拦截且带身份凭据即可"),
     # 跨窗规则的原料是留痕 IP：一条都算，门槛在 24h 累计上
     "slow_scan": (1, "24h 累计判定，单 IP 即可"),
     "slow_bruteforce": (1, "1h REJECT 累计，单 IP 即可"),
@@ -728,6 +785,7 @@ def _rule_floor(key: str, thresholds: dict[str, dict[str, int]] | None = None
         "scan_db_panel": ("panels", "≥{n} 个面板产品"),
         "auth_redirect_scan": ("paths", "同源 ≥{n} 个不同 redirect_auth 路径"),
         "ip_multi_account": ("accounts", "同 IP ≥{n} 个账号"),
+        "credential_replay": ("hits", "同源已拦截且带凭据 ≥{n} 条"),
         "acct_multi_ip": ("ips", "≥{n} 个源 IP"),
         "acct_multi_ua": ("uas", "≥{n} 个 UA"),
         "acct_auth_burst": ("hits", "认证重定向 ≥{n} 次"),
@@ -1182,6 +1240,12 @@ class Candidate:
     payload_hits: list[Any] = field(default_factory=list)
     # CVE 专属利用特征命中（url_exploit.ExploitHit）：单条即判，同样去重留 10 条。
     exploit_hits: list[Any] = field(default_factory=list)
+    # 凭据盗用（credential_probe.CredentialHit）：只存**已脱敏**的载体与类型，
+    # 凭据原文不进这个对象（也就不会落库/进告警/外发）。按 (kind, carrier) 去重留 10 条。
+    credential_hits: list[Any] = field(default_factory=list)
+    # 「已拦截且带身份凭据」的告警条数：规则计数原料（一条日志最多计 1 次，
+    # 不随命中载体个数放大——一个请求挂 3 个 Cookie 仍是一次凭据盗用事件）。
+    credential_blocked: int = 0
     # WAF REJECT 证据（waf_reject / bruteforce_login 达阈值才成规则，循环里先攒）：
     # 原来只留一个「首次 URL」，设备没带 URL 就只剩「无样本」——值班员看不到打的
     # 是哪个 URL、落到哪台目标，没法判断该不该封。现在记去重 URL 数、去重目标数
@@ -1812,6 +1876,37 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
         if rule_name and len(candidate.samples) < 3 and rule_name not in candidate.samples:
             candidate.samples.append(rule_name[:80])
 
+        # 凭据盗用（credential_replay）：告警类 + **已拦截** + 请求带身份凭据。
+        # 这里只采集，判定与严重度提升放到循环后（与 waf_reject 同口径）。
+        # 访问类在上面已 continue——零信任每条正常请求都带 Cookie，按 IP 判必然
+        # 误伤整个办公出口；放行/仅记录的攻击也不在本规则口径内（用户要的是
+        # 「拦截日志里还带着凭据」这一种形状）。
+        if action in INTERCEPT_ACTIONS:
+            if scan is not None:
+                scan["blocked_alert"] += 1
+            cred_fields = {
+                "authorization": _first(record, FIELD_ALIASES["authorization"]),
+                "cookie": _first(record, FIELD_ALIASES["cookie"]),
+                "headers": _first(record, FIELD_ALIASES["headers"]),
+                "token": _first(record, FIELD_ALIASES["token"]),
+                "query": query_value,
+                "url": url_value,
+            }
+            # 「取到凭据列」与「识别出凭据」分开计：列有值但全是分析类 Cookie 时
+            # with_credential 有量、命中 0，那是规则口径，不是取数故障。
+            if scan is not None and any(cred_fields[k] for k in
+                                        ("authorization", "cookie", "headers", "token")):
+                scan["with_credential"] += 1
+            if _rule_enabled("credential_replay", thresholds):
+                cred_hits = credential_probe.scan(cred_fields)
+                if cred_hits:
+                    candidate.credential_blocked += 1
+                    for hit in cred_hits:
+                        if len(candidate.credential_hits) < 10 and all(
+                                (h.kind, h.carrier) != (hit.kind, hit.carrier)
+                                for h in candidate.credential_hits):
+                            candidate.credential_hits.append(hit)
+
         # 「有告警但没拦」的两条规则只做**采集**，判定放到循环后：单条可能是
         # 设备误报，必须看多目标 / 多端口 / 多域名 / 高频这四种形状才判。
         # IPS 低危（severity 1/2 = info/low）不计：设备自己都说不是事。
@@ -2008,6 +2103,21 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                 candidate.note("nemesiis_exploit", hit.evidence)
             if len(candidate.samples) < 3:
                 candidate.samples.append(candidate.exploit_hits[0].evidence[:80])
+        # 凭据盗用：已拦截 + 带身份凭据 → 单条即判，并把严重度提到「严重」。
+        # **提升必须写在留痕之前**：patrol_ip_round.severity 与跨窗补建都读它，
+        # 慢速盗用（每窗 1 条、单窗不达其它阈值）补建出来的候选同样要是严重档。
+        # 取 max 不覆盖：设备本来就报 critical 时不该被降下来。
+        if (_rule_enabled("credential_replay", thresholds)
+                and candidate.credential_blocked
+                >= _rule_dim("credential_replay", "hits", thresholds)):
+            candidate.rule_counts["credential_replay"] = candidate.credential_blocked
+            for hit in candidate.credential_hits:
+                candidate.note("credential_replay", hit.evidence, limit=4)
+            candidate.severity = max(
+                candidate.severity,
+                _rule_dim("credential_replay", "severity", thresholds))
+            if candidate.credential_hits and len(candidate.samples) < 3:
+                candidate.samples.append(candidate.credential_hits[0].evidence[:80])
         # 证据样本：命中的路径写进 samples，运营能直接看到扫了哪些文件
         if (candidate.scan_categories or candidate.scan_strong
                 or candidate.auth_redirect_paths) and len(candidate.samples) < 3:
@@ -3762,6 +3872,15 @@ def _run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system
                       "（NemesIIS 单条利用规则例外，它同时扫访问类）→ "
                       "告警类 0 条带 URL。要么告警流本轮没量，要么它的 url 映射"
                       "没指到设备真列（如 WAF 的 r_url）",
+                      phase="judge", level="warn")
+        # 凭据盗用规则的「命中 0」同样要能自证：拦截日志有量、凭据列却一条都没
+        # 取到，说明数据源没请求那几列（老配置的复核字段清单里没有它们），
+        # 不是「没人盗凭据」。不报这一行，页面只会显示「未扫到」，人无从下手。
+        if scan["blocked_alert"] and not scan["with_credential"]:
+            trace.add(f"口径自检：已拦截告警 {scan['blocked_alert']:,} 条，但一条都没取到凭据列"
+                      "（authorization / cookie / headers / token）——凭据盗用规则无从判起。"
+                      "去数据源页把这四列加进复核字段（或点「填入推荐值」）；设备列名不同"
+                      "（如 http_cookie / request_header）就在字段映射里指过来",
                       phase="judge", level="warn")
         if scan["skipped"]["proxy"] and scan["skipped"]["proxy"] >= max(1, scan["alert"]):
             trace.add(f"口径自检：{scan['skipped']['proxy']:,} 条记录的源 IP 落在私网/保留段"

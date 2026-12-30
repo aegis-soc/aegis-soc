@@ -143,7 +143,7 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 + 0.01s [config] 配置：3 个数据源 · 模式 dry-run · 单轮上限 500 条 · 阈值 IPS 3/4/3/8 · WAF 3/4/3/8
 + 0.01s [fetch ] 数据源 IPS：取回 8 条 · 0 ms
 + 0.01s [clip  ] 区间裁剪：13 条全部落在新增区间
-+ 0.01s [judge ] 开始规则判定：22 条 IP 规则 + 4 条账号规则，送入 13 条日志
++ 0.01s [judge ] 开始规则判定：21 条 IP 规则 + 4 条账号规则，送入 13 条日志
 + 0.03s [judge ] 判定完成：2 个候选 IP / 0 个异常账号；窗口 5.0 分钟 · 告警类 10 条 · 访问类 3 条 · 带 URL（告警/访问）10/13 条 · 跳过 0 条
 + 0.03s [judge ] 口径自检：3 条规则本轮原料未达门槛，命中 0 属预期，不代表日志干净 · 高频访问 10 条（同源 ≥50 条）；WAF 拒绝高频 5 条（同源 ≥5 次 REJECT）；登录爆破 5 条（同源登录页 REJECT ≥10 次）
 + 0.03s [rule  ] 命中 IPS 告警未阻断（多点/高频）：1 个 IP
@@ -163,6 +163,7 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 | `alert` | `high_freq` / `multi_stream` / `intel_hit` | 告警类合计（IPS+WAF+态感） |
 | `with_url_alert` | 四条 `scan_*` / `webshell_access` / `web_attack_payload` | 告警类里**带 url 或 query** 的条数 |
 | `with_url` | `nemesiis_exploit` | **全部**带 url 或 query 的条数（告警类 + 访问类） |
+| `with_credential` | `credential_replay` | 告警类里**已拦截**（block/ban/reject）且**取到凭据列**（`authorization`/`cookie`/`headers`/`token` 任一有值）的条数 |
 | `access` | `ip_multi_account` + 四条账号规则 | 访问类条数 |
 | `ledger` | `slow_scan` / `slow_bruteforce` / `persistent_source` | 本轮留痕 IP 数（单位「个 IP」，不是日志条数） |
 
@@ -298,6 +299,7 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 | `web_attack_payload` | URL 攻击载荷 | 参数里出现 SQL 注入 / XSS / 命令执行等载荷特征，**单条即判** | 5 |
 | `webshell_access` | WebShell 访问 | 请求已知后门文件名（`shell.php` / `cmd.jsp` / `c99.php` / 根目录 `1.php`…），**单条即判** | 5 |
 | `nemesiis_exploit` | NemesIIS 漏洞利用（CVE-2026-142748） | URL 路径带 WinSxS 载具页 / VB 注入标记 / 三点穿越 / 反斜杠穿越，**单条即判**，WAF / IPS / 零信任三流共用 | 5 |
+| `credential_replay` | 凭据盗用攻击 | 告警类（WAF / IPS / 态感）**已拦截**（`block`/`ban`/`reject`）的日志里，请求仍带身份凭据：`Authorization: Basic/Bearer/Digest`、JWT、身份/会话类 Cookie、`token`/`api-key` 头或 URL 参数。**单条即判**，命中后严重度提升到 **5（严重）**；凭据原文一律脱敏 | 5 |
 
 字段名通过 `FIELD_ALIASES`（`backend/app/services/patrol.py`）匹配，例如源 IP 依次尝试
 `src_ip / source_ip / client_ip / remote_addr / srcaddr / attacker_ip / sip / ip`。
@@ -318,7 +320,7 @@ IPS 的 `observe` / `audit`、WAF 的 `pass` / `observe` 本来就会落在误�
 | 本窗口条数 | `hits = 8` | 高频持续打（单点但很凶） |
 
 阈值在**「日志巡检 → 巡检设置 → 规则开关与阈值」**里调（`patrol_setting.thresholds`，
-JSON 覆盖全部 20 条 IP 规则 + 4 条账号规则：每条规则 `enabled` 独立开关 + 可调维度，
+JSON 覆盖全部 21 条 IP 规则 + 4 条账号规则：每条规则 `enabled` 独立开关 + 可调维度，
 形状两条即 `targets/ports/domains/hits|urls`；`DEFAULT_RULE_POLICY` / `DEFAULT_THRESHOLDS`
 （`patrol_settings.py`）只是出厂默认，与 `patrol.py` 常量一致）。关闭某条规则只停该条
 （不产生候选、不计账号异常、不参与跨窗补建），规则相互独立。旧配置只有形状两条时读取自动
@@ -528,6 +530,72 @@ IIS + classic ASP.NET 的未授权 RCE（CVSS 9.8，2026-12 已公开 PoC、列�
 
 **诚实边界**：这是 URL 特征命中，不是漏洞确认。命中只说明请求形状就是 NemesIIS
 利用，是否成功要看响应码与后续 WebShell 行为。
+
+## 4.6 凭据盗用攻击（`credential_replay`，单条即判 + 严重度提升）
+
+**判据**：告警类产品（WAF / IPS / 态势感知）的日志，动作是**已拦截**
+（标准词表 `block` / `ban` / `reject`），而这条被拦下的请求里还带着**身份凭据**：
+
+| 载体 | 契约字段（别名池） | 命中类型 |
+|---|---|---|
+| `Authorization: Basic …` | `authorization`（`http_authorization` / `auth_header` / `proxy_authorization`…） | `authorization_basic` |
+| `Authorization: Bearer …` / `Digest` / 其它方案 | 同上 | `authorization_bearer` / `authorization_digest` / `authorization_other` |
+| JWT（`eyJ….eyJ….sig`，三段 base64url） | 任意凭据列 / `headers` / URL 参数 | `jwt` |
+| 身份/会话类 Cookie（`JSESSIONID` / `PHPSESSID` / `session` / `connect.sid` / `remember_me` / `token`…） | `cookie`（`http_cookie` / `request_cookie`…） | `session_cookie` |
+| 令牌请求头（`X-Auth-Token` / `X-Api-Key` / `Authentication`…） | `headers`（`request_header` / `http_headers`…） | `token_header` |
+| 设备单列的令牌 | `token`（`access_token` / `auth_token` / `api_key` / `jwt`…） | `token_field` |
+| URL 令牌参数（`?token=` / `?access_token=` / `?jwt=`） | `url` + `query` | `token_param` |
+
+命中即进候选（默认门槛 `hits = 1`），并把候选严重度提升到 **5（严重）**——
+通知与告警页据此判 `risk = critical`。提升取 `max`，设备本来就报 critical 时不会被降下来；
+提升发生在**留痕之前**，所以 `patrol_ip_round.severity` 与跨窗补建出来的慢速候选同样是严重档。
+
+**为什么单条即判**：匿名扫描器没有凭据；正常业务被 WAF 拦下的概率本来就低。
+一条**已经被拦下**的攻击请求还挂着 `Authorization: Basic` / 会话 Cookie，最合理的
+解释是攻击者手里有一份盗来的凭据（撞库 / 钓鱼 / 拖库 / 会话劫持所得）正在继续打。
+处置因此不只是封 IP，还要**吊销那份凭据、改口令、踢会话**——封 IP 对盗用者往往
+无效（代理池 / 移动网络），凭据本身才是根。
+
+**不算凭据的几种情况**（有测试兜着，避免「凡是有 Cookie 就严重」）：
+
+- 分析类 / 偏好类 Cookie：`_ga`、`Hm_lvt_*`、`theme`、`lang`；
+- `Set-Cookie`：服务端下发的，不是客户端出示的凭据；
+- CSRF / XSRF 令牌：每会话一次性防伪标记，泄露它不等于泄露身份；
+- 口令参数 `password=`：那是登录尝试（爆破），不是凭据重放；
+- 短值与占位符：`sid=1`、`JSESSIONID=deleted`、`-` / `null`（Cookie/令牌值要求 ≥8 字符）；
+- 名字词边界：`sidebar` 不会被 `sid` 误命中。
+
+**口径边界**：只吃**告警类 + 已拦截**。访问类（零信任全量日志）每条正常请求都带
+Cookie，按 IP 判必然误伤整个办公出口；放行 / 仅记录（`pass` / `observe` / `audit`）
+的攻击不在本规则口径内，由 `waf_observed` / `ips_observed` 等规则按形状判。
+动作必须先经 `value_mapping` / 关键词启发翻成标准词表——设备给数字枚举而没配映射时
+`action = unknown`，本规则不会触发（与 `waf_reject` 同一依赖）。
+
+**脱敏纪律（硬约束）**：`app/services/credential_probe.py` **只输出载体名 + 类型 + `***`**，
+任何函数都不返回凭据值本身。因此候选证据、`samples`、落库 JSON、告警记录、飞书卡片、
+AI 外发（**含 `full` 档**）里都不可能出现 Authorization / Cookie / token 原文。
+需要核对原文时回 Graylog 看那条消息，平台不留副本。
+
+**前提：数据源要请求这几列**。`authorization` / `cookie` / `headers` / `token` 已进
+IPS / WAF / NTA 的默认复核字段（`DEFAULT_OPTIONAL`）与 `OPTIONAL_PRIORITY` 第②档
+（行为判定）。**老配置的复核字段清单是用户保存过的，不会自动回填**——升级后要在
+「日志源」页把这四列加进复核字段（或点「填入推荐值」），设备列名不同（如 `http_cookie` /
+`request_header`）就在字段映射里指过来。没请求时的表现是可自证的：
+
+- 规则扫描量表里 `credential_replay` 显示「未扫到」（`with_credential = 0`）；
+- 执行流水多一行口径自检：「已拦截告警 N 条，但一条都没取到凭据列……」；
+- 数据源页「复核字段填充情况」里这几列恒为 0。
+
+`scan.blocked_alert`（已拦截告警条数）与 `scan.with_credential`（其中取到凭据列的条数）
+分开记，正是为了把「没请求列」与「没人盗凭据」区分开。
+
+**页面可调**：「巡检设置 → 规则开关与阈值」里 `credential_replay` 有两个维度——
+`hits`（已拦截且带凭据的条数门槛，默认 1，范围 1–1000）与 `severity`（命中后提升到的
+严重度，默认 5，范围 1–5）。现场若发现大量正常用户被 WAF 误拦且都带会话 Cookie，
+调高 `hits` 压噪，或整条关掉（只停这一条，其它规则照常）。
+
+**诚实边界**：这是特征命中，不是盗用确认。命中只说明「拦截日志里有身份凭据」，
+凭据是否真属他人、是否已泄露，要人工去 Graylog 核对原始请求与账号归属。
 
 ## 4.1 账号规则表（仅访问类）
 

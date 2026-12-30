@@ -93,6 +93,15 @@ DeviceID 与设备指纹、`.env` / `web.config` 等配置原文、数据库连�
 口径，审计字段追加 `candidates.ip` / `candidates.raw_paths` / `streams.error` /
 `account_findings`。
 
+**凭据盗用规则（`credential_replay`）的证据在采集阶段就已脱敏**：
+`app/services/credential_probe.py` 只输出「载体名 + 类型 + `***`」（如
+`Authorization: Basic ***（Basic 账号口令·凭据已脱敏）`、`Cookie: JSESSIONID=***`），
+**任何函数都不返回凭据值本身**。因此候选 `evidence` / `samples`、落库 JSON、告警记录、
+飞书卡片里都没有 Authorization / Cookie / token 原文；`summary` / `feature` 档只发
+规则 key/名称/次数（证据非路径形状，根本进不了 payload），**`full` 档即使把原始证据
+发出去也不会带出凭据原文**——这是上游脱敏，不是靠出口闸门兜底。
+平台不留凭据副本，要核对原文只能回 Graylog 看那条消息。
+
 ## 首页大盘摘要（`purpose=dashboard_summary`）
 
 首页「AI 大盘总结」只发**大盘聚合指标**（`backend/app/services/dashboard_ai.py` 的 `build_payload`）：
