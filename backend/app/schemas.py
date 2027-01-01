@@ -634,11 +634,15 @@ class PatrolConfigIn(BaseModel):
     # 通知：{enabled, feishu_url, min_would_block, max_items}。webhook 留空/掩码
     # 表示不修改，clear_feishu=True 才清空（与 token 同一套约定）。
     notify: dict[str, Any] | None = None
-    # 规则策略：{规则key: {enabled: 0/1, 维度: 数值}}。覆盖全部 IP/账号规则：
-    # enabled 为该规则独立开关（0=停用），其余维度为可调阈值（IPS/WAF 形状规则
-    # 为 targets/ports/domains/hits|urls，其余见 patrol_settings.DEFAULT_RULE_POLICY）。
-    # 不传保持原值，按规则深合并（只提交一条规则也成立，未提交维度保留原值）。
-    thresholds: dict[str, dict[str, int | bool]] | None = None
+    # 规则策略：{规则key: {enabled: 0/1, 维度: 数值, exclusions?: [{field,match,value}]}}。
+    # 覆盖全部 IP/账号规则：enabled 为该规则独立开关（0=停用），其余维度为可调阈值
+    # （IPS/WAF 形状规则为 targets/ports/domains/hits|urls，其余见
+    # patrol_settings.DEFAULT_RULE_POLICY）；credential_replay 另带 exclusions 列表。
+    # 因此值类型是 Any 而非 int|bool——曾声明成 int|bool，列表型 exclusions 被
+    # Pydantic 拒绝，前端整表保存（恒带 exclusions）一律 400（2027-01-01 现场）。
+    # 不传保持原值，按规则深合并（只提交一条规则也成立，未提交维度保留原值）；
+    # 具体收敛与校验由 patrol_settings._thresholds 负责。
+    thresholds: dict[str, dict[str, Any]] | None = None
     clear_feishu: bool | None = None
 
 

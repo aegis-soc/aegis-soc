@@ -329,3 +329,40 @@ def test_api_thresholds_roundtrip_and_rule_text(client, auth_headers):
     waf = next(r for r in rules if r["key"] == "waf_observed")
     assert "≥3 目标 IP" in waf["threshold"]          # WAF 仍用默认值
     assert "≥3 个不同 URL" in waf["threshold"] and "≥8 条" not in waf["threshold"]
+
+
+def test_api_save_full_thresholds_with_exclusions_and_disable_rule(client, auth_headers):
+    """页面整表保存：thresholds 里既有 0/1 开关、数值维度，也有 exclusions 列表。
+
+    回归（2027-01-01 现场）：``PatrolConfigIn.thresholds`` 曾声明为
+    ``dict[str, dict[str, int | bool]]``，列表型 ``exclusions`` 被 Pydantic 拒绝 →
+    前端每次整表提交（``credential_replay`` 恒带 ``exclusions`` 数组）都 400
+    「参数校验失败」，表现为关掉「长驻攻击源（跨窗）」时提示 400。
+    """
+    saved = client.put("/api/v1/patrols/config", headers=auth_headers, json={
+        "thresholds": {
+            "persistent_source": {"enabled": 0, "rounds": 48, "hits": 100},
+            "credential_replay": {"enabled": 1, "hits": 1, "severity": 5,
+                                  "exclusions": []},
+        },
+    })
+    assert saved.status_code == 200, saved.text
+    data = saved.json()["data"]
+    assert data["thresholds"]["persistent_source"]["enabled"] == 0
+    assert data["thresholds"]["credential_replay"]["exclusions"] == []
+
+    again = client.put("/api/v1/patrols/config", headers=auth_headers, json={
+        "thresholds": {
+            "credential_replay": {"enabled": 1, "hits": 1, "severity": 5,
+                                  "exclusions": [
+                                      {"field": "threat_type", "match": "contains",
+                                       "value": "访问控制"}]},
+        },
+    })
+    assert again.status_code == 200, again.text
+    rows = again.json()["data"]["thresholds"]["credential_replay"]["exclusions"]
+    assert rows == [{"field": "threat_type", "match": "contains", "value": "访问控制"}]
+
+    got = client.get("/api/v1/patrols/config", headers=auth_headers).json()["data"]
+    assert got["thresholds"]["persistent_source"]["enabled"] == 0
+    assert got["thresholds"]["credential_replay"]["exclusions"][0]["value"] == "访问控制"
