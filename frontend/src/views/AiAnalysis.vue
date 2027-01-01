@@ -187,8 +187,8 @@
             </el-form-item>
             <el-form-item :label="t('system.config.field.ai_credential_review')">
               <div class="config-row">
-                <el-switch v-model="cfgValues.ai_credential_review"
-                           active-value="1" inactive-value="0" :disabled="cfgLoading" />
+                <!-- describe() 对 bool 项返回真布尔值（不是 "1"/"0"），开关必须按布尔绑定 -->
+                <el-switch v-model="cfgValues.ai_credential_review" :disabled="cfgLoading" />
                 <div class="config-hint">
                   <span class="text-muted">{{ t('system.config.hint.ai_credential_review') }}</span>
                 </div>
@@ -309,7 +309,7 @@ const cfgValues = reactive({
   ai_llm_base_url: '',
   ai_llm_model: 'gpt-4o-mini',
   ai_external_level: 'summary',
-  ai_credential_review: '0',
+  ai_credential_review: false,
 })
 const cfgSecret = reactive({ ai_llm_api_key: '', ai_redact_salt: '' })
 const secretMeta = reactive({
