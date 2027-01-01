@@ -754,9 +754,10 @@ def empty_scan_stat() -> dict[str, Any]:
         "auth_redirect": 0,
         # 凭据盗用规则的原料，两个数必须分开：
         # blocked_alert = 告警类里「已拦截」（block/ban/reject）的条数；
-        # with_credential = 其中真取到凭据列（authorization/cookie/headers/token
-        # 任一有值）的条数。前者有量后者为 0，说明数据源没请求那几列（或设备
-        # 根本不给），规则无从判起——与「没人盗凭据」是两回事。
+        # with_credential = 其中真取到凭据原料的条数：四列（authorization /
+        # cookie / headers / token）任一有值，或四列全空时原始报文 message 里
+        # 能解析出请求头凭据。前者有量后者为 0，说明数据源没请求那几列（或设备
+        # 根本不给、报文里也没有），规则无从判起——与「没人盗凭据」是两回事。
         "blocked_alert": 0,
         "with_credential": 0,
         # 被 credential_replay 排除条件过滤掉的已拦截告警条数（访问控制类
@@ -1086,7 +1087,13 @@ def _flatten(item: Any) -> dict[str, Any]:
         fields = inner.get("fields")
         if isinstance(fields, dict):
             merged.update(fields)
-    merged.update({k: v for k, v in item.items() if k != "message"})
+        # 外层 message 是包装壳（消息体在 inner 里），不把壳本身合并回来
+        merged.update({k: v for k, v in item.items() if k != "message"})
+    else:
+        # message 是标量字符串＝原始报文正文（扁平 / 列式记录常见形状），必须保留：
+        # 凭据盗用 AI 复核的脱敏样本取自 message 列，以前无条件排除 message 键会把
+        # 正文整个丢掉，候选命中却永远「没有带报文样本」。
+        merged.update(item)
     fields = merged.get("fields")
     if isinstance(fields, dict):
         merged.update(fields)
@@ -1966,8 +1973,20 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                 "query": query_value,
                 "url": url_value,
             }
-            # 「取到凭据列」与「识别出凭据」分开计：列有值但全是分析类 Cookie 时
-            # with_credential 有量、命中 0，那是规则口径，不是取数故障。
+            # message 兜底（2027-01-01）：设备没有独立凭据列（四列全空）、凭据只
+            # 留在原始报文里时，从 message 解析请求头（Authorization / Cookie /
+            # 令牌头，与 credential_probe._header_hits 同口径）。先预检确实解析
+            # 得出凭据才启用，避免把普通描述（"sql-injection from 1.2.3.4"）当成
+            # 凭据原料计入 with_credential；只读不写回 record——脱敏样本仍从同一
+            # 份 message 取，不会被消费掉。
+            if not any(cred_fields[k] for k in
+                       ("authorization", "cookie", "headers", "token")):
+                raw_packet = _first(record, FIELD_ALIASES["message"])
+                if raw_packet and credential_probe.scan({"headers": raw_packet}):
+                    cred_fields["headers"] = raw_packet
+            # 「取到凭据」与「识别出凭据」分开计：列有值但全是分析类 Cookie 时
+            # with_credential 有量、命中 0，那是规则口径，不是取数故障。凭据
+            # 来自报文兜底时同样计入——规则确实有「原料」可判。
             if scan is not None and any(cred_fields[k] for k in
                                         ("authorization", "cookie", "headers", "token")):
                 scan["with_credential"] += 1

@@ -293,19 +293,20 @@ def _check_rules(cfg: patrol_settings.PatrolConfig,
         _add(findings, "warn", "patrol", " / ".join(lacking), "credential_no_columns",
              "凭据盗用规则缺少取数列",
              f"credential_replay 已启用，但 {'、'.join(lacking)} 的必填/复核清单里没有 "
-             f"authorization / cookie / headers / token，规则在这些源上恒不命中",
+             f"authorization / cookie / headers / token，规则在这些源上只能靠原始报文兜底解析",
              "到「数据源」页勾选凭据四列（至少 headers 或 authorization），"
-             "设备列名不同时配字段映射（headers → r_hdr / message）", "logSources")
+             "设备列名不同时配字段映射（如 headers → r_hdr）；"
+             "凭据只留在原始报文里时可不配映射，四列全空会自动从 message 解析", "logSources")
 
     blocked = int(scan.get("blocked_alert") or 0)
     with_cred = int(scan.get("with_credential") or 0)
     if blocked > 0 and with_cred == 0:
         _add(findings, "warn", "patrol", "规则策略", "credential_no_data",
              "凭据盗用规则取不到凭据数据",
-             f"最近一轮已拦截告警 {blocked:,} 条，但一条都没取到凭据列"
-             f"（authorization / cookie / headers / token）",
-             "核对告警流的字段映射与设备是否记录请求头；"
-             "设备没有独立列时把 headers 映射到原始报文列（如 message）", "logSources")
+             f"最近一轮已拦截告警 {blocked:,} 条，凭据列（authorization / cookie / "
+             f"headers / token）全空，原始报文里也没解析出请求头凭据",
+             "核对告警流是否记录了请求头（复核字段/报文正文）；"
+             "凭据只留在原始报文时无需映射，四列全空会自动从 message 解析", "logSources")
 
     exclusions = ((thresholds.get("credential_replay") or {}).get("exclusions") or [])
     if isinstance(exclusions, list) and alert_streams:

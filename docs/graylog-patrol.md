@@ -163,7 +163,7 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 | `alert` | `high_freq` / `multi_stream` / `intel_hit` | 告警类合计（IPS+WAF+态感） |
 | `with_url_alert` | 四条 `scan_*` / `webshell_access` / `web_attack_payload` | 告警类里**带 url 或 query** 的条数 |
 | `with_url` | `nemesiis_exploit` | **全部**带 url 或 query 的条数（告警类 + 访问类） |
-| `with_credential` | `credential_replay` | 告警类里**已拦截**（block/ban/reject）且**取到凭据列**（`authorization`/`cookie`/`headers`/`token` 任一有值）的条数 |
+| `with_credential` | `credential_replay` | 告警类里**已拦截**（block/ban/reject）且**取到凭据**（`authorization`/`cookie`/`headers`/`token` 任一有值，或四列全空时 `message` 报文兜底解析出请求头凭据）的条数 |
 | `access` | `ip_multi_account` + 四条账号规则 | 访问类条数 |
 | `ledger` | `slow_scan` / `slow_bruteforce` / `persistent_source` | 本轮留痕 IP 数（单位「个 IP」，不是日志条数） |
 
@@ -586,7 +586,16 @@ IPS / WAF / NTA 的默认复核字段（`DEFAULT_OPTIONAL`）与 `OPTIONAL_PRIOR
 - 执行流水多一行口径自检：「已拦截告警 N 条，但一条都没取到凭据列……」；
 - 数据源页「复核字段填充情况」里这几列恒为 0。
 
-`scan.blocked_alert`（已拦截告警条数）与 `scan.with_credential`（其中取到凭据列的条数）
+**设备没有独立凭据列时（message 兜底）**：四列全空、凭据只留在原始报文 `message`
+里时，采集阶段会**只读** `message` 兜底解析请求头（`Authorization:` / `Cookie:` /
+令牌头 / JWT，与 `credential_probe._header_hits` 同口径，先预检确实解析得出才启用；
+普通描述文本不计）。**不需要也不该为此配字段映射**——尤其不要把四列都映射到
+`message`：反写是 `pop` 语义，同一设备列只有第一个字段拿得到，且会消费掉 `message`
+导致脱敏样本为空。兜底命中的条数同样计入 `with_credential`，样本仍从同一份
+`message` 脱敏落库。设备返回的 `message` 是字符串（扁平/列式记录）时正文不再被
+解析阶段丢弃（`_flatten` 只剥 dict 包装壳）。
+
+`scan.blocked_alert`（已拦截告警条数）与 `scan.with_credential`（其中取到凭据原料的条数）
 分开记，正是为了把「没请求列」与「没人盗凭据」区分开。
 
 **页面可调**：「巡检设置 → 规则开关与阈值」里 `credential_replay` 有两个维度——

@@ -81,6 +81,20 @@ def test_extract_records_handles_common_shapes():
     assert patrol.extract_records(wrapped)[0]["_id"] == "3"
 
 
+def test_extract_records_keeps_flat_message_text():
+    """扁平记录里的 message 是原始报文正文（不是 Graylog 包装壳），不能拍平丢掉：
+    凭据盗用 AI 复核的脱敏样本取自 message 列，丢了就永远「没有带报文样本」。"""
+    plain = [{"_id": "1", "message": "GET /a?token=abc HTTP/1.1",
+              "authorization": "Bearer x"}]
+    rec = patrol.extract_records(plain)[0]
+    assert rec["message"] == "GET /a?token=abc HTTP/1.1"
+    assert rec["authorization"] == "Bearer x"
+    # 包装壳形状（message 是 dict）仍按原样拍平，内层正文保留
+    wrapped = {"messages": [{"_id": "2", "message": {"message": "raw", "src_ip": "1.1.1.1"}}]}
+    rec2 = patrol.extract_records(wrapped)[0]
+    assert rec2["message"] == "raw" and rec2["src_ip"] == "1.1.1.1" and rec2["_id"] == "2"
+
+
 @pytest.mark.parametrize("value,expected", [
     ("block", "block"), ("阻断", "block"), ("Drop", "block"),
     ("banned", "ban"), ("blacklist", "ban"),

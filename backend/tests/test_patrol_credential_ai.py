@@ -253,6 +253,32 @@ def test_review_skips_without_candidates(client, monkeypatch):
         assert result["status"] == "skipped"
 
 
+def test_review_skip_reason_reports_counts(client, monkeypatch):
+    """跳过文案要能区分「没命中凭据规则」和「命中了但没留下样本」：
+    带候选总数 / 凭据盗用命中数 / 留下样本条数 / AI 分析条数。"""
+    _enable(monkeypatch)
+    with SessionLocal() as db:
+        run = _make_run_with_candidate(db, samples=[])
+        db.add(PatrolCandidate(
+            run_id=run.id, ip_value="45.33.92.10", streams="WAF",
+            hits=20, severity=3,
+            rules=[{"key": "waf_reject", "name": "WAF 高频拦截", "count": 20}],
+            decision="would_block",
+        ))
+        db.commit()
+        result = pcai.review_run(db, run)
+        assert result["status"] == "skipped"
+        msg = result["reason"]
+        assert "候选 2 个" in msg
+        assert "其中凭据盗用命中 1 个" in msg
+        assert "留下样本 0 条" in msg
+        assert "AI 分析 0 条" in msg
+        assert result["candidates_total"] == 2
+        assert result["credential_hits"] == 1
+        assert result["sample_packets"] == 0
+        assert result["ai_analyzed"] == 0
+
+
 def test_build_payload_no_ip_and_capped_packets(client):
     with SessionLocal() as db:
         run = _make_run_with_candidate(db, samples=[
@@ -287,6 +313,7 @@ def test_review_parses_verdicts_and_backfills_ip(client, monkeypatch):
         run = _make_run_with_candidate(db)
         result = pcai.review_run(db, run, trigger="manual")
         assert result["status"] == "ok" and result["parsed"] is True
+        assert result["ai_analyzed"] == 1 and result["candidates_total"] == 1
         finding = result["findings"][0]
         assert finding["verdict"] == "false_positive"   # 中文别名归一
         assert finding["confidence"] == 0.85            # 百分制归一

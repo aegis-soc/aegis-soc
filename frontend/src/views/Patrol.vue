@@ -114,7 +114,7 @@
             <el-tag v-if="credentialAi" size="small" :type="aiTagType(credentialAi)" effect="plain">
               {{ aiRiskText(credentialAi, t, te) }}
             </el-tag>
-            <span v-if="credentialAi?.status === 'ok'" class="ai-meta">{{ aiMetaOf(credentialAi) }}</span>
+            <span v-if="credentialAi?.status === 'ok'" class="ai-meta">{{ credAiMeta(credentialAi) }}</span>
           </span>
           <el-button v-if="canRun" size="small" :loading="credAiLoading" :disabled="isRunning" @click="rerunCredAi">
             {{ t('patrol.credAi.rerun') }}
@@ -1873,6 +1873,12 @@ const credAiHasInput = computed(() => {
   if (!r) return false
   return !!(r.credential_ai || (r.candidates || []).some((c) => c.credential_samples?.length))
 })
+// 凭据复核元信息：额外带上「AI 分析 N 条」（送模型的候选数），与普通 AI 研判区分
+function credAiMeta(a) {
+  if (!a) return ''
+  const n = a.ai_analyzed ?? a.candidates_total ?? 0
+  return t('patrol.credAi.meta', { n, model: a.model || '—', time: fmtTime(a.created_at) })
+}
 const CRED_VERDICT_TYPE = { real_attack: 'danger', false_positive: 'success', uncertain: 'warning' }
 function credVerdictType(v) { return CRED_VERDICT_TYPE[v] || 'info' }
 function credVerdictText(v) {

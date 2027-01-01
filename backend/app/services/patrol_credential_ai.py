@@ -106,6 +106,30 @@ def enabled() -> bool:
             and ai_guard.current_level() != "none")
 
 
+def _run_stats(db: Session, run: PatrolRun) -> dict[str, int]:
+    """跳过/结果里的诊断计数，避免「没有带报文样本」只剩一句无法排查的话。
+
+    候选总数 = 本轮全部候选；credential_hits = 命中「凭据盗用攻击」规则的候选数；
+    sample_packets = 实际留下（已脱敏通过复检）的报文样本条数；ai_analyzed 由
+    调用方填（跳过=0，成功=实际送模型分析的候选数）。
+    """
+    rows = db.query(PatrolCandidate).filter(PatrolCandidate.run_id == run.id).all()
+    cred_hits = 0
+    sample_packets = 0
+    for row in rows:
+        rules = row.rules if isinstance(row.rules, list) else []
+        if any(isinstance(item, dict) and item.get("key") == "credential_replay"
+               for item in rules):
+            cred_hits += 1
+        sample_packets += len(_packets(row.credential_samples))
+    return {
+        "candidates_total": len(rows),
+        "credential_hits": cred_hits,
+        "sample_packets": sample_packets,
+        "ai_analyzed": 0,
+    }
+
+
 def _credential_rows(db: Session, run: PatrolRun) -> list[PatrolCandidate]:
     return (
         db.query(PatrolCandidate)
@@ -247,12 +271,16 @@ def _parse_reply(text: str) -> dict[str, Any]:
     return {"parsed": True, "summary": summary, "findings": findings}
 
 
-def _skipped(reason: str, *, trigger: str) -> dict[str, Any]:
-    return {
+def _skipped(reason: str, *, trigger: str,
+             diagnostics: dict[str, Any] | None = None) -> dict[str, Any]:
+    out = {
         "status": "skipped", "reason": reason, "error": reason,
         "level": ai_guard.current_level(), "model": "",
         "created_at": _iso_now(), "trigger": trigger,
     }
+    if diagnostics:
+        out.update(diagnostics)
+    return out
 
 
 def review_run(db: Session, run: PatrolRun, *, trigger: str = "auto") -> dict[str, Any]:
@@ -273,7 +301,16 @@ def review_run(db: Session, run: PatrolRun, *, trigger: str = "auto") -> dict[st
     rows = _credential_rows(db, run)
     payload = build_payload(run, rows)
     if not payload["candidates"]:
-        return _skipped("本轮没有带报文样本的凭据盗用候选", trigger=trigger)
+        # 说清「为什么没样本」：候选几个、凭据盗用命中几个、留下样本几条、送 AI 分析几条。
+        # 光一句「没有带报文样本」没法区分「没命中」与「命中了但字段/报文没留下来」。
+        stats = _run_stats(db, run)
+        return _skipped(
+            f"本轮没有带报文样本的凭据盗用候选（候选 {stats['candidates_total']} 个，"
+            f"其中凭据盗用命中 {stats['credential_hits']} 个、"
+            f"留下样本 {stats['sample_packets']} 条、"
+            f"AI 分析 {stats['ai_analyzed']} 条）",
+            trigger=trigger, diagnostics=stats,
+        )
 
     model = ai_client.model_name()
     # redactions：报文样本在采集阶段已逐条脱敏，这里按样本数记「已脱敏处数」
@@ -303,6 +340,7 @@ def review_run(db: Session, run: PatrolRun, *, trigger: str = "auto") -> dict[st
         "status": "ok", "level": level, "model": model,
         "created_at": _iso_now(), "trigger": trigger,
         "candidates_total": len(payload["candidates"]),
+        "ai_analyzed": len(payload["candidates"]),
     }
     try:
         parsed = _parse_reply(reply.text or "")

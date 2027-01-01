@@ -4,6 +4,9 @@
   <div v-if="analysis && analysis.status === 'ok' && analysis.parsed !== false">
     <p v-if="analysis.summary" class="cred-summary">{{ analysis.summary }}</p>
     <p v-else class="text-muted">{{ t('patrol.credAi.noSummary') }}</p>
+    <p v-if="analysis.candidates_total != null" class="text-muted cred-count">
+      {{ t('patrol.credAi.reviewed', { n: analysis.ai_analyzed ?? analysis.candidates_total }) }}
+    </p>
     <el-table :data="analysis.findings || []" size="small" class="cred-table">
       <el-table-column :label="t('patrol.credAi.colIp')" width="150">
         <template #default="{ row }">
@@ -55,6 +58,7 @@ function verdictText(v) {
 
 <style scoped>
 .cred-summary { margin: 4px 0 10px; line-height: 1.6; }
+.cred-count { font-size: 12px; margin: 0 0 6px; }
 .cred-table { margin-bottom: 6px; }
 .cred-foot { font-size: 12px; }
 .cred-raw { white-space: pre-wrap; word-break: break-all; font-size: 12px; max-height: 240px; overflow: auto; }
