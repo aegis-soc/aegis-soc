@@ -905,6 +905,34 @@
                                  controls-position="right" />
               </label>
             </div>
+            <!-- 排除条件：按告警性质/策略/目标做日志级过滤（当前仅凭据盗用）。
+                 字段/匹配选项取后端 ruleCatalog 的 exclusion_options，不在前端复制字典。 -->
+            <div v-if="item.exclusions" class="policy-exclusions">
+              <div class="policy-exclusions-head">
+                <span class="policy-dim-label">{{ t('patrol.cfg.policy.excl.title') }}</span>
+                <el-button size="small" link type="primary"
+                           :disabled="(form.thresholds[item.key].exclusions || []).length >= exclMax"
+                           @click="addExclusion(item.key)">{{ t('patrol.cfg.policy.excl.add') }}</el-button>
+              </div>
+              <div class="form-hint" style="margin: 2px 0 6px">{{ t('patrol.cfg.policy.excl.hint') }}</div>
+              <div v-for="(row, i) in form.thresholds[item.key].exclusions" :key="i" class="excl-row">
+                <el-select v-model="row.field" size="small" style="width: 140px"
+                           @change="onExclFieldChange(row)">
+                  <el-option v-for="f in exclFields" :key="f"
+                             :label="t('patrol.cfg.policy.excl.field.' + f)" :value="f" />
+                </el-select>
+                <el-select v-model="row.match" size="small" style="width: 120px">
+                  <el-option v-for="m in exclMatches(row.field)" :key="m"
+                             :label="t('patrol.cfg.policy.excl.match.' + m)" :value="m" />
+                </el-select>
+                <el-input v-model="row.value" size="small" style="width: 220px"
+                          :placeholder="t('patrol.cfg.policy.excl.valuePh')" />
+                <el-button link type="danger" size="small"
+                           @click="form.thresholds[item.key].exclusions.splice(i, 1)">
+                  {{ t('patrol.cfg.policy.excl.remove') }}
+                </el-button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -1416,8 +1444,9 @@ const RULE_POLICY = [
   { key: 'web_attack_payload', group: 'ip', dims: [] },
   { key: 'webshell_access', group: 'ip', dims: [] },
   { key: 'nemesiis_exploit', group: 'ip', dims: [] },
-  // 凭据盗用：hits=已拦截且带凭据的条数（默认单条即判）；severity=命中后提升到的严重度
-  { key: 'credential_replay', group: 'ip', dims: [
+  // 凭据盗用：hits=已拦截且带凭据的条数（默认单条即判）；severity=命中后提升到的严重度；
+  // exclusions=日志级排除条件（访问控制类拦截等误报），行式编辑，选项由后端下发
+  { key: 'credential_replay', group: 'ip', exclusions: true, dims: [
     { key: 'hits', min: 1, max: 1000, def: 1 },
     { key: 'severity', min: 1, max: 5, def: 5 },
   ] },
@@ -1477,6 +1506,7 @@ function defaultThresholds() {
   for (const rule of RULE_POLICY) {
     const dims = { enabled: 1 }
     for (const dim of rule.dims) dims[dim.key] = dim.def
+    if (rule.exclusions) dims.exclusions = []
     out[rule.key] = dims
   }
   return out
@@ -1493,6 +1523,11 @@ function mergeThresholds(saved) {
         out[rule.key][dim.key] = got[dim.key]
       }
     }
+    if (rule.exclusions && Array.isArray(got.exclusions)) {
+      out[rule.key].exclusions = got.exclusions
+        .filter((r) => r && typeof r === 'object')
+        .map((r) => ({ field: r.field || '', match: r.match || 'eq', value: r.value || '' }))
+    }
   }
   return out
 }
@@ -1505,6 +1540,46 @@ function dimLabel(ruleKey, dim) {
 function ruleDisplayName(key) {
   const all = [...(ruleCatalog.value.ip || []), ...(ruleCatalog.value.account || [])]
   return all.find((r) => r.key === key)?.name || key
+}
+// 排除条件（当前仅 credential_replay）：选项来自后端 exclusion_options，
+// 老后端没下发时用静态兜底，页面照样能配。cidr 仅目标 IP 可选。
+const EXCL_FIELDS_FALLBACK = ['threat_type', 'rule', 'rule_id', 'dst_ip', 'domain', 'url']
+const exclOptions = computed(() => {
+  const all = [...(ruleCatalog.value.ip || []), ...(ruleCatalog.value.account || [])]
+  return all.find((r) => r.key === 'credential_replay')?.exclusion_options || {}
+})
+const exclFields = computed(() => exclOptions.value.fields || EXCL_FIELDS_FALLBACK)
+const exclMax = computed(() => exclOptions.value.max || 20)
+function exclMatches(field) {
+  const all = exclOptions.value.matches || ['eq', 'contains', 'cidr']
+  return field === 'dst_ip' ? all : all.filter((m) => m !== 'cidr')
+}
+function onExclFieldChange(row) {
+  if (row.match === 'cidr' && row.field !== 'dst_ip') row.match = 'eq'
+}
+function addExclusion(key) {
+  const list = form.thresholds[key].exclusions || (form.thresholds[key].exclusions = [])
+  if (list.length >= exclMax.value) return
+  list.push({ field: 'threat_type', match: 'eq', value: '' })
+}
+// 保存前逐行校验：后端归一化对非法行是静默丢弃（fail-safe），前端必须当场
+// 提示，否则用户以为配上了、实际没生效——「配了不生效」是最难排查的形态。
+function validateExclusions() {
+  for (const rule of RULE_POLICY) {
+    if (!rule.exclusions) continue
+    for (const row of form.thresholds[rule.key]?.exclusions || []) {
+      if (!row.field || !row.match || !String(row.value || '').trim()) {
+        ElMessage.warning(t('patrol.cfg.policy.excl.invalid'))
+        return false
+      }
+      if (row.match === 'cidr'
+          && !/^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(String(row.value).trim())) {
+        ElMessage.warning(t('patrol.cfg.policy.excl.badCidr'))
+        return false
+      }
+    }
+  }
+  return true
 }
 
 const form = reactive({
@@ -2185,6 +2260,7 @@ async function probe() {
 
 async function saveConfig() {
   if (!form.mcp_url) { ElMessage.warning(t('patrol.toast.needUrl')); return }
+  if (!validateExclusions()) return
   cfgSaving.value = true
   try {
     await api.patrolConfigSave(draftPayload())
@@ -2394,11 +2470,14 @@ onMounted(async () => {
 .policy-row { padding: 7px 0 6px; border-bottom: 1px dashed var(--el-border-color-lighter); }
 .policy-row:last-child { border-bottom: none; }
 .policy-row.off .policy-name { color: var(--el-text-color-secondary); }
-.policy-row.off .policy-dims { opacity: .58; }
+.policy-row.off .policy-dims, .policy-row.off .policy-exclusions { opacity: .58; }
 .policy-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
 .policy-name { font-size: 13px; color: var(--el-text-color-regular); }
 .policy-info { color: var(--el-text-color-secondary); cursor: help; }
 .policy-dims { display: flex; flex-wrap: wrap; gap: 6px 18px; padding-left: 40px; }
+.policy-exclusions { padding-left: 40px; margin-top: 6px; }
+.policy-exclusions-head { display: flex; align-items: center; gap: 10px; }
+.excl-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
 .policy-dim { display: inline-flex; align-items: center; gap: 6px; }
 .policy-dim-label { font-size: 12px; color: var(--el-text-color-secondary); white-space: nowrap; }
 .policy-dim :deep(.el-input-number) { width: 104px; }

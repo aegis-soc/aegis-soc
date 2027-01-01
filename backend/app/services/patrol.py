@@ -17,6 +17,7 @@ L2（LLM 研判）与真正下发在 P1/P2 接，接的时候复用这里已经�
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import time
@@ -43,7 +44,8 @@ from app.services import (credential_probe, ip_verdict, patrol_ai, patrol_notify
                           url_probe)
 from app.services.mcp_client import McpError, McpHttpClient, mask_url, parse_tool_result
 from app.services.patrol_settings import (PatrolConfig, SOURCE_HINTS, DEFAULT_THRESHOLDS,
-                                          mapping_steals_contract)
+                                          RULE_EXCLUSION_FIELDS, RULE_EXCLUSION_MATCHES,
+                                          RULE_EXCLUSION_MAX, mapping_steals_contract)
 
 logger = logging.getLogger("aegis")
 
@@ -563,6 +565,52 @@ def _rule_dim(key: str, dim: str,
     return value if value >= 1 else default
 
 
+def _rule_exclusions(key: str,
+                     thresholds: dict[str, dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """读某条规则的排除条件（当前仅 credential_replay 接线）。
+
+    防御性读取：只收 dict 行，非法行由匹配器自然跳过（fail-safe：宁多报
+    不漏报）。归一化校验是保存时 patrol_settings._exclusions 的职责，这里
+    不信任库里的内容——直接改库 / 老配置脏数据都不该让判定崩或悄悄放行。
+    """
+    policy = (thresholds or {}).get(key)
+    if not isinstance(policy, dict):
+        return []
+    raw = policy.get("exclusions")
+    if not isinstance(raw, list):
+        return []
+    return [row for row in raw if isinstance(row, dict)]
+
+
+def _exclusion_hit(values: dict[str, str], exclusions: list[dict[str, Any]]) -> bool:
+    """任一排除条件命中即 True（行之间 OR）。纯函数：只吃契约字段值。
+
+    eq=忽略大小写全等；contains=忽略大小写子串；cidr=网段（仅 dst_ip）。
+    空值 / 未知字段 / 解析不了的 CIDR 一律跳过——配错的条件不能把日志
+    静默排除掉，那会放掉真攻击。
+    """
+    for row in exclusions:
+        field = str(row.get("field") or "")
+        match = str(row.get("match") or "").strip().lower()
+        expect = str(row.get("value") or "").strip()
+        actual = str(values.get(field) or "").strip()
+        if not expect or not actual:
+            continue
+        if match == "eq":
+            if actual.lower() == expect.lower():
+                return True
+        elif match == "contains":
+            if expect.lower() in actual.lower():
+                return True
+        elif match == "cidr" and field == "dst_ip":
+            try:
+                if ipaddress.ip_address(actual) in ipaddress.ip_network(expect, strict=False):
+                    return True
+            except ValueError:
+                continue
+    return False
+
+
 def _shape(key: str, thresholds: dict[str, dict[str, int]] | None = None
            ) -> dict[str, int]:
     """取某条形状规则的有效阈值：页面配置优先，缺项/非法值回默认。
@@ -648,13 +696,24 @@ def rule_meta(key: str, thresholds: dict[str, dict[str, int]] | None = None
     """
     table = ACCOUNT_RULES if key in ACCOUNT_RULES else RULES
     name, weight, desc = table[key]
-    return {"key": key, "name": name, "weight": weight, "desc": desc,
-            "threshold": _rule_threshold_text(key, thresholds),
-            "enabled": _rule_enabled(key, thresholds),
-            # 扫的是哪批日志：五条 WAF 规则共用同一批数据，说明里不写清楚，
-            # 运营看到「各扫 1 条」会以为是五条规则各拉了一次。
-            "scope": (ACCOUNT_SCOPE_LABEL if key in ACCOUNT_RULES
-                      else RULE_SCOPE.get(key, ("alert", "告警类日志"))[1])}
+    meta: dict[str, Any] = {
+        "key": key, "name": name, "weight": weight, "desc": desc,
+        "threshold": _rule_threshold_text(key, thresholds),
+        "enabled": _rule_enabled(key, thresholds),
+        # 扫的是哪批日志：五条 WAF 规则共用同一批数据，说明里不写清楚，
+        # 运营看到「各扫 1 条」会以为是五条规则各拉了一次。
+        "scope": (ACCOUNT_SCOPE_LABEL if key in ACCOUNT_RULES
+                  else RULE_SCOPE.get(key, ("alert", "告警类日志"))[1]),
+    }
+    if key == "credential_replay":
+        # 排除条件的可选项由后端唯一来源下发，前端下拉不复制一份字典——
+        # 与规则名 / 阈值文案同一纪律：后端改了页面跟着改。
+        meta["exclusion_options"] = {
+            "fields": list(RULE_EXCLUSION_FIELDS),
+            "matches": list(RULE_EXCLUSION_MATCHES),
+            "max": RULE_EXCLUSION_MAX,
+        }
+    return meta
 
 
 def rule_catalog(thresholds: dict[str, dict[str, int]] | None = None
@@ -695,6 +754,10 @@ def empty_scan_stat() -> dict[str, Any]:
         # 根本不给），规则无从判起——与「没人盗凭据」是两回事。
         "blocked_alert": 0,
         "with_credential": 0,
+        # 被 credential_replay 排除条件过滤掉的已拦截告警条数（访问控制类
+        # 拦截等）：不计凭据盗用，但上面两个数与其它规则不受影响。执行流水
+        # 单独报一行，让「命中少」与「被过滤」分得开。
+        "credential_excluded": 0,
         # 被忽略的认证重定向噪音日志（favicon.ico / robots.txt 自动 302）：
         # 不计入 alert / 高频 / 跨流，单列供核对「记录 N 条为何告警是 0」
         "noise_redirect": 0,
@@ -1712,6 +1775,8 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
     access_ip: dict[str, dict[str, Any]] = {}
     ignored_non_public = 0
     whitelist = ip_whitelist or set()
+    # 凭据盗用排除条件：整轮读一次（配置本轮内不变），逐条日志只做匹配。
+    cred_exclusions = _rule_exclusions("credential_replay", thresholds)
     verdict_cfg = verdict_cfg or ip_verdict.load_config()
 
     for record in items:
@@ -1898,14 +1963,34 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                                         ("authorization", "cookie", "headers", "token")):
                 scan["with_credential"] += 1
             if _rule_enabled("credential_replay", thresholds):
-                cred_hits = credential_probe.scan(cred_fields)
-                if cred_hits:
-                    candidate.credential_blocked += 1
-                    for hit in cred_hits:
-                        if len(candidate.credential_hits) < 10 and all(
-                                (h.kind, h.carrier) != (hit.kind, hit.carrier)
-                                for h in candidate.credential_hits):
-                            candidate.credential_hits.append(hit)
+                # 排除闸门：按告警性质 / 策略 / 目标过滤（如 WAF 访问控制类
+                # 拦截——员工正常点击也带 Cookie，不是盗凭据）。只作用于本
+                # 规则；上面 blocked_alert / with_credential 是取数口径，照常计。
+                excluded = False
+                if cred_exclusions:
+                    domain_value = str(_first(record, FIELD_ALIASES["domain"]) or "").strip()
+                    if not domain_value and url_value:
+                        domain_value = urllib.parse.urlparse(url_value).hostname or ""
+                    excluded = _exclusion_hit({
+                        "threat_type": str(_first(record, FIELD_ALIASES["threat_type"]) or ""),
+                        "rule": str(rule_name or ""),
+                        "rule_id": str(_first(record, FIELD_ALIASES["rule_id"]) or ""),
+                        "dst_ip": str(_first(record, FIELD_ALIASES["dst_ip"]) or ""),
+                        "domain": domain_value,
+                        "url": url_value,
+                    }, cred_exclusions)
+                if excluded:
+                    if scan is not None:
+                        scan["credential_excluded"] += 1
+                else:
+                    cred_hits = credential_probe.scan(cred_fields)
+                    if cred_hits:
+                        candidate.credential_blocked += 1
+                        for hit in cred_hits:
+                            if len(candidate.credential_hits) < 10 and all(
+                                    (h.kind, h.carrier) != (hit.kind, hit.carrier)
+                                    for h in candidate.credential_hits):
+                                candidate.credential_hits.append(hit)
 
         # 「有告警但没拦」的两条规则只做**采集**，判定放到循环后：单条可能是
         # 设备误报，必须看多目标 / 多端口 / 多域名 / 高频这四种形状才判。
@@ -3882,6 +3967,9 @@ def _run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system
                       "去数据源页把这四列加进复核字段（或点「填入推荐值」）；设备列名不同"
                       "（如 http_cookie / request_header）就在字段映射里指过来",
                       phase="judge", level="warn")
+        if scan.get("credential_excluded"):
+            trace.add(f"排除条件过滤 {scan['credential_excluded']:,} 条已拦截告警（不计入凭据盗用）；"
+                      "其它规则与扫描量口径不受影响", phase="judge")
         if scan["skipped"]["proxy"] and scan["skipped"]["proxy"] >= max(1, scan["alert"]):
             trace.add(f"口径自检：{scan['skipped']['proxy']:,} 条记录的源 IP 落在私网/保留段"
                       "且未还原真实客户端（可信代理网段未配，或设备侧 XFF 缺失），"

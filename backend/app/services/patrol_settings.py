@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import re
@@ -571,7 +572,7 @@ SHAPE_LIMITS: dict[str, tuple[int, int]] = {
 # - enabled = 0 表示该规则不参与判定：不产生候选、不计账号异常、不参与跨窗补建；
 # - 规则相互独立：关掉 slow_scan 不影响 slow_bruteforce / persistent_source；
 # - 老配置里没有 enabled（或整个规则缺失）→ 按启用 + 默认阈值补全，无需迁移。
-DEFAULT_RULE_POLICY: dict[str, dict[str, int]] = {
+DEFAULT_RULE_POLICY: dict[str, dict[str, Any]] = {
     "ips_observed": {"enabled": 1, "targets": 3, "ports": 4, "domains": 3, "hits": 8},
     "waf_observed": {"enabled": 1, "targets": 3, "ports": 4, "domains": 3, "urls": 3},
     "waf_spoofed": {"enabled": 1},
@@ -589,8 +590,10 @@ DEFAULT_RULE_POLICY: dict[str, dict[str, int]] = {
     "webshell_access": {"enabled": 1},
     "nemesiis_exploit": {"enabled": 1},
     # 凭据盗用：hits=1（单条即判）、severity=5（命中后严重度提到「严重」）。
-    # 现场若正常用户被 WAF 误拦且都带会话 Cookie，调高 hits 压噪，或整条关掉。
-    "credential_replay": {"enabled": 1, "hits": 1, "severity": 5},
+    # exclusions=日志级排除条件（访问控制类拦截等误报），默认空，页面可配，
+    # 见 RULE_EXCLUSION_FIELDS 注释。现场若正常用户被 WAF 误拦且都带会话
+    # Cookie，优先配排除条件按告警性质过滤；调高 hits 压噪或整条关掉是兜底。
+    "credential_replay": {"enabled": 1, "hits": 1, "severity": 5, "exclusions": []},
     "slow_scan": {"enabled": 1, "hits": 200, "rounds": 24},
     "slow_bruteforce": {"enabled": 1, "rejects": 15},
     "persistent_source": {"enabled": 1, "rounds": 48, "hits": 100},
@@ -632,9 +635,39 @@ RULE_DIM_LIMITS: dict[tuple[str, str], tuple[int, int]] = {
     ("acct_auth_burst", "hits"): (2, 1000),
     ("acct_cross_domain", "domains"): (2, 100),
 }
-DEFAULT_THRESHOLDS: dict[str, dict[str, int]] = {
+DEFAULT_THRESHOLDS: dict[str, dict[str, Any]] = {
     key: dict(dims) for key, dims in DEFAULT_RULE_POLICY.items()
 }
+
+# ---- 凭据盗用排除条件（2026-12-31）----
+# WAF 访问控制类拦截（URL 禁访策略）动作同样是 block，员工正常请求天然带
+# Cookie/Authorization——不区分「策略拦的」和「攻击拦的」，credential_replay
+# 会把员工正常点击升成严重告警。排除条件按「告警性质 / 策略 / 目标」做日志级
+# 过滤，只作用于挂它的规则（当前仅 credential_replay），其它规则与扫描量口径
+# 不受影响。机制通用：挂在规则策略下，将来别的规则要复用直接接。
+# 纪律：**不按账号或源 IP 排除**——盗凭据攻击恰恰骑着员工身份来，按人加白
+# 会让规则对真攻击失明。可选字段因此只有性质/策略/目标类，没有 username/ip。
+RULE_EXCLUSION_FIELDS: tuple[str, ...] = (
+    "threat_type",   # 攻击类型（别名含 attack_type / rule_category），首选区分轴
+    "rule",          # 告警名 / 策略名
+    "rule_id",       # 策略 / 签名 ID
+    "dst_ip",        # 目标 IP（唯一支持 cidr 网段匹配的字段）
+    "domain",        # 目标域名
+    "url",           # 请求路径
+)
+RULE_EXCLUSION_MATCHES: tuple[str, ...] = ("eq", "contains", "cidr")
+RULE_EXCLUSION_MAX = 20          # 条件行数上限，行之间 OR
+RULE_EXCLUSION_VALUE_MAX = 200   # 单个值长度上限
+
+
+def _default_thresholds() -> dict[str, dict[str, Any]]:
+    """出厂策略的可变副本：exclusions 是列表，必须换新对象，避免调用方
+    原地 append 把 DEFAULT_RULE_POLICY 常量污染了（数值维度浅拷贝即够）。"""
+    out = {key: dict(dims) for key, dims in DEFAULT_THRESHOLDS.items()}
+    for dims in out.values():
+        if isinstance(dims.get("exclusions"), list):
+            dims["exclusions"] = list(dims["exclusions"])
+    return out
 
 
 def _flag(value: Any) -> int:
@@ -665,10 +698,10 @@ class PatrolConfig:
     ineffective_hits: int = 3
     mode: str = "dry-run"
     notify: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_NOTIFY))
-    # 形状阈值：{规则key: {targets, ports, domains, hits}}，页面可配。
-    # 深拷贝默认值，避免调用方改一份把常量污染了。
-    thresholds: dict[str, dict[str, int]] = field(
-        default_factory=lambda: {k: dict(v) for k, v in DEFAULT_THRESHOLDS.items()})
+    # 形状阈值：{规则key: {targets, ports, domains, hits, exclusions}}，页面可配。
+    # 深拷贝默认值（exclusions 列表换新对象），避免调用方改一份把常量污染了。
+    thresholds: dict[str, dict[str, Any]] = field(
+        default_factory=_default_thresholds)
     source: str = "env"             # env / db
     updated_by: str | None = None
     updated_at: Any = None
@@ -893,8 +926,51 @@ def _notify(raw: Any, fallback: dict[str, Any] | None = None) -> dict[str, Any]:
     }
 
 
-def _thresholds(raw: Any, fallback: dict[str, dict[str, int]] | None = None
-                ) -> dict[str, dict[str, int]]:
+def _exclusions(raw: Any, fallback: list | None = None) -> list[dict[str, str]]:
+    """收敛排除条件：合法行保留、非法行丢弃（fail-safe），结构与默认一致。
+
+    与数值阈值「越界回默认」不同，非法排除行是**丢弃**而不是回退：丢弃 =
+    不排除 = 宁多报不漏报——一条配错的排除若悄悄生效，会把真攻击静默放掉，
+    那比多几条误报危险得多。前端保存前逐行校验并提示，这里只做防御性收敛，
+    保证库里的脏数据 / 直接调接口不会污染判定。
+
+    校验口径：字段必须在 RULE_EXCLUSION_FIELDS；匹配方式 eq/contains/cidr；
+    cidr 仅 dst_ip 且值必须能解析成网段；值非空、长度受限；同 (field,match,
+    value) 去重；行数上限 RULE_EXCLUSION_MAX。提交的是完整新列表（整体替换，
+    不与旧值合并）；raw 不是列表时保留 fallback（局部保存未提交该键）。
+    """
+    source = raw if isinstance(raw, list) else (fallback or [])
+    out: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for item in source:
+        if not isinstance(item, dict):
+            continue
+        field = str(item.get("field") or "").strip()
+        match = str(item.get("match") or "").strip().lower()
+        value = str(item.get("value") or "").strip()[:RULE_EXCLUSION_VALUE_MAX]
+        if field not in RULE_EXCLUSION_FIELDS or match not in RULE_EXCLUSION_MATCHES:
+            continue
+        if not value:
+            continue
+        if match == "cidr":
+            if field != "dst_ip":
+                continue
+            try:
+                ipaddress.ip_network(value, strict=False)
+            except ValueError:
+                continue
+        key = (field, match, value.lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"field": field, "match": match, "value": value})
+        if len(out) >= RULE_EXCLUSION_MAX:
+            break
+    return out
+
+
+def _thresholds(raw: Any, fallback: dict[str, dict[str, Any]] | None = None
+                ) -> dict[str, dict[str, Any]]:
     """收敛全部规则的开关与阈值：缺项补默认、越界回原值，结构与默认永远一致。
 
     为什么不像 backend 其它字段那样抛 BizError：阈值只影响「判不判」，配错一
@@ -905,7 +981,7 @@ def _thresholds(raw: Any, fallback: dict[str, dict[str, int]] | None = None
     两轮来源顺序：先出厂默认，再 fallback（库里的原值，局部保存时保留未提交
     的维度），最后 raw（本次提交）。
     """
-    out = {key: dict(dims) for key, dims in DEFAULT_THRESHOLDS.items()}
+    out = _default_thresholds()
     for source in (fallback or {}, raw if isinstance(raw, dict) else {}):
         if not isinstance(source, dict):
             continue
@@ -917,6 +993,9 @@ def _thresholds(raw: Any, fallback: dict[str, dict[str, int]] | None = None
                     continue
                 if dim == "enabled":
                     out[key][dim] = _flag(value)
+                    continue
+                if dim == "exclusions":
+                    out[key][dim] = _exclusions(value, out[key].get(dim))
                     continue
                 low, high = RULE_DIM_LIMITS[(key, dim)]
                 out[key][dim] = _safe_int(value, low, high, out[key][dim])

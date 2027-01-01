@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -294,7 +295,7 @@ def test_rule_meta_and_policy_defaults_match_constants():
     assert str(patrol.CREDENTIAL_SEVERITY) in meta["threshold"]
     policy = patrol_settings.DEFAULT_THRESHOLDS["credential_replay"]
     assert policy == {"enabled": 1, "hits": patrol.CREDENTIAL_REPLAY_HITS,
-                      "severity": patrol.CREDENTIAL_SEVERITY}
+                      "severity": patrol.CREDENTIAL_SEVERITY, "exclusions": []}
     assert patrol._rule_dim("credential_replay", "hits") == patrol.CREDENTIAL_REPLAY_HITS
     assert patrol._rule_dim("credential_replay", "severity") == patrol.CREDENTIAL_SEVERITY
     # 越界值回退默认（severity 只能在 1–5）
@@ -428,3 +429,218 @@ def test_run_patrol_self_check_when_credential_columns_missing(client, monkeypat
         assert scan["blocked_alert"] == 1 and scan["with_credential"] == 0
         assert any("没取到凭据列" in s["msg"] and s["level"] == "warn"
                    for s in run.steps)
+
+
+# ---------------------------------------------------------------- 排除条件
+# 误报场景：WAF 访问控制类拦截（URL 禁访策略）动作也是 block，员工正常点击
+# 天然带 Cookie/Authorization——按「告警性质 / 策略 / 目标」做日志级排除，
+# 只作用于 credential_replay，其它规则与扫描量口径不受影响。
+def _excl_policy(rows):
+    return {"credential_replay": {"enabled": 1, "hits": 1, "severity": 5,
+                                  "exclusions": rows}}
+
+
+def test_exclusion_matcher_eq_contains_cidr():
+    values = {"threat_type": "Access-Control", "rule": "禁止外网访问策略",
+              "rule_id": "10023", "dst_ip": "10.1.2.3",
+              "domain": "sso.corp.com", "url": "/admin/login"}
+    hit = patrol._exclusion_hit
+    assert hit(values, [{"field": "threat_type", "match": "eq", "value": "access-control"}])
+    assert hit(values, [{"field": "rule", "match": "contains", "value": "禁止外网"}])
+    assert hit(values, [{"field": "rule_id", "match": "eq", "value": "10023"}])
+    assert hit(values, [{"field": "dst_ip", "match": "cidr", "value": "10.0.0.0/8"}])
+    assert hit(values, [{"field": "domain", "match": "contains", "value": "corp.com"}])
+    assert hit(values, [{"field": "url", "match": "contains", "value": "/admin"}])
+    # 行之间 OR：第一行不中、第二行中即排除
+    assert hit(values, [{"field": "threat_type", "match": "eq", "value": "sqli"},
+                        {"field": "rule_id", "match": "eq", "value": "10023"}])
+
+
+def test_exclusion_matcher_skips_invalid_and_empty():
+    values = {"threat_type": "访问控制", "dst_ip": "10.1.2.3"}
+    hit = patrol._exclusion_hit
+    assert not hit(values, [])
+    assert not hit(values, [{"field": "threat_type", "match": "eq", "value": ""}])
+    assert not hit(values, [{"field": "username", "match": "eq", "value": "alice"}])
+    assert not hit(values, [{"field": "dst_ip", "match": "cidr", "value": "not-a-cidr"}])
+    assert not hit(values, [{"field": "dst_ip", "match": "cidr", "value": "192.168.0.0/16"}])
+    assert not hit({}, [{"field": "threat_type", "match": "eq", "value": "访问控制"}])
+    # cidr 只对 dst_ip 有意义：别的字段配了 cidr 也不生效（fail-safe）
+    assert not hit({"url": "10.1.2.3"},
+                   [{"field": "url", "match": "cidr", "value": "10.0.0.0/8"}])
+
+
+def test_access_control_block_with_credential_is_excluded():
+    record = _record("45.33.92.1", severity=2, authorization=f"Basic {SECRET_BASIC}",
+                     threat_type="访问控制")
+    scan = patrol.empty_scan_stat()
+    candidates, _ = patrol.build_candidates(
+        [record], utcnow(), scan=scan,
+        thresholds=_excl_policy([{"field": "threat_type", "match": "eq",
+                                  "value": "访问控制"}]))
+    assert candidates == []
+    assert scan["credential_excluded"] == 1
+    # 取数口径不受排除影响：拦截照计、凭据列照计
+    assert scan["blocked_alert"] == 1 and scan["with_credential"] == 1
+    # 同一条日志不配排除时照常判严重——排除是配置行为，不是日志变了
+    on, _ = patrol.build_candidates([record], utcnow())
+    assert on[0].severity == 5 and "credential_replay" in on[0].rule_counts
+
+
+def test_exclusion_only_affects_credential_rule():
+    # 访问控制类 + 凭据 + SQLi 载荷：载荷规则照判，凭据规则被排除，严重度不再提升
+    record = _record("45.33.92.2", severity=2, authorization=f"Basic {SECRET_BASIC}",
+                     threat_type="访问控制", query="id=1' OR '1'='1")
+    candidates, _ = patrol.build_candidates(
+        [record], utcnow(),
+        thresholds=_excl_policy([{"field": "threat_type", "match": "eq",
+                                  "value": "访问控制"}]))
+    assert candidates
+    assert "credential_replay" not in candidates[0].rule_counts
+    assert "web_attack_payload" in candidates[0].rule_counts
+    assert candidates[0].severity == 2
+
+
+@pytest.mark.parametrize("extra,row", [
+    ({"rule_name": "禁止外网访问策略"},
+     {"field": "rule", "match": "contains", "value": "禁止外网"}),
+    ({"rule_id": "10023"}, {"field": "rule_id", "match": "eq", "value": "10023"}),
+    ({"dst_ip": "10.1.2.3"}, {"field": "dst_ip", "match": "cidr", "value": "10.0.0.0/8"}),
+    ({"dst_domain": "sso.corp.com"},
+     {"field": "domain", "match": "contains", "value": "corp.com"}),
+    ({"url": "/blocked/page"}, {"field": "url", "match": "contains", "value": "/blocked"}),
+])
+def test_exclusion_by_policy_and_target_fields(extra, row):
+    record = _record("45.33.92.3", authorization=f"Basic {SECRET_BASIC}", **extra)
+    candidates, _ = patrol.build_candidates([record], utcnow(),
+                                            thresholds=_excl_policy([row]))
+    assert candidates == []
+
+
+def test_non_matching_exclusion_keeps_detection():
+    record = _record("45.33.92.4", authorization=f"Basic {SECRET_BASIC}",
+                     threat_type="sql-injection")
+    candidates, _ = patrol.build_candidates(
+        [record], utcnow(),
+        thresholds=_excl_policy([{"field": "threat_type", "match": "eq",
+                                  "value": "访问控制"}]))
+    assert candidates[0].severity == 5
+    assert "credential_replay" in candidates[0].rule_counts
+
+
+def test_exclusions_normalization_validates_and_caps():
+    good = {"field": "threat_type", "match": "eq", "value": "访问控制"}
+    rows = [good,
+            {"field": "username", "match": "eq", "value": "alice"},       # 非法字段
+            {"field": "rule", "match": "regex", "value": "x"},            # 非法匹配
+            {"field": "rule", "match": "contains", "value": "  "},        # 空值
+            {"field": "dst_ip", "match": "cidr", "value": "999.0.0.0/8"}, # 非法网段
+            {"field": "url", "match": "cidr", "value": "10.0.0.0/8"},     # cidr 非 dst_ip
+            dict(good)]                                                    # 重复行
+    cfg = patrol_settings._thresholds({"credential_replay": {"exclusions": rows}})
+    assert cfg["credential_replay"]["exclusions"] == [good]
+    many = [{"field": "rule_id", "match": "eq", "value": str(i)} for i in range(30)]
+    cfg = patrol_settings._thresholds({"credential_replay": {"exclusions": many}})
+    assert len(cfg["credential_replay"]["exclusions"]) == patrol_settings.RULE_EXCLUSION_MAX
+    # 非法行丢弃不报错（fail-safe：宁多报不漏报），也不影响其它维度
+    cfg = patrol_settings._thresholds(
+        {"credential_replay": {"hits": 3, "exclusions": "junk"}})
+    assert cfg["credential_replay"]["hits"] == 3
+    assert cfg["credential_replay"]["exclusions"] == []
+    # 未接排除机制的规则：提交了也忽略，结构不膨胀
+    cfg = patrol_settings._thresholds({"waf_reject": {"exclusions": [good]}})
+    assert "exclusions" not in cfg["waf_reject"]
+
+
+def test_default_exclusions_list_is_not_shared():
+    cfg = patrol_settings.PatrolConfig()
+    cfg.thresholds["credential_replay"]["exclusions"].append(
+        {"field": "rule", "match": "eq", "value": "x"})
+    assert patrol_settings.DEFAULT_RULE_POLICY["credential_replay"]["exclusions"] == []
+    assert patrol_settings.DEFAULT_THRESHOLDS["credential_replay"]["exclusions"] == []
+
+
+def test_rule_meta_exposes_exclusion_options():
+    meta = patrol.rule_meta("credential_replay")
+    opts = meta["exclusion_options"]
+    assert opts["fields"] == list(patrol_settings.RULE_EXCLUSION_FIELDS)
+    assert opts["matches"] == list(patrol_settings.RULE_EXCLUSION_MATCHES)
+    assert opts["max"] == patrol_settings.RULE_EXCLUSION_MAX
+    assert "exclusion_options" not in patrol.rule_meta("waf_reject")
+
+
+def test_run_patrol_exclusion_filters_access_control_and_reports(client, monkeypatch):
+    """整轮：访问控制拦截被排除、不落候选，执行流水报过滤条数。"""
+    from app.database import SessionLocal
+    from app.models import PatrolCandidate
+    from tests.test_patrol import (THREE_STREAMS, FakeClient, graylog_message,
+                                   patch_settings)
+
+    patch_settings(monkeypatch, patrol_streams=THREE_STREAMS)
+    orig = patrol.load_config
+
+    def patched(db=None, base=None):
+        cfg = orig(db)
+        cfg.thresholds["credential_replay"]["exclusions"] = [
+            {"field": "threat_type", "match": "eq", "value": "访问控制"}]
+        return cfg
+
+    monkeypatch.setattr(patrol, "load_config", patched)
+    payloads = {"waf-1": [
+        graylog_message(f"e{i}", "45.33.92.5", action="reject", severity=2,
+                        extra={"url": "/api/order", "threat_type": "访问控制",
+                               "authorization": f"Basic {SECRET_BASIC}"})
+        for i in range(3)]}
+    with SessionLocal() as db:
+        run = patrol.run_patrol(db, trigger="manual", client=FakeClient(payloads))
+        assert run.status == "ok"
+        scan = run.summary["scan"]
+        assert scan["credential_excluded"] == 3
+        assert scan["blocked_alert"] == 3 and scan["with_credential"] == 3
+        assert db.query(PatrolCandidate).filter(
+            PatrolCandidate.run_id == run.id).count() == 0
+        assert any("排除条件过滤" in s["msg"] for s in run.steps)
+
+
+def test_exclusion_hot_reload_between_rounds(client, monkeypatch):
+    """配置每轮读一次：上一轮判严重，配上排除后下一轮即生效，不用重启。"""
+    from app.database import SessionLocal
+    from app.models import PatrolCandidate
+    from tests.test_patrol import (THREE_STREAMS, FakeClient, graylog_message,
+                                   patch_settings)
+
+    patch_settings(monkeypatch, patrol_streams=THREE_STREAMS)
+    state = {"exclusions": []}
+    orig = patrol.load_config
+
+    def patched(db=None, base=None):
+        cfg = orig(db)
+        cfg.thresholds["credential_replay"]["exclusions"] = list(state["exclusions"])
+        return cfg
+
+    monkeypatch.setattr(patrol, "load_config", patched)
+
+    def make_payloads(prefix):
+        # 每轮用新时间戳：上一轮已统计过的重叠段会被裁掉（_clip_to_new），
+        # 复用旧消息第二轮 fetched=0，测不到热生效。graylog_message 默认
+        # 时间戳截断到整秒（.000），必须显式给到下一轮窗口之后才稳。
+        ts = (utcnow() + timedelta(seconds=3)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        return {"waf-1": [
+            graylog_message(f"{prefix}{i}", "45.33.92.6", action="reject", severity=2,
+                            timestamp=ts,
+                            extra={"url": "/api/order", "threat_type": "访问控制",
+                                   "authorization": f"Basic {SECRET_BASIC}"})
+            for i in range(3)]}
+
+    with SessionLocal() as db:
+        run1 = patrol.run_patrol(db, trigger="manual",
+                                 client=FakeClient(make_payloads("h")))
+        row = db.query(PatrolCandidate).filter(PatrolCandidate.run_id == run1.id).one()
+        assert row.severity == 5
+        state["exclusions"] = [{"field": "threat_type", "match": "eq",
+                                "value": "访问控制"}]
+        run2 = patrol.run_patrol(db, trigger="manual",
+                                 client=FakeClient(make_payloads("k")))
+        assert run2.summary["scan"]["credential_excluded"] == 3
+        assert db.query(PatrolCandidate).filter(
+            PatrolCandidate.run_id == run2.id).count() == 0

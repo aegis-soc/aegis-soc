@@ -240,7 +240,7 @@ Graylog 原始列 → ① field_mapping(平台字段→厂商列, 页面可配)
 | web_attack_payload | URL 攻击载荷 | 参数含 sqli/xss/rce 载荷特征，**单条即判**（`url_payload.py`） |
 | webshell_access | WebShell 访问 | 请求已知后门文件名（`url_probe.webshell_of`），**单条即判**；泛名只认站点根 |
 | nemesiis_exploit | NemesIIS 漏洞利用（CVE-2026-142748） | URL 路径带 WinSxS 载具页 / VB 注入标记 / 三点或反斜杠穿越，**单条即判**，告警类与访问类三流共用（`url_exploit.py`） |
-| credential_replay | 凭据盗用攻击 | 告警类**已拦截**（block/ban/reject）日志里请求仍带身份凭据（Authorization Basic/Bearer/Digest、JWT、身份/会话 Cookie、token/api-key 头或 URL 参数），**单条即判**并把严重度提升到 5；证据只留载体名+类型+`***`，凭据原文不落库不外发（`credential_probe.py`） |
+| credential_replay | 凭据盗用攻击 | 告警类**已拦截**（block/ban/reject）日志里请求仍带身份凭据（Authorization Basic/Bearer/Digest、JWT、身份/会话 Cookie、token/api-key 头或 URL 参数），**单条即判**并把严重度提升到 5；证据只留载体名+类型+`***`，凭据原文不落库不外发（`credential_probe.py`）；可配 `exclusions` 排除条件（threat_type/rule/rule_id/dst_ip/domain/url × eq/contains/cidr，行 OR、上限 20）滤掉访问控制类拦截等误报，只作用于本规则，`scan.credential_excluded` 单列计数 |
 | slow_scan / slow_bruteforce / persistent_source | 跨窗慢速 | 24h 累计条数/轮次、1h REJECT 累计（`patrol_ip_round`） |
 | ip_multi_account | 同源多账号 | 一个源 IP 对 ≥ 5 个账号发起访问（访问类唯一 IP 侧信号） |
 
@@ -249,7 +249,7 @@ Graylog 原始列 → ① field_mapping(平台字段→厂商列, 页面可配)
 **执行日志**：`patrol_run.steps`（JSON）按顺序记每一步（`{i, ms, phase, level, msg}`），
 `summary.rule_scan` 记每条规则的 `{scope, scanned, unit, hits, floor, floor_text, short, truncated}`，
 `summary.scan` 记 `{records, alert, access, with_url, with_url_alert, auth_redirect,
-noise_redirect, blocked_alert, with_credential, streams,
+noise_redirect, blocked_alert, with_credential, credential_excluded, streams,
 skipped{no_ip,proxy,non_public,whitelist}, window_seconds, per_stream_limit, streams_truncated}`。
 规则作用域由 `RULE_SCOPE` 映射（`stream:IPS` / `alert` / `with_url_alert` / `access` / `ledger`），
 所以「未扫到」（`scanned=0`）能区分「没取到列」与「日志干净」——这是解释「候选 0」的唯一依据。

@@ -299,7 +299,7 @@ patrol_run + patrol_candidate（含跨窗快照）＋ patrol_ip_round（每轮�
 | `web_attack_payload` | URL 攻击载荷 | 参数里出现 SQL 注入 / XSS / 命令执行等载荷特征，**单条即判** | 5 |
 | `webshell_access` | WebShell 访问 | 请求已知后门文件名（`shell.php` / `cmd.jsp` / `c99.php` / 根目录 `1.php`…），**单条即判** | 5 |
 | `nemesiis_exploit` | NemesIIS 漏洞利用（CVE-2026-142748） | URL 路径带 WinSxS 载具页 / VB 注入标记 / 三点穿越 / 反斜杠穿越，**单条即判**，WAF / IPS / 零信任三流共用 | 5 |
-| `credential_replay` | 凭据盗用攻击 | 告警类（WAF / IPS / 态感）**已拦截**（`block`/`ban`/`reject`）的日志里，请求仍带身份凭据：`Authorization: Basic/Bearer/Digest`、JWT、身份/会话类 Cookie、`token`/`api-key` 头或 URL 参数。**单条即判**，命中后严重度提升到 **5（严重）**；凭据原文一律脱敏 | 5 |
+| `credential_replay` | 凭据盗用攻击 | 告警类（WAF / IPS / 态感）**已拦截**（`block`/`ban`/`reject`）的日志里，请求仍带身份凭据：`Authorization: Basic/Bearer/Digest`、JWT、身份/会话类 Cookie、`token`/`api-key` 头或 URL 参数。**单条即判**，命中后严重度提升到 **5（严重）**；凭据原文一律脱敏；可配排除条件滤掉访问控制类拦截等误报（§4.6.1） | 5 |
 
 字段名通过 `FIELD_ALIASES`（`backend/app/services/patrol.py`）匹配，例如源 IP 依次尝试
 `src_ip / source_ip / client_ip / remote_addr / srcaddr / attacker_ip / sip / ip`。
@@ -592,7 +592,58 @@ IPS / WAF / NTA 的默认复核字段（`DEFAULT_OPTIONAL`）与 `OPTIONAL_PRIOR
 **页面可调**：「巡检设置 → 规则开关与阈值」里 `credential_replay` 有两个维度——
 `hits`（已拦截且带凭据的条数门槛，默认 1，范围 1–1000）与 `severity`（命中后提升到的
 严重度，默认 5，范围 1–5）。现场若发现大量正常用户被 WAF 误拦且都带会话 Cookie，
-调高 `hits` 压噪，或整条关掉（只停这一条，其它规则照常）。
+**首选配排除条件**（见下节）按告警性质过滤；调高 `hits` 压噪或整条关掉是兜底
+（只停这一条，其它规则照常）。
+
+### 4.6.1 排除条件：滤掉访问控制类拦截等误报
+
+**误报来源**：WAF 的访问控制策略（部分 URL 禁止访问、禁止外网等）动作同样是
+`block`，员工正常点击也会触发，而正常请求天然带着会话 Cookie / Authorization——
+「已拦截 + 带凭据」分不清**策略拦的**和**攻击拦的**。数据源 query 加 `NOT` 是全流
+生效，其它规则与扫描计数跟着一起瞎；规则级 IP 加白更不行——员工 IP 多且动态，
+而且**盗凭据攻击恰恰骑着员工身份来**，按源 IP / 账号加白会把真攻击放掉。
+
+**机制**：规则策略下挂 `exclusions` 列表（默认空），每行 = **字段 + 匹配方式 + 值**，
+行之间 OR，上限 20 行、单值 ≤200 字符。判定点在采集循环「动作已拦截」之后、
+凭据扫描之前：命中排除 → 本条不计 `credential_blocked`、不扫凭据，严重度提升
+自然不发生；**其它规则照常判**（`waf_reject` 等不受影响）。
+
+| 可选字段（契约名，设备列名不同走字段映射） | 用途 | 典型配置 |
+|---|---|---|
+| `threat_type` | 攻击类型（别名含 `attack_type` / `rule_category`），首选区分轴 | eq `访问控制` |
+| `rule` | 告警名 / 策略名 | contains `禁止外网` |
+| `rule_id` | 策略 / 签名 ID | eq `10023` |
+| `dst_ip` | 目标 IP（唯一支持 cidr 的字段） | cidr `10.0.0.0/8` |
+| `domain` | 目标域名（无独立列时从 URL 解析兜底） | contains `example.com` |
+| `url` | 请求路径 | contains `/portal` |
+
+匹配方式三种：`eq`（忽略大小写全等）、`contains`（忽略大小写子串）、
+`cidr`（网段，仅 `dst_ip`）。
+
+**配置与生效**：「巡检设置 → 规则开关与阈值 → 凭据盗用攻击」卡片下的排除条件
+编辑区（字段下拉 + 匹配方式 + 值，行式增删），与 `enabled / hits / severity` 走同一套
+存储与加载——保存进库，**每轮巡检读最新配置，热生效**，不用重启。可选项
+（字段 / 匹配方式 / 行数上限）由 `rule_meta` 的 `exclusions` 块透出，前端不复制字典。
+
+**保存校验（fail-safe）**：字段必须在允许清单、匹配方式合法、`cidr` 仅 `dst_ip`
+且值能解析成网段、值非空、同 (field, match, value) 去重、行数截到上限。与数值阈值
+「越界回默认」不同，**非法排除行是丢弃而不是回退**：丢弃 = 不排除 = 宁多报不漏报——
+一条配错的排除若悄悄生效，会把真攻击静默放掉，比多几条误报危险得多。前端保存前
+逐行校验并提示，后端 `patrol_settings._exclusions` 做防御性收敛（直接改库 / 老配置
+脏数据不会污染判定）；匹配器 `_exclusion_hit` 对空值 / 未知字段 / 解析不了的 CIDR
+一律跳过，同理。提交的是完整新列表（整体替换，不与旧值合并）。
+
+**可观测**：`scan.credential_excluded` 单列被排除的已拦截告警条数，执行流水报
+「排除条件过滤 N 条已拦截告警（不计入凭据盗用）；其它规则与扫描量口径不受影响」。
+`blocked_alert` / `with_credential` 是**取数口径**，排除是**判定闸门**，三者分开计——
+「没请求列」「没人盗凭据」「被过滤」各归各，原有口径自检 warn 不受影响。
+
+**两条纪律**：
+1. 排除按**告警性质 / 策略 / 目标**，不按账号或源 IP——盗凭据攻击就是拿着员工
+   身份来的，按人加白等于自废武功；
+2. 设备没有类型 / 策略字段时，先在 Graylog pipeline 给访问控制日志打标
+   （同 `norm-ztna` 建流清洗套路），再排除该标记；没数据可区分时宁可留着误报
+   人工核对，也不要按 IP 一刀切。
 
 **诚实边界**：这是特征命中，不是盗用确认。命中只说明「拦截日志里有身份凭据」，
 凭据是否真属他人、是否已泄露，要人工去 Graylog 核对原始请求与账号归属。
