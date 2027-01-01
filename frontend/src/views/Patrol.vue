@@ -104,6 +104,26 @@
         <PatrolAiResult :analysis="aiAnalysis" />
       </div>
 
+      <!-- 凭据盗用专属 AI 复核：把采集阶段已脱敏的原始报文交给模型，逐候选判
+           「真盗凭据攻击 / 访问控制误拦 / 存疑」。结论只标注不处置，封不封由人决定；
+           开关在「AI 接入」页（ai_credential_review，默认关）。 -->
+      <div v-if="run && credAiHasInput" class="table-card ai-card" style="margin-bottom: 16px">
+        <div class="card-title ai-head">
+          <span class="ai-head-left">
+            <span>{{ t('patrol.credAi.title') }}</span>
+            <el-tag v-if="credentialAi" size="small" :type="aiTagType(credentialAi)" effect="plain">
+              {{ aiRiskText(credentialAi, t, te) }}
+            </el-tag>
+            <span v-if="credentialAi?.status === 'ok'" class="ai-meta">{{ aiMetaOf(credentialAi) }}</span>
+          </span>
+          <el-button v-if="canRun" size="small" :loading="credAiLoading" :disabled="isRunning" @click="rerunCredAi">
+            {{ t('patrol.credAi.rerun') }}
+          </el-button>
+        </div>
+        <div class="text-muted ai-hint">{{ t('patrol.credAi.hint') }}</div>
+        <PatrolCredentialAiResult :analysis="credentialAi" />
+      </div>
+
       <!-- 执行日志：默认收起，点标题才展开。巡检是个黑盒——页面上只有「候选 8」时，
            没人回答得了「19 条规则跑没跑」「URL 规则扫了几条」；「候选 0」到底是日志
            干净还是压根没扫到，也只能靠这张表解释。 -->
@@ -289,6 +309,11 @@
                     @click.stop="openIpHistory(row.ip_value)">{{ row.ip_value }}</span>
               <el-tag v-if="row.history?.from_history" size="small" type="warning" effect="plain" style="margin-left: 6px">
                 {{ t('patrol.col.sourceHistory') }}
+              </el-tag>
+              <el-tag v-if="credVerdictOf(row.ip_value)" size="small"
+                      :type="credVerdictType(credVerdictOf(row.ip_value))" effect="plain"
+                      style="margin-left: 6px" :title="t('patrol.credAi.tagTip')">
+                {{ credVerdictText(credVerdictOf(row.ip_value)) }}
               </el-tag>
             </template>
           </el-table-column>
@@ -1029,6 +1054,11 @@
               <template #default="{ row }">
                 <span class="mono ip-link" :title="t('patrol.ipHistory.tip')"
                       @click.stop="openIpHistory(row.ip_value)">{{ row.ip_value }}</span>
+                <el-tag v-if="credVerdictOf(row.ip_value, detail.credential_ai)" size="small"
+                        :type="credVerdictType(credVerdictOf(row.ip_value, detail.credential_ai))"
+                        effect="plain" style="margin-left: 6px" :title="t('patrol.credAi.tagTip')">
+                  {{ credVerdictText(credVerdictOf(row.ip_value, detail.credential_ai)) }}
+                </el-tag>
               </template>
             </el-table-column>
             <el-table-column prop="hits" :label="t('patrol.col.hits')" width="80" align="right" />
@@ -1058,6 +1088,11 @@
         <div class="detail-block">
           <div class="detail-label">{{ t('patrol.ai.title') }}</div>
           <PatrolAiResult :analysis="detail.ai_analysis" :empty-text="t('patrol.ai.notTriggered')" />
+        </div>
+        <div v-if="detail.credential_ai || (detail.candidates || []).some((c) => c.credential_samples?.length)"
+             class="detail-block">
+          <div class="detail-label">{{ t('patrol.credAi.title') }}</div>
+          <PatrolCredentialAiResult :analysis="detail.credential_ai" />
         </div>
         <div class="detail-block">
           <div class="detail-label">{{ t('patrol.detail.summary') }}</div>
@@ -1338,6 +1373,7 @@ import { api } from '../api'
 import { store } from '../store'
 import RuleEvidence from '../components/RuleEvidence.vue'
 import PatrolAiResult from '../components/PatrolAiResult.vue'
+import PatrolCredentialAiResult from '../components/PatrolCredentialAiResult.vue'
 import { fmtDateTime as fmtTime, fmtShort, parseServerTime } from '../utils/time'
 import { aiRiskText, aiTagType, canManualBan, decisionLabel, decisionTagType as decisionType, isBlacklistedDecision, pickLabel } from '../utils/patrolTags'
 
@@ -1826,6 +1862,49 @@ async function rerunHistoryAi(row) {
     /* 拦截器已提示 */
   } finally {
     aiRerunId.value = null
+  }
+}
+
+// ---- 凭据盗用专属 AI 复核：脱敏报文逐候选判误报，结论只标注不处置 ----
+const credAiLoading = ref(false)
+const credentialAi = computed(() => run.value?.credential_ai || null)
+const credAiHasInput = computed(() => {
+  const r = run.value
+  if (!r) return false
+  return !!(r.credential_ai || (r.candidates || []).some((c) => c.credential_samples?.length))
+})
+const CRED_VERDICT_TYPE = { real_attack: 'danger', false_positive: 'success', uncertain: 'warning' }
+function credVerdictType(v) { return CRED_VERDICT_TYPE[v] || 'info' }
+function credVerdictText(v) {
+  const key = `patrol.credAi.verdictLabel.${v}`
+  return te(key) ? t(key) : (v || '—')
+}
+// 按 IP 取复核结论（候选行标签用）；source 缺省为本轮，详情抽屉传 detail.credential_ai
+function credVerdictOf(ip, source) {
+  const a = source === undefined ? credentialAi.value : source
+  if (!ip || !a || a.status !== 'ok' || !Array.isArray(a.findings)) return ''
+  const hit = a.findings.find((f) => f.ip === ip)
+  return hit?.verdict || ''
+}
+async function rerunCredAi() {
+  const runId = run.value?.id
+  if (!runId || credAiLoading.value) return
+  credAiLoading.value = true
+  try {
+    const data = await api.patrolCredentialAi(runId)
+    const next = data?.credential_ai || null
+    if (run.value && run.value.id === runId) {
+      run.value = { ...run.value, credential_ai: next }
+    }
+    if (next?.status === 'ok') {
+      ElMessage.success(t('patrol.credAi.toastDone'))
+    } else if (next) {
+      ElMessage.warning(next.error || next.reason || t('patrol.credAi.notTriggered'))
+    }
+  } catch (e) {
+    /* 拦截器已提示 */
+  } finally {
+    credAiLoading.value = false
   }
 }
 const globalWhitelistVisible = ref(false)

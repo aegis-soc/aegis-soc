@@ -66,6 +66,7 @@ export const api = {
   patrolRunDetail: (id, params) => http.get(`/patrols/${id}`, { params, timeout: 30000 }),
   // 对该轮巡检手动重跑 AI 异常研判（同步等模型返回，最多约 25s）
   patrolAiAnalysis: (id) => http.post(`/patrols/${id}/ai-analysis`, null, { timeout: 60000 }),
+  patrolCredentialAi: (id) => http.post(`/patrols/${id}/credential-ai`, null, { timeout: 60000 }),
   // 巡检日报 / 周报 / 月报：列表直接带聚合统计与 AI 总结（日报 30 天、周报 4 期、月报 2 期）
   patrolReports: (params) => http.get('/patrols/reports', { params, timeout: 30000 }),
   // 生成 / 重新生成指定周期报告（同步等 AI 总结，最长约 30s）
@@ -191,6 +192,16 @@ export const api = {
   saveIpVerdictSettings: (data) => http.put('/system/ip-verdict', data),
   recalcIpVerdict: () => http.post('/system/ip-verdict/recalc'),
   checkUpdate: (force = false) => http.get('/system/update/check', { params: { force: force ? 1 : 0 } }),
+  // 配置备份（系统设置 → 备份与恢复）：导出为 JSON 文件（不含密钥）
+  configExport: (scope) => http.get('/config/export', { params: { scope }, responseType: 'blob' }),
+  configImportPreview: (data) => http.post('/config/import/preview', data, { timeout: 60000 }),
+  configImport: (data) => http.post('/config/import', data, { timeout: 60000 }),
+  // 配置快照：导入前自动留底 + 手动保存，支持下载与一键回滚
+  configSnapshots: () => http.get('/config/snapshots', { timeout: 30000 }),
+  configSnapshotCreate: (data) => http.post('/config/snapshots', data, { timeout: 30000 }),
+  configSnapshotDownload: (id) => http.get(`/config/snapshots/${id}/download`, { responseType: 'blob' }),
+  configSnapshotRestore: (id) => http.post(`/config/snapshots/${id}/restore`, null, { timeout: 60000 }),
+  configSnapshotDelete: (id) => http.delete(`/config/snapshots/${id}`),
   // 生成主密钥并写入后端密钥卷；rotate=true 表示「承认已有凭据作废」
   generateMasterKey: (rotate = false) => http.post('/system/master-key', { rotate: Boolean(rotate) }),
 }

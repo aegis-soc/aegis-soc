@@ -39,10 +39,11 @@ from app.database import utcnow
 from app.engines.validation import check_whitelist, validate_ioc
 from app.models import (AlertEvent, IocIndicator, PatrolCandidate, PatrolIpRound,
                         PatrolRuleWhitelist, PatrolRun)
-from app.services import (credential_probe, ip_verdict, patrol_ai, patrol_notify,
-                          patrol_settings, ua_probe, url_exploit, url_payload,
-                          url_probe)
+from app.services import (credential_probe, ip_verdict, patrol_ai, patrol_credential_ai,
+                          patrol_notify, patrol_settings, ua_probe, url_exploit,
+                          url_payload, url_probe)
 from app.services.mcp_client import McpError, McpHttpClient, mask_url, parse_tool_result
+from app.services.ai import redact
 from app.services.patrol_settings import (PatrolConfig, SOURCE_HINTS, DEFAULT_THRESHOLDS,
                                           RULE_EXCLUSION_FIELDS, RULE_EXCLUSION_MATCHES,
                                           RULE_EXCLUSION_MAX, mapping_steals_contract)
@@ -76,6 +77,10 @@ FIELD_ALIASES: dict[str, tuple[str, ...]] = {
         "rule", "title", "event_definition_title", "message",
     ),
     "message_id": ("_id", "message_id", "id", "gl2_message_id", "event_id"),
+    # 原始报文：仅 credential_replay 启用时随告警流请求（见 build_search_arguments），
+    # 供凭据盗用专属 AI 复核看上下文。**只以脱敏样本形式落库**（credential_probe.
+    # mask_packet + redact.scrub_text），凭据原文不落库不外发。
+    "message": ("message", "raw_message", "msg", "log_message", "event_message"),
     "timestamp": ("timestamp", "event_time", "time", "@timestamp", "created_at"),
     "url": ("url", "r_url", "request_uri", "uri", "http_url", "cs_uri_stem"),
     "request_type": ("l7_app_request_type", "request_type", "access_type", "auth_type"),
@@ -1309,6 +1314,10 @@ class Candidate:
     # 「已拦截且带身份凭据」的告警条数：规则计数原料（一条日志最多计 1 次，
     # 不随命中载体个数放大——一个请求挂 3 个 Cookie 仍是一次凭据盗用事件）。
     credential_blocked: int = 0
+    # 凭据盗用专属 AI 复核的报文样本（最多 3 条）：{message_id, ts, stream, text}。
+    # text 是**采集阶段就脱敏**的报文（凭据值→方括号记法、内网 IP 等→占位符），
+    # 落库与外发都不含凭据原文；复检仍有命中的样本直接丢弃（fail-closed）。
+    credential_samples: list[dict[str, str]] = field(default_factory=list)
     # WAF REJECT 证据（waf_reject / bruteforce_login 达阈值才成规则，循环里先攒）：
     # 原来只留一个「首次 URL」，设备没带 URL 就只剩「无样本」——值班员看不到打的
     # 是哪个 URL、落到哪台目标，没法判断该不该封。现在记去重 URL 数、去重目标数
@@ -1991,6 +2000,23 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                                     (h.kind, h.carrier) != (hit.kind, hit.carrier)
                                     for h in candidate.credential_hits):
                                 candidate.credential_hits.append(hit)
+                        # 报文样本（供凭据专属 AI 复核与人工核对）：采集阶段即
+                        # 脱敏——凭据值抹掉留载体，内网 IP/邮箱等换占位符；复检
+                        # 仍命中就丢弃（fail-closed），绝不把原文落库。每候选≤3条。
+                        if len(candidate.credential_samples) < 3:
+                            masked, _cn = credential_probe.mask_packet(
+                                _first(record, FIELD_ALIASES["message"]))
+                            if masked:
+                                scrubbed, _sn = redact.scrub_text(masked)
+                                if not redact.scan_sensitive(scrubbed):
+                                    candidate.credential_samples.append({
+                                        "message_id": str(
+                                            _first(record, FIELD_ALIASES["message_id"])
+                                            or "")[:64],
+                                        "ts": seen_at.isoformat() if seen_at else "",
+                                        "stream": stream,
+                                        "text": scrubbed,
+                                    })
 
         # 「有告警但没拦」的两条规则只做**采集**，判定放到循环后：单条可能是
         # 设备误报，必须看多目标 / 多端口 / 多域名 / 高频这四种形状才判。
@@ -2786,7 +2812,13 @@ def build_search_arguments(client: McpHttpClient, stream: dict[str, Any], start:
     if template:
         return render_args(template, stream_id=stream_id, query=query,
                            start=start, end=end, limit=limit)
-    wanted = _request_fields(stream) if with_fields else []
+    # 凭据盗用专属 AI 复核要看原始报文：规则启用且是告警流时附加请求 message
+    # 列（访问类不请求——零信任报文不进这条规则，也不该把员工报文拉回来）。
+    extra: list[str] = []
+    if (str(stream.get("log_nature") or "alert") == "alert"
+            and _rule_enabled("credential_replay", cfg.thresholds)):
+        extra.append("message")
+    wanted = _request_fields(stream, extra=extra) if with_fields else []
     return map_arguments(
         schema if schema is not None else _tool_schema(client, cfg.tool),
         stream_id=stream_id, query=query, start=start, end=end, limit=limit,
@@ -2798,7 +2830,8 @@ def build_search_arguments(client: McpHttpClient, stream: dict[str, Any], start:
     )
 
 
-def _request_fields(stream: dict[str, Any]) -> list[str]:
+def _request_fields(stream: dict[str, Any],
+                    extra: list[str] | None = None) -> list[str]:
     """把配置翻成要向 Graylog 请求的列名。
 
     顺序：``field_mapping`` 显式映射 > 内置别名（``ts``→``timestamp``）> 同名直传。
@@ -2850,6 +2883,14 @@ def _request_fields(stream: dict[str, Any]) -> list[str]:
                        "dst_domain"):
         if domain_col and domain_col not in out:
             out.append(domain_col)
+    # 功能附加列（如凭据复核要的原始报文 message）：排在复核字段之前、时间/
+    # 来源/域名兜底之后——它服务一条具体规则，比通用复核字段更不该被挤掉。
+    for name in extra or []:
+        if len(out) >= 32:
+            break
+        graylog = _graylog(name)
+        if graylog and graylog not in out:
+            out.append(graylog)
     # 只剩「32 列 - 已占」的额度给复核字段，占满即止；缺了它们只是少几条查证信息。
     # 排序是稳定排序：不在优先级表里的字段保持配置原顺序，排在已知字段之后。
     ranked = {name: i for i, name in enumerate(OPTIONAL_PRIORITY)}
@@ -4163,6 +4204,7 @@ def _run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system
                 rules=candidate.rules_payload(),
                 samples=candidate.samples or None,
                 evidence=candidate.evidence or None,
+                credential_samples=candidate.credential_samples or None,
                 decision=candidate.decision,
                 decision_reason=candidate.decision_reason[:255] if candidate.decision_reason else None,
                 first_seen=candidate.first_seen,
@@ -4193,6 +4235,18 @@ def _run_patrol(db: Session, *, trigger: str = "cron", created_by: str = "system
                 db.commit()
             except Exception as exc:  # noqa: BLE001 - AI 判探不能反噬巡检
                 logger.warning("日志巡检 AI 研判失败（不影响巡检结果）：%s", exc)
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
+        # 凭据盗用专属 AI 复核：开关开启且本轮有带报文样本的凭据候选才调用。
+        # 只标注结论（real_attack/false_positive/uncertain），不改候选与封禁判定。
+        if patrol_credential_ai.should_review(db, run):
+            try:
+                run.credential_ai = patrol_credential_ai.review_run(db, run, trigger=trigger)
+                db.commit()
+            except Exception as exc:  # noqa: BLE001 - AI 复核不能反噬巡检
+                logger.warning("凭据盗用 AI 复核失败（不影响巡检结果）：%s", exc)
                 try:
                     db.rollback()
                 except Exception:

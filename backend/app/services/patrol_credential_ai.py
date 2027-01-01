@@ -1,0 +1,324 @@
+"""凭据盗用专属 AI 复核：把**脱敏后的原始报文**交给模型，逐候选判误报。
+
+为什么单独一条通道
+------------------
+``credential_replay`` 是特征命中（已拦截 + 带凭据），不是盗用确认。WAF 访问
+控制策略（部分 URL 禁访 / 禁止外网）动作同样是 block，员工正常点击也带会话
+Cookie——这类误报靠规则阈值压不干净，排除条件又要先知道设备用哪个字段区分。
+让模型看**具体报文上下文**（URL、策略名、动作、凭据载体类型、UA）来判
+「这是访问控制误拦还是真盗凭据攻击」，是比调阈值更对症的降噪手段。
+
+与整轮 AI 研判（``patrol_ai``）的分工：整轮研判发的是脱敏**摘要**，看全局
+态势；本通道只针对凭据候选发**报文样本**，逐 IP 给结论。两者独立开关、独立
+审计 purpose，互不替代。
+
+外发边界（硬约束，沿用 ``docs/ai-data-boundary.md``）
+----------------------------------------------------
+- 报文在**采集阶段就已脱敏**（``credential_probe.mask_packet`` 抹凭据值 +
+  ``ai.redact.scrub_text`` 清洗内网 IP/邮箱等），落库的 ``credential_samples``
+  与这里外发的是同一份脱敏文本——**凭据值永不出网，full 档也不放宽**；
+- 候选仍以 ``c1/c2…`` 编号引用，真实 IP 只在解析后回填给页面展示；
+- 独立开关 ``ai_credential_review``（默认关）：报文上下文比摘要档外发内容多，
+  须管理员显式开启；档位 ``none`` 或未配置 AI 时同样跳过；
+- 统一走 :func:`app.services.ai.guard.send`（``purpose=patrol_credential``），
+  出口复检命中即拒发，每次外发记 ``ai_call_log``。
+
+**只标注，不处置**：结论（real_attack / false_positive / uncertain）只随轮次
+落库供人查看，不改候选严重度、不改封禁判定、不自动排除——AI 判错也不能放掉
+真攻击，封不封由人决定。
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from app.database import utcnow
+from app.models import PatrolCandidate, PatrolRun
+from app.runtime import runtime
+from app.services.ai import client as ai_client
+from app.services.ai import guard as ai_guard
+
+logger = logging.getLogger("aegis")
+
+PURPOSE = "patrol_credential"
+AI_MAX_CANDIDATES = 10     # 单次复核候选上限：报文比摘要贵，取严重度/条数前 N
+AI_MAX_PACKETS = 3         # 每候选最多 3 条报文样本（与采集上限一致）
+
+# 发给模型的字段逻辑名（写 ai_call_log.fields；只记名字不记值）
+AUDIT_FIELDS = [
+    "window", "totals", "candidates.key", "candidates.severity",
+    "candidates.hits", "candidates.streams", "candidates.rules",
+    "candidates.packets",
+]
+
+INSTRUCTION = (
+    "你是 SOC 安全运营团队的凭据盗用复核助手。下面是一次日志巡检里命中「凭据盗用」"
+    "规则的候选：边界安全产品（WAF/IPS/态势感知）**已拦截**的请求里仍带着身份凭据"
+    "（Authorization/JWT/会话 Cookie/token）。每个候选以 c1、c2… 编号，附最多 3 条"
+    "**已脱敏的原始报文**——凭据值已抹掉（方括号记法如 Authorization[Basic 已脱敏]、"
+    "Cookie[JSESSIONID 已脱敏] 只保留载体与类型），内网 IP/邮箱等已换占位符，"
+    "其余上下文（URL、策略名、动作、UA、正文）原样保留。\n"
+    "任务：逐候选判断这条「拦截带凭据」到底是——\n"
+    "1) real_attack：攻击者拿盗来的凭据继续打（请求带攻击载荷/探测路径/异常 UA，"
+    "或策略名明确是攻击类签名）；\n"
+    "2) false_positive：访问控制类误拦或正常业务（策略名/类型是 URL 禁访、禁止外网、"
+    "访问控制等，请求本身是正常页面/接口，员工正常点击也会触发）；\n"
+    "3) uncertain：报文上下文不足以区分。\n"
+    "判 false_positive 时尽量给出可落地的排除条件建议（如「threat_type 全等 访问控制」"
+    "「rule 包含 禁止外网」），供运营在规则排除条件里配置。\n"
+    "纪律：只依据给出的报文与上下文推断，不要编造未提供的字段；凭据值已脱敏，"
+    "不要试图还原或猜测凭据内容；引用候选必须用给定的 c 编号；你只给结论与建议，"
+    "不执行任何封禁或排除操作。\n"
+    "严格只输出一个 JSON 对象，不要 markdown 代码块，不要额外解释文字。格式：\n"
+    '{"summary":"不超过120字的总体结论",'
+    '"findings":[{"candidate":"c1","verdict":"real_attack|false_positive|uncertain",'
+    '"category":"access_control|business|attack|unknown",'
+    '"confidence":0.0到1.0的小数,'
+    '"reason":"不超过120字的判断依据（引用报文里的具体线索）",'
+    '"advice":"不超过100字的处置或排除条件建议，无则空字符串"}]}\n'
+    "findings 必须覆盖全部给出的候选，每个候选一条。"
+)
+
+_VERDICT_ALIASES = {
+    "real_attack": "real_attack", "attack": "real_attack", "true": "real_attack",
+    "real": "real_attack", "攻击": "real_attack", "真实攻击": "real_attack",
+    "盗用": "real_attack", "true_positive": "real_attack",
+    "false_positive": "false_positive", "false": "false_positive",
+    "fp": "false_positive", "误报": "false_positive", "正常": "false_positive",
+    "business": "false_positive", "access_control": "false_positive",
+    "uncertain": "uncertain", "unknown": "uncertain", "suspect": "uncertain",
+    "存疑": "uncertain", "不确定": "uncertain",
+}
+
+
+def _iso_now() -> str:
+    return utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def enabled() -> bool:
+    """开关 + 接入 + 档位三者齐备才复核（任一不满足都只跳过，不影响巡检）。"""
+    return (bool(runtime.ai_credential_review)
+            and ai_client.configured()
+            and ai_guard.current_level() != "none")
+
+
+def _credential_rows(db: Session, run: PatrolRun) -> list[PatrolCandidate]:
+    return (
+        db.query(PatrolCandidate)
+        .filter(PatrolCandidate.run_id == run.id,
+                PatrolCandidate.credential_samples.isnot(None))
+        .order_by(PatrolCandidate.severity.desc(),
+                  PatrolCandidate.hits.desc(),
+                  PatrolCandidate.id.asc())
+        .limit(AI_MAX_CANDIDATES)
+        .all()
+    )
+
+
+def should_review(db: Session, run: PatrolRun) -> bool:
+    """自动复核条件：开关开且本轮有带报文样本的凭据候选。"""
+    if not enabled():
+        return False
+    return (
+        db.query(PatrolCandidate.id)
+        .filter(PatrolCandidate.run_id == run.id,
+                PatrolCandidate.credential_samples.isnot(None))
+        .first() is not None
+    )
+
+
+def _rule_names(rules: Any) -> list[str]:
+    out: list[str] = []
+    if isinstance(rules, list):
+        for item in rules[:8]:
+            if isinstance(item, dict):
+                name = str(item.get("name") or item.get("key") or "").strip()[:64]
+                if name and name not in out:
+                    out.append(name)
+    return out
+
+
+def _packets(samples: Any) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    if isinstance(samples, list):
+        for item in samples[:AI_MAX_PACKETS]:
+            if not isinstance(item, dict):
+                continue
+            text = str(item.get("text") or "").strip()
+            if not text:
+                continue
+            out.append({
+                "ts": str(item.get("ts") or "")[:32],
+                "stream": str(item.get("stream") or "")[:32],
+                "text": text,
+            })
+    return out
+
+
+def build_payload(run: PatrolRun, rows: list[Any]) -> dict[str, Any]:
+    """构造待外发的复核报文（公开给测试只读使用）。候选只有 c 编号，无真实 IP。"""
+    minutes = 0
+    try:
+        if run.window_start and run.window_end:
+            minutes = max(0, int((run.window_end - run.window_start).total_seconds() // 60))
+    except (TypeError, AttributeError):
+        minutes = 0
+    items: list[dict[str, Any]] = []
+    for idx, row in enumerate(rows[:AI_MAX_CANDIDATES], start=1):
+        packets = _packets(row.credential_samples)
+        if not packets:
+            continue
+        items.append({
+            "key": f"c{idx}",
+            "severity": int(row.severity or 0),
+            "hits": int(row.hits or 0),
+            "streams": [s.strip() for s in str(row.streams or "").split(",") if s.strip()][:8],
+            "rules": _rule_names(row.rules),
+            "packets": packets,
+        })
+    return {
+        "window": {"minutes": minutes},
+        "totals": {"credential_candidates": len(items)},
+        "candidates": items,
+    }
+
+
+def _norm_verdict(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    return _VERDICT_ALIASES.get(text, "uncertain")
+
+
+def _norm_confidence(value: Any) -> float:
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if num > 1:                      # 模型有时给百分制
+        num = num / 100.0
+    return round(max(0.0, min(1.0, num)), 2)
+
+
+def _norm_candidate_key(value: Any) -> str:
+    text = str(value or "").strip()
+    match = re.search(r"c\s*0*([1-9]\d*)", text, re.I)
+    if match:
+        return f"c{int(match.group(1))}"
+    if text.isdigit():
+        return f"c{int(text)}"
+    return ""
+
+
+def _parse_reply(text: str) -> dict[str, Any]:
+    raw = (text or "").strip()
+    if not raw:
+        raise ValueError("模型返回为空")
+    body = raw
+    fenced = re.search(r"```(?:json)?\s*(.*?)```", body, re.S | re.I)
+    if fenced:
+        body = fenced.group(1).strip()
+    start, end = body.find("{"), body.rfind("}")
+    if start < 0 or end <= start:
+        raise ValueError("回复里没有 JSON 对象")
+    obj = json.loads(body[start:end + 1])
+    if not isinstance(obj, dict):
+        raise ValueError("回复不是 JSON 对象")
+    summary = str(obj.get("summary") or "").strip()[:500]
+    findings: list[dict[str, Any]] = []
+    raw_findings = obj.get("findings")
+    if isinstance(raw_findings, list):
+        for item in raw_findings[:AI_MAX_CANDIDATES]:
+            if not isinstance(item, dict):
+                continue
+            key = _norm_candidate_key(item.get("candidate") or item.get("key"))
+            if not key:
+                continue
+            findings.append({
+                "candidate": key,
+                "verdict": _norm_verdict(item.get("verdict")),
+                "category": str(item.get("category") or "unknown").strip()[:40],
+                "confidence": _norm_confidence(item.get("confidence")),
+                "reason": str(item.get("reason") or "").strip()[:300],
+                "advice": str(item.get("advice") or "").strip()[:200],
+            })
+    return {"parsed": True, "summary": summary, "findings": findings}
+
+
+def _skipped(reason: str, *, trigger: str) -> dict[str, Any]:
+    return {
+        "status": "skipped", "reason": reason, "error": reason,
+        "level": ai_guard.current_level(), "model": "",
+        "created_at": _iso_now(), "trigger": trigger,
+    }
+
+
+def review_run(db: Session, run: PatrolRun, *, trigger: str = "auto") -> dict[str, Any]:
+    """对本轮凭据候选做一次专属 AI 复核，返回可写入 ``PatrolRun.credential_ai`` 的字典。
+
+    不抛业务异常：未开启/未配置/被拦截/失败/解析失败都收敛成 status。
+    **只标注不处置**：不触碰候选的 severity / decision。
+    """
+    if not ai_client.configured():
+        return _skipped("未配置 AI 接入：到「AI 接入」页填写接口地址与 API Key", trigger=trigger)
+    if not runtime.ai_credential_review:
+        return _skipped("凭据盗用 AI 复核未开启：到「AI 接入」页打开「凭据盗用报文复核」开关",
+                        trigger=trigger)
+    level = ai_guard.current_level()
+    if level == "none":
+        return _skipped("AI 外发档位为「不外发」：到「AI 接入」页调整档位后再试", trigger=trigger)
+
+    rows = _credential_rows(db, run)
+    payload = build_payload(run, rows)
+    if not payload["candidates"]:
+        return _skipped("本轮没有带报文样本的凭据盗用候选", trigger=trigger)
+
+    model = ai_client.model_name()
+    # redactions：报文样本在采集阶段已逐条脱敏，这里按样本数记「已脱敏处数」
+    redactions = sum(len(c["packets"]) for c in payload["candidates"])
+    try:
+        reply = ai_guard.send(
+            db=db, purpose=PURPOSE, instruction=INSTRUCTION,
+            payload=payload, fields=list(AUDIT_FIELDS), redactions=redactions,
+            timeout=30,
+        )
+    except Exception as exc:  # noqa: BLE001 - AI 复核不能反噬巡检结果
+        logger.warning("凭据盗用 AI 复核调用异常：%s", exc)
+        return {
+            "status": "failed", "error": f"AI 调用异常：{exc}"[:300],
+            "level": level, "model": model, "created_at": _iso_now(),
+            "trigger": trigger,
+        }
+    if not reply.ok:
+        logger.info("凭据盗用 AI 复核未产出：status=%s reason=%s", reply.status, reply.reason)
+        return {
+            "status": reply.status, "error": (reply.reason or "")[:300],
+            "level": level, "model": model, "created_at": _iso_now(),
+            "trigger": trigger,
+        }
+
+    base = {
+        "status": "ok", "level": level, "model": model,
+        "created_at": _iso_now(), "trigger": trigger,
+        "candidates_total": len(payload["candidates"]),
+    }
+    try:
+        parsed = _parse_reply(reply.text or "")
+    except Exception as exc:  # noqa: BLE001 - 未按 JSON 输出时保留原文供人看
+        logger.info("凭据盗用 AI 复核回复解析失败：%s", exc)
+        return {
+            **base, "parsed": False,
+            "error": f"模型回复不是约定的 JSON：{exc}"[:200],
+            "text": (reply.text or "")[:4000],
+        }
+    # 真实 IP 只回填给页面定位；外发 payload 里始终只有 c 编号。
+    # 与 build_payload 同口径过滤（无有效报文的行不占 c 编号），避免编号错位。
+    valid_rows = [r for r in rows if _packets(r.credential_samples)]
+    ip_map = {f"c{i}": row.ip_value
+              for i, row in enumerate(valid_rows[:AI_MAX_CANDIDATES], start=1)}
+    for finding in parsed.get("findings") or []:
+        finding["ip"] = ip_map.get(finding.get("candidate") or "", "")
+    parsed.update(base)
+    return parsed

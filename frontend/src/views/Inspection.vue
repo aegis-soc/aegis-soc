@@ -148,6 +148,24 @@
         <div v-if="c.key === 'devices' && c.data && (c.data.offline || []).length" class="check-detail">
           <div v-for="d in c.data.offline" :key="d.device" class="mono">✗ {{ t('inspection.check.offline', { device: d.device, plugin: d.plugin, message: d.message }) }}</div>
         </div>
+        <div v-if="c.key === 'config' && c.data" class="check-detail">
+          <div v-if="!(c.data.findings || []).length" class="cfg-finding cfg-info">
+            <el-tag size="small" type="success" effect="plain">ok</el-tag>
+            <span>{{ t('inspection.check.configClean') }}</span>
+          </div>
+          <div v-else class="cfg-finding-list">
+            <div v-for="(f, i) in c.data.findings" :key="'cfg' + i" class="cfg-finding" :class="'cfg-' + f.level">
+              <el-tag size="small" :type="f.level === 'fail' ? 'danger' : (f.level === 'warn' ? 'warning' : 'info')" effect="plain">
+                {{ t('inspection.check.level.' + f.level) }}
+              </el-tag>
+              <span class="cfg-target">{{ f.target }}</span>
+              <b class="cfg-title">{{ f.title }}</b>
+              <span class="cfg-detail">{{ f.detail }}</span>
+              <span v-if="f.fix" class="cfg-fix">💡 {{ f.fix }}</span>
+              <el-button v-if="f.page" link type="primary" size="small" @click="goFix(f.page)">{{ t('inspection.check.goFix') }}</el-button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -230,10 +248,18 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { fmtDateTime } from '../utils/time'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api } from '../api'
 
 const { t, te } = useI18n()
+const router = useRouter()
+// 配置体检 findings 的 page 字段与路由名并非一一对应（ai → ai-access）
+const PAGE_ROUTES = { logSources: 'logSources', patrol: 'patrol', ai: 'ai-access' }
+function goFix(page) {
+  const name = PAGE_ROUTES[page]
+  if (name) router.push({ name })
+}
 const report = ref(null)
 const history = ref([])
 const total = ref(0)
@@ -382,6 +408,17 @@ onMounted(() => { loadLatest(); loadHistory() })
 .check-summary { margin-top: 8px; font-size: 13px; line-height: 1.7; color: var(--el-text-color-regular); }
 .check-advice { margin-top: 8px; font-size: 12px; color: var(--el-text-color-secondary); background: var(--el-fill-color-light); border-radius: 6px; padding: 6px 10px; }
 .check-detail { margin-top: 8px; font-size: 12px; color: var(--el-text-color-regular); }
+.cfg-finding-list { display: flex; flex-direction: column; gap: 6px; }
+.cfg-finding {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px;
+  font-size: 12px; line-height: 1.6; padding: 4px 0;
+  border-bottom: 1px dashed var(--el-border-color-lighter);
+}
+.cfg-finding:last-child { border-bottom: none; }
+.cfg-target { font-weight: 600; color: var(--el-text-color-primary); }
+.cfg-title { font-weight: 500; }
+.cfg-detail { color: var(--el-text-color-regular); word-break: break-word; }
+.cfg-fix { color: var(--el-text-color-secondary); flex-basis: 100%; word-break: break-word; }
 
 .detail-row { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
 .dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }

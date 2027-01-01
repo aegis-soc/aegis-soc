@@ -33,6 +33,17 @@ AUTH_CHOICES = {"token", "bearer", "basic", "none", "raw"}
 MODES = {"dry-run", "assist", "auto"}
 TOKEN_MASK = "********"
 
+# 巡检整数型参数的合法区间（字段名 → (中文名, 下限, 上限)）。
+# 保存与「配置备份导入预览」共用同一份，避免两处边界各写一遍漂移。
+PATROL_INT_BOUNDS: dict[str, tuple[str, int, int]] = {
+    "interval_seconds": ("巡检间隔", 60, 3600),
+    "overlap_seconds": ("窗口重叠", 0, 600),
+    "max_records": ("单轮上限", 1, 10000),
+    "timeout_seconds": ("超时时间", 5, 120),
+    "repeat_hours": ("重复标记窗口", 1, 720),
+    "ineffective_hits": ("封禁失效判定阈值", 1, 1000),
+}
+
 # 通知（默认关闭）：巡检结果进告警页 + 飞书卡片。
 # 为什么默认关：5 分钟一轮 × 24h = 288 条，没人主动打开就等于制造噪音；打开后
 # 也只在「有真正待处置 IP」时才发（见 min_would_block），不是每轮都发。
@@ -1197,18 +1208,17 @@ def save(db: Session, data: dict[str, Any], operator: str = "system",
         if errors:
             raise BizError(f"数据源「{stream.get('label') or stream.get('name')}」："
                            + "；".join(errors), 400, 400)
-    row.interval_seconds = _clamp(data.get("interval_seconds", current.interval), 60, 3600,
-                                 "巡检间隔", 300)
-    row.overlap_seconds = _clamp(data.get("overlap_seconds", current.overlap), 0, 600,
-                                "窗口重叠", 60)
-    row.max_records = _clamp(data.get("max_records", current.max_records), 1, 10000,
-                             "单轮上限", 2000)
-    row.timeout_seconds = _clamp(data.get("timeout_seconds", current.timeout), 5, 120,
-                                 "超时时间", 30)
-    row.repeat_hours = _clamp(data.get("repeat_hours", current.repeat_hours), 1, 720,
-                              "重复标记窗口", 24)
-    row.ineffective_hits = _clamp(data.get("ineffective_hits", current.ineffective_hits),
-                                  1, 1000, "封禁失效判定阈值", 3)
+    current_ints = {
+        "interval_seconds": current.interval,
+        "overlap_seconds": current.overlap,
+        "max_records": current.max_records,
+        "timeout_seconds": current.timeout,
+        "repeat_hours": current.repeat_hours,
+        "ineffective_hits": current.ineffective_hits,
+    }
+    for key, (name, low, high) in PATROL_INT_BOUNDS.items():
+        setattr(row, key, _clamp(data.get(key, current_ints[key]), low, high,
+                                 name, current_ints[key]))
     row.mode = mode
     # 通知：整体不传就保持原值；传了就合并。webhook 留空/掩码 = 不修改，
     # 与 token 同一套约定，避免「改个阈值把 webhook 冲掉」。

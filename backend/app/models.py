@@ -547,6 +547,9 @@ class PatrolRun(Base):
     # AI 异常研判结果（有候选/账号异常时自动生成，也可手动重跑）：状态/风险等级/
     # 结论/逐候选发现/建议。只存内部展示；发给模型的内容见 services/patrol_ai.py。
     ai_analysis: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    # 凭据盗用专属 AI 复核结果（逐候选 real_attack/false_positive/uncertain +
+    # 依据/置信度/建议）。**只标注不处置**：不改候选严重度与封禁判定。
+    credential_ai: Mapped[Any | None] = mapped_column(JSON, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
@@ -580,6 +583,9 @@ class PatrolCandidate(Base):
     # 只读 rules 也不受影响，且 samples 还给摘要 top_ips 复用。
     samples: Mapped[Any | None] = mapped_column(JSON, nullable=True)
     evidence: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    # 凭据盗用专属 AI 复核的报文样本（≤3 条，采集阶段已脱敏：凭据值→方括号记法、
+    # 内网 IP 等→占位符）。只存脱敏文本，凭据原文不落库；供 AI 复核与人工核对。
+    credential_samples: Mapped[Any | None] = mapped_column(JSON, nullable=True)
     # would_block / skipped_whitelist / skipped_existing / skipped_repeat / ban_ineffective
     decision: Mapped[str] = mapped_column(String(24), nullable=False, default="would_block")
     decision_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -1018,3 +1024,24 @@ class ThreatDomainSetting(Base):
     last_changed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class ConfigSnapshot(Base):
+    """配置备份快照：导入前的自动留底与手动保存，供一键回滚。
+
+    只存「配置备份」同一套 payload（数据源流 / 巡检策略 / 规则白名单），
+    **不含任何密钥**（token、webhook、AI key 本来就不进备份）。保留最近
+    N 份，超出由服务层裁剪，避免这张表无限增长。
+    """
+
+    __tablename__ = "config_snapshot"
+    __table_args__ = (Index("idx_config_snapshot_time", "created_at"),)
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    source: Mapped[str] = mapped_column(String(24), nullable=False, default="manual")  # manual / auto_before_import
+    label: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    payload: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    # 摘要：各分组计数与校验和，列表页不读 payload 也能看清「这份是什么」
+    summary: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)

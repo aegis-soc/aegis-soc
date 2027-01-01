@@ -46,6 +46,9 @@ export default {
     repeat: '{ip} hit {n} times in 7 days',
     offline: '{device} ({plugin}): {message}',
     ipLine: '{ip} · {country} ×{n} · {label}',
+    goFix: 'Go fix',
+    configClean: 'Configuration is consistent — no findings',
+    level: { fail: 'Fail', warn: 'Warn', info: 'Info' },
   },
   sparkTitle: '{date} handling rate {rate} (blocked {blocked} / detected {detected}, exempt {exempt})',
   history: {

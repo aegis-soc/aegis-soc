@@ -46,6 +46,9 @@ export default {
     repeat: '{ip} 7 天命中 {n} 次',
     offline: '{device}（{plugin}）：{message}',
     ipLine: '{ip} · {country} ×{n} · {label}',
+    goFix: '去处理',
+    configClean: '配置自洽，未发现问题',
+    level: { fail: '阻断', warn: '警告', info: '提示' },
   },
   sparkTitle: '{date} 处置率 {rate}（封 {blocked} / 检 {detected}，豁免 {exempt}）',
   history: {

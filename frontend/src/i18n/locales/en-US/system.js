@@ -107,6 +107,7 @@ export default {
   tabs: {
     status: 'Status',
     config: 'Runtime config',
+    backup: 'Backup & restore',
   },
   config: {
     title: 'Runtime config',
@@ -156,6 +157,7 @@ export default {
       ai_llm_api_key: 'AI API key',
       ai_llm_model: 'Model',
       ai_external_level: 'Egress level',
+      ai_credential_review: 'Credential-replay packet review',
       ai_redact_salt: 'Redaction salt',
       graylog_webhook_secret: 'Webhook secret',
       graylog_bearer_token: 'Bearer token',
@@ -196,6 +198,7 @@ export default {
       ai_llm_base_url: 'e.g. https://ark.cn-beijing.volces.com/api/v3; empty skips all AI analysis',
       ai_external_level: 'Tier C data (internal IPs, credentials, payloads) is never sent by default; only the Full (use with caution) level sends it, and saving requires confirmation',
       ai_external_level_full: 'Full level (includes sensitive tier C raw data) — use with caution',
+      ai_credential_review: 'When on, patrol sends raw packets of credential-replay candidates (redacted at collection: credential values stripped to carrier type, internal IPs etc. placeholdered) to AI for per-candidate false-positive review. Verdicts annotate only, no automatic action; raw credential values still never leave. Off by default',
       ai_redact_salt: 'HMAC salt for account aliases; small employee-ID space makes a leaked salt reversible',
       graylog_webhook_secret: 'Used to verify Graylog alert signatures; update Graylog after changing',
       default_block_duration: 'Used when a policy does not set its own duration; min 60s',

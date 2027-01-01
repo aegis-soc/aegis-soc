@@ -391,6 +391,133 @@
           </div>
         </div>
       </el-tab-pane>
+
+      <el-tab-pane :label="t('system.tabs.backup')" name="backup">
+        <el-alert type="info" :closable="false" show-icon :title="t('backup.desc')" style="margin-bottom: 12px" />
+        <el-alert v-if="!isAdmin" type="warning" :closable="false" show-icon :title="t('backup.notAdmin')" style="margin-bottom: 12px" />
+
+        <!-- 导出：范围可勾选，文件永不含密钥 -->
+        <div class="table-card" style="margin-bottom: 16px">
+          <h3 style="margin: 0 0 10px; font-size: 14px">{{ t('backup.export.title') }}</h3>
+          <div class="backup-scopes">
+            <el-checkbox v-model="backup.scopes.streams">{{ t('backup.export.streams') }}</el-checkbox>
+            <el-checkbox v-model="backup.scopes.patrol">{{ t('backup.export.patrol') }}</el-checkbox>
+            <el-checkbox v-model="backup.scopes.rule_whitelist">{{ t('backup.export.rule_whitelist') }}</el-checkbox>
+          </div>
+          <div class="backup-row" style="margin-top: 12px">
+            <el-button type="primary" :loading="backup.exporting" @click="exportBackup">{{ t('backup.export.button') }}</el-button>
+            <span class="text-muted" style="margin-left: 10px">{{ t('backup.export.tip') }}</span>
+          </div>
+        </div>
+
+        <!-- 导入：选文件 → 预览差异 → 确认应用（合并/替换） -->
+        <div class="table-card" style="margin-bottom: 16px">
+          <h3 style="margin: 0 0 10px; font-size: 14px">{{ t('backup.import.title') }}</h3>
+          <div class="backup-row">
+            <input ref="backupFileInput" type="file" accept=".json,application/json" style="display: none" @change="onBackupFile" />
+            <el-button :disabled="!isAdmin" @click="backupFileInput?.click()">{{ t('backup.import.pick') }}</el-button>
+            <span class="mono" style="margin: 0 10px">{{ backup.fileName || t('backup.import.none') }}</span>
+          </div>
+          <div class="backup-row" style="margin-top: 10px">
+            <span class="text-muted" style="margin-right: 8px">{{ t('backup.import.mode') }}：</span>
+            <el-radio-group v-model="backup.mode" size="small">
+              <el-radio value="merge">{{ t('backup.import.merge') }}</el-radio>
+              <el-radio value="replace">{{ t('backup.import.replace') }}</el-radio>
+            </el-radio-group>
+            <el-checkbox v-model="backup.keepMcpUrl" style="margin-left: 14px">{{ t('backup.import.keepMcpUrl') }}</el-checkbox>
+          </div>
+          <div class="backup-row" style="margin-top: 12px">
+            <el-button :disabled="!isAdmin || !backup.fileObj" :loading="backup.previewing" @click="runBackupPreview">{{ t('backup.import.preview') }}</el-button>
+            <el-button type="primary" :disabled="!isAdmin || !backup.preview || !backup.preview.ok" :loading="backup.importing" @click="applyBackupImport">{{ t('backup.import.apply') }}</el-button>
+            <el-tag v-if="backup.preview" :type="backup.preview.ok ? (backup.preview.changed ? 'warning' : 'info') : 'danger'" effect="plain" style="margin-left: 10px">
+              {{ !backup.preview.ok ? t('backup.import.blocked') : (backup.preview.changed ? t('backup.import.changed') : t('backup.import.noChange')) }}
+            </el-tag>
+          </div>
+
+          <template v-if="backup.preview">
+            <div v-if="backup.preview.errors?.length" class="backup-errors">
+              <div class="backup-list-title" style="color: var(--el-color-danger)">{{ t('backup.import.errors') }}</div>
+              <div v-for="(e, i) in backup.preview.errors" :key="'e' + i" class="backup-error-item">{{ e }}</div>
+            </div>
+            <div v-if="backup.preview.warnings?.length" class="backup-warnings">
+              <div class="backup-list-title">{{ t('backup.import.warnings') }}</div>
+              <div v-for="(w, i) in backup.preview.warnings" :key="'w' + i" class="text-muted">· {{ w }}</div>
+            </div>
+
+            <div v-if="(backup.preview.diff?.streams || []).length" class="backup-diff">
+              <div class="backup-list-title">{{ t('backup.import.diff.streams') }}</div>
+              <div v-for="s in backup.preview.diff.streams" :key="'ds' + s.name" class="backup-diff-row">
+                <el-tag size="small" effect="plain" :type="diffActionTag(s.action)">{{ t('backup.import.diff.action.' + s.action) }}</el-tag>
+                <b style="margin: 0 8px">{{ s.label || s.name }}</b>
+                <span v-for="c in s.changes" :key="c.field" class="backup-change">
+                  {{ c.field }}：{{ fmtChange(c.before) }} → {{ fmtChange(c.after) }}
+                </span>
+              </div>
+            </div>
+
+            <div v-if="(backup.preview.diff?.patrol || []).length" class="backup-diff">
+              <div class="backup-list-title">{{ t('backup.import.diff.patrol') }}</div>
+              <div v-for="d in backup.preview.diff.patrol" :key="'dp' + d.field" class="backup-diff-row">
+                {{ d.field }}：{{ fmtChange(d.before) }} → {{ fmtChange(d.after) }}
+              </div>
+            </div>
+
+            <div v-if="(backup.preview.diff?.thresholds || []).length" class="backup-diff">
+              <div class="backup-list-title">{{ t('backup.import.diff.thresholds') }}</div>
+              <div v-for="d in backup.preview.diff.thresholds" :key="'dt' + d.rule + d.dim" class="backup-diff-row">
+                {{ d.rule }}.{{ d.dim }}：{{ fmtChange(d.before) }} → {{ fmtChange(d.after) }}
+              </div>
+            </div>
+
+            <div v-if="backup.preview.diff?.rule_whitelist" class="backup-diff">
+              <div class="backup-list-title">{{ t('backup.import.diff.rule_whitelist') }}</div>
+              <div class="backup-diff-row">
+                <span>{{ t('backup.import.diff.whitelistAdded', { n: backup.preview.diff.rule_whitelist.added.length }) }}</span>
+                <span class="backup-change">{{ t('backup.import.diff.whitelistUpdated', { n: backup.preview.diff.rule_whitelist.updated.length }) }}</span>
+                <span class="backup-change">{{ t('backup.import.diff.whitelistRemoved', { n: backup.preview.diff.rule_whitelist.removed.length }) }}</span>
+                <span class="backup-change">{{ t('backup.import.diff.whitelistUnchanged', { n: backup.preview.diff.rule_whitelist.unchanged }) }}</span>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <!-- 快照：导入前自动留底 + 手动保存，支持下载/回滚/删除 -->
+        <div class="table-card">
+          <h3 style="margin: 0 0 6px; font-size: 14px">{{ t('backup.snapshots.title') }}</h3>
+          <div class="text-muted" style="margin-bottom: 10px">{{ t('backup.snapshots.desc', { keep: backup.snapshotKeep }) }}</div>
+          <div class="backup-row" style="margin-bottom: 10px">
+            <el-input v-model="backup.snapLabel" :placeholder="t('backup.snapshots.labelPlaceholder')" size="small" style="max-width: 260px; margin-right: 10px" />
+            <el-button size="small" :disabled="!isAdmin" :loading="backup.snapBusy" @click="createBackupSnapshot">{{ t('backup.snapshots.create') }}</el-button>
+          </div>
+          <el-table :data="backup.snapshots" size="small" stripe :empty-text="t('backup.snapshots.empty')">
+            <el-table-column prop="id" label="#" width="60" />
+            <el-table-column :label="t('backup.snapshots.time')" width="170">
+              <template #default="{ row }">{{ fmt(row.created_at) }}</template>
+            </el-table-column>
+            <el-table-column :label="t('backup.snapshots.source')" width="110">
+              <template #default="{ row }">
+                <el-tag size="small" effect="plain" :type="row.source === 'auto_before_import' ? 'info' : 'success'">
+                  {{ t('backup.snapshots.sourceLabel.' + row.source) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column :label="t('backup.snapshots.summary')" min-width="220">
+              <template #default="{ row }">
+                <span>{{ t('backup.snapshots.summaryText', { streams: row.summary?.streams ?? 0, rules: row.summary?.rules ?? 0, wl: row.summary?.rule_whitelist ?? 0 }) }}</span>
+                <span v-if="row.label" class="text-muted" style="margin-left: 8px">{{ row.label }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="created_by" :label="t('backup.snapshots.by')" width="90" />
+            <el-table-column label="" width="180">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" :disabled="!isAdmin" @click="downloadBackupSnapshot(row)">{{ t('backup.snapshots.download') }}</el-button>
+                <el-button link type="warning" size="small" :disabled="!isAdmin" @click="restoreBackupSnapshot(row)">{{ t('backup.snapshots.restore') }}</el-button>
+                <el-button link type="danger" size="small" :disabled="!isAdmin" @click="deleteBackupSnapshot(row)">{{ t('backup.snapshots.delete') }}</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
+      </el-tab-pane>
     </el-tabs>
   </div>
 </template>
@@ -749,6 +876,195 @@ async function clearSecret(item) {
   } catch (e) { /* 拦截器已提示 */ }
 }
 
+// ---------------------------------------------------------------- 配置备份与恢复
+const backupFileInput = ref(null)
+const backup = reactive({
+  scopes: { streams: true, patrol: true, rule_whitelist: true },
+  exporting: false,
+  fileName: '',
+  fileObj: null,
+  mode: 'merge',
+  keepMcpUrl: false,
+  preview: null,
+  previewing: false,
+  importing: false,
+  snapshots: [],
+  snapLabel: '',
+  snapBusy: false,
+  snapshotKeep: 10,
+})
+
+function fmtChange(value) {
+  if (value === null || value === undefined || value === '') return '—'
+  const text = typeof value === 'object' ? JSON.stringify(value) : String(value)
+  return text.length > 120 ? text.slice(0, 120) + '…' : text
+}
+
+function diffActionTag(action) {
+  return { add: 'success', update: 'warning', remove: 'danger', same: 'info' }[action] || 'info'
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+function backupStamp() {
+  const d = new Date()
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
+}
+
+async function exportBackup() {
+  const selected = Object.entries(backup.scopes).filter(([, on]) => on).map(([key]) => key)
+  if (!selected.length) {
+    ElMessage.warning(t('backup.export.noScope'))
+    return
+  }
+  backup.exporting = true
+  try {
+    const blob = await api.configExport(selected.join(','))
+    const name = `aegis-config-${backupStamp()}.json`
+    downloadBlob(blob, name)
+    ElMessage.success(t('backup.export.done', { name }))
+  } catch (e) { /* 拦截器已提示 */ } finally { backup.exporting = false }
+}
+
+async function onBackupFile(ev) {
+  const file = ev.target.files?.[0]
+  ev.target.value = ''
+  if (!file) return
+  backup.preview = null
+  backup.fileName = file.name
+  backup.fileObj = null
+  try {
+    const parsed = JSON.parse(await file.text())
+    if (!parsed || typeof parsed !== 'object' || !parsed.format || !parsed.payload) {
+      ElMessage.error(t('backup.import.badShape'))
+      return
+    }
+    backup.fileObj = parsed
+  } catch (e) {
+    ElMessage.error(t('backup.import.badJson', { msg: e.message || e }))
+  }
+}
+
+async function runBackupPreview() {
+  if (!backup.fileObj) return
+  backup.previewing = true
+  try {
+    backup.preview = await api.configImportPreview({
+      file: backup.fileObj, mode: backup.mode, keep_mcp_url: backup.keepMcpUrl,
+    })
+  } catch (e) {
+    backup.preview = null
+  } finally {
+    backup.previewing = false
+  }
+}
+
+async function applyBackupImport() {
+  if (!backup.fileObj || !backup.preview?.ok) return
+  const modeLabel = t(`backup.import.${backup.mode}`)
+  const extra = backup.mode === 'replace' ? ` ${t('backup.import.replaceConfirm')}` : ''
+  try {
+    await ElMessageBox.confirm(
+      `${t('backup.import.applyConfirm', { mode: modeLabel })}${extra}`,
+      t('backup.import.apply'),
+      {
+        type: backup.mode === 'replace' ? 'warning' : 'info',
+        confirmButtonText: t('common.action.confirm'),
+        cancelButtonText: t('common.action.cancel'),
+      },
+    )
+  } catch { return }
+  backup.importing = true
+  try {
+    const res = await api.configImport({
+      file: backup.fileObj, mode: backup.mode, keep_mcp_url: backup.keepMcpUrl,
+    })
+    if (res.no_change) ElMessage.info(t('backup.import.applyNoChange'))
+    else ElMessage.success(t('backup.import.applyDone', { id: res.snapshot_id }))
+    backup.preview = null
+    backup.fileObj = null
+    backup.fileName = ''
+    await loadBackupSnapshots()
+  } catch (e) { /* 拦截器已提示 */ } finally { backup.importing = false }
+}
+
+async function loadBackupSnapshots() {
+  if (!isAdmin.value) return
+  try {
+    const res = await api.configSnapshots()
+    backup.snapshots = res.items || []
+    backup.snapshotKeep = res.keep || 10
+  } catch (e) { /* 拦截器已提示 */ }
+}
+
+async function createBackupSnapshot() {
+  backup.snapBusy = true
+  try {
+    await api.configSnapshotCreate({ label: (backup.snapLabel || '').trim() || null })
+    backup.snapLabel = ''
+    ElMessage.success(t('backup.snapshots.created'))
+    await loadBackupSnapshots()
+  } catch (e) { /* 拦截器已提示 */ } finally { backup.snapBusy = false }
+}
+
+async function downloadBackupSnapshot(row) {
+  try {
+    const blob = await api.configSnapshotDownload(row.id)
+    downloadBlob(blob, `aegis-snapshot-${row.id}.json`)
+  } catch (e) { /* 拦截器已提示 */ }
+}
+
+async function restoreBackupSnapshot(row) {
+  try {
+    await ElMessageBox.confirm(
+      t('backup.snapshots.restoreConfirm', { id: row.id }),
+      t('backup.snapshots.restore'),
+      {
+        type: 'warning',
+        confirmButtonText: t('common.action.confirm'),
+        cancelButtonText: t('common.action.cancel'),
+      },
+    )
+  } catch { return }
+  backup.snapBusy = true
+  try {
+    await api.configSnapshotRestore(row.id)
+    ElMessage.success(t('backup.snapshots.restoreDone', { id: row.id }))
+    await loadBackupSnapshots()
+  } catch (e) { /* 拦截器已提示 */ } finally { backup.snapBusy = false }
+}
+
+async function deleteBackupSnapshot(row) {
+  try {
+    await ElMessageBox.confirm(
+      t('backup.snapshots.deleteConfirm', { id: row.id }),
+      t('backup.snapshots.delete'),
+      {
+        type: 'warning',
+        confirmButtonText: t('common.action.confirm'),
+        cancelButtonText: t('common.action.cancel'),
+      },
+    )
+  } catch { return }
+  try {
+    await api.configSnapshotDelete(row.id)
+    ElMessage.success(t('backup.snapshots.deleted'))
+    await loadBackupSnapshots()
+  } catch (e) { /* 拦截器已提示 */ }
+}
+
+watch(activeTab, (tab) => {
+  if (tab === 'backup') loadBackupSnapshots()
+})
+
 onMounted(async () => {
   await load()
   // 非管理员没有 system:* 权限，跳过以免刷一个 403 提示
@@ -814,4 +1130,18 @@ onMounted(async () => {
 .config-row { display: flex; flex-direction: column; gap: 4px; width: 100%; }
 .config-state { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .config-hint { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.backup-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.backup-scopes { display: flex; flex-direction: column; gap: 2px; }
+.backup-errors { margin-top: 12px; }
+.backup-warnings { margin-top: 10px; }
+.backup-diff { margin-top: 12px; }
+.backup-diff-row {
+  display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline;
+  padding: 3px 0; font-size: 13px;
+  border-bottom: 1px dashed var(--el-border-color-lighter);
+}
+.backup-diff-row:last-child { border-bottom: none; }
+.backup-change { color: var(--el-text-color-secondary); font-size: 12px; }
+.backup-list-title { font-weight: 500; margin-bottom: 4px; font-size: 13px; }
+.backup-error-item { color: var(--el-color-danger); font-size: 13px; line-height: 1.6; }
 </style>

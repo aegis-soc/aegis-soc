@@ -107,6 +107,7 @@ export default {
   tabs: {
     status: '系统状态',
     config: '运行配置',
+    backup: '备份与恢复',
   },
   config: {
     title: '运行配置',
@@ -156,6 +157,7 @@ export default {
       ai_llm_api_key: 'AI API Key',
       ai_llm_model: '模型',
       ai_external_level: '外发档位',
+      ai_credential_review: '凭据盗用报文复核',
       ai_redact_salt: '脱敏盐',
       graylog_webhook_secret: 'Webhook 签名密钥',
       graylog_bearer_token: 'Bearer Token',
@@ -196,6 +198,7 @@ export default {
       ai_llm_base_url: '如 https://ark.cn-beijing.volces.com/api/v3；留空则所有 AI 分析跳过，巡检总结回退规则模板',
       ai_external_level: 'C 档数据（内网 IP、凭据、报文原文）默认不外发；只有选「全量（慎重）」档才会外发，保存时需二次确认',
       ai_external_level_full: '全量档（含 C 档敏感原文），慎用',
+      ai_credential_review: '开启后，巡检把「凭据盗用」候选的原始报文（采集阶段已脱敏：凭据值抹掉只留载体类型，内网 IP 等换占位符）交给 AI 逐候选判误报，结论只标注不自动处置；凭据原文仍永不出网。默认关闭',
       ai_redact_salt: '账号别名用的 HMAC 盐；工号空间小，泄露等于可反查',
       graylog_webhook_secret: 'Graylog 推送告警时用于校验签名，换掉后需同步改 Graylog 侧',
       default_block_duration: '策略未单独指定时长时使用；60 秒起',

@@ -67,6 +67,7 @@ CHECK_WEIGHTS: dict[str, float] = {
     "whitelist": 0.5,
     "attacks": 0.5,
     "system": 1.0,
+    "config": 1.5,
 }
 
 
@@ -578,12 +579,48 @@ def check_system(db: Session, ctx: dict[str, Any] | None = None) -> CheckResult:
     )
 
 
+def check_config(db: Session, ctx: dict[str, Any] | None = None) -> CheckResult:
+    """配置体检：数据源字段契约/映射、规则策略、白名单、AI 与通知是否自洽。
+
+    只读本地配置与最近一轮巡检已落库的统计，不联网、不写库；findings 明细给
+    页面逐条渲染并跳转修复页，不进 AI 总结的外发内容（只发汇总计数）。
+    """
+    from app.services import config_health
+
+    report = config_health.collect(db)
+    findings = report["findings"]
+    fails = [f for f in findings if f["level"] == "fail"]
+    warns = [f for f in findings if f["level"] == "warn"]
+    checked = report["checked"]
+    base = (f"{checked['streams']} 条流 / {checked['rules']} 条规则 / "
+            f"{checked['whitelist']} 条规则白名单")
+    data = {
+        "findings": findings,
+        "counts": report["counts"],
+        "checked": checked,
+        "last_run_at": report["last_run_at"],
+    }
+    if fails or warns:
+        parts = []
+        if fails:
+            parts.append(f"{len(fails)} 项阻断")
+        if warns:
+            parts.append(f"{len(warns)} 项警告")
+        status = "fail" if fails else "warn"
+        summary = f"发现{'、'.join(parts)}（{base}）"
+        top = (fails or warns)[:2]
+        advice = "；".join(f"{f['target']}：{f['fix']}" for f in top if f.get("fix"))
+        return CheckResult("config", "配置体检", status, summary, data, advice)
+    return CheckResult("config", "配置体检", "ok", f"配置自洽（{base}）", data)
+
+
 # 兜底异常项的中文名（检查函数本身异常时无法从 docstring 取名）
 CHECK_NAMES = {
     "devices": "设备连通性", "sources": "三流覆盖", "gap": "封禁缺口",
     "detection": "处置率", "persistent": "持续攻击源", "blacklist": "黑名单健康",
     "tasks": "任务队列", "expire": "到期解封风险", "whitelist": "白名单风险",
     "policies": "策略覆盖", "attacks": "攻击态势", "system": "系统风险",
+    "config": "配置体检",
 }
 
 
@@ -591,7 +628,7 @@ CHECKS: list[Callable[..., CheckResult]] = [
     # 安全效果层：先看防护有没有真的生效
     check_sources, check_gap, check_detection, check_persistent,
     # 平台运行层
-    check_devices, check_blacklist, check_expire, check_tasks,
+    check_devices, check_config, check_blacklist, check_expire, check_tasks,
     check_policies, check_whitelist, check_attacks, check_system,
 ]
 

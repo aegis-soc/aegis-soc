@@ -185,6 +185,15 @@
                 :title="t('ai.config.fullWarning')"
               />
             </el-form-item>
+            <el-form-item :label="t('system.config.field.ai_credential_review')">
+              <div class="config-row">
+                <el-switch v-model="cfgValues.ai_credential_review"
+                           active-value="1" inactive-value="0" :disabled="cfgLoading" />
+                <div class="config-hint">
+                  <span class="text-muted">{{ t('system.config.hint.ai_credential_review') }}</span>
+                </div>
+              </div>
+            </el-form-item>
           </el-form>
         </template>
       </div>
@@ -293,13 +302,14 @@ const isAdmin = computed(() => store.role === 'admin')
 
 // 接入配置：复用 /system/config（需要 system:*），与「系统 → 运行配置」的
 // AI 分组是同一批 key；本页只读写 AI 这几项，交给后端加密落库与校验。
-const PLAIN_KEYS = ['ai_llm_base_url', 'ai_llm_model', 'ai_external_level']
+const PLAIN_KEYS = ['ai_llm_base_url', 'ai_llm_model', 'ai_external_level', 'ai_credential_review']
 const SECRET_KEYS = ['ai_llm_api_key', 'ai_redact_salt']
 const cfg = reactive({ master_key: true, master_key_source: '' })
 const cfgValues = reactive({
   ai_llm_base_url: '',
   ai_llm_model: 'gpt-4o-mini',
   ai_external_level: 'summary',
+  ai_credential_review: '0',
 })
 const cfgSecret = reactive({ ai_llm_api_key: '', ai_redact_salt: '' })
 const secretMeta = reactive({

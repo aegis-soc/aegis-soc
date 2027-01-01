@@ -102,6 +102,31 @@ DeviceID 与设备指纹、`.env` / `web.config` 等配置原文、数据库连�
 发出去也不会带出凭据原文**——这是上游脱敏，不是靠出口闸门兜底。
 平台不留凭据副本，要核对原文只能回 Graylog 看那条消息。
 
+## 凭据盗用报文复核（`purpose=patrol_credential`，独立开关）
+
+凭据盗用是特征命中，访问控制类拦截（URL 禁访 / 禁止外网，员工正常点击也带
+Cookie）会造成误报。专属 AI 复核（`app/services/patrol_credential_ai.py`）把
+**脱敏后的原始报文**交给模型，逐候选判 `real_attack / false_positive / uncertain`，
+比调阈值更对症。这是摘要档之外**唯一**会外发报文上下文的通道，因此单独管控：
+
+| 约束 | 实现 |
+|---|---|
+| 独立开关，默认关 | `ai_credential_review`（AI 接入页 / 运行配置 ai 分组）；档位 `none` 或未配置 AI 同样跳过 |
+| 凭据值永不出网 | 报文在**采集阶段**经 `credential_probe.mask_packet` 抹掉凭据值（方括号记法 `Authorization[Basic 已脱敏]` / `Cookie[JSESSIONID 已脱敏]` 保留载体与类型），再经 `redact.scrub_text` 清洗内网 IP / 邮箱 / 手机号等；落库的 `patrol_candidate.credential_samples` 与外发是同一份脱敏文本，**`full` 档也不放宽凭据值** |
+| fail-closed | 采集时脱敏 + 清洗后仍被 `scan_sensitive` 命中的样本**直接丢弃**，不落库；外发统一走 `guard.send` 出口复检，命中即拒发 |
+| 只标注不处置 | 结论随轮次存 `patrol_run.credential_ai`，不改候选严重度 / 封禁判定 / 不自动排除——AI 判错也不能放掉真攻击 |
+| 候选匿名 | 外发只有 `c1/c2…` 编号与报文样本，真实 IP 仅在解析后回填给页面 |
+| 审计 | 每次外发记 `ai_call_log`（`purpose=patrol_credential`）；手动复核写审计 `PATROL_CREDENTIAL_AI` |
+
+**为什么用方括号记法而不是 `Authorization: Basic ***`**：出口复检的凭据键值模式
+认的是 `关键词[=:]值` 形状，`Authorization: Basic ***` 这种已脱敏载体也会被误命中
+而拒发。方括号记法不是键值对，既保留「什么载体、什么方案」的判断信息，又不触发
+复检——值确实已经没了，复检该拦的是真值不是载体名。
+
+**取数前提**：`credential_replay` 启用时告警流请求清单自动附加 `message` 列
+（访问类不请求）；设备没有独立凭据列、头整坨在 message 里时，规则判定仍需
+`headers → message` 字段映射（判定只读契约列，报文只作复核上下文）。
+
 ## 首页大盘摘要（`purpose=dashboard_summary`）
 
 首页「AI 大盘总结」只发**大盘聚合指标**（`backend/app/services/dashboard_ai.py` 的 `build_payload`）：
@@ -133,6 +158,10 @@ DeviceID 与设备指纹、`.env` / `web.config` 等配置原文、数据库连�
 
 统一经 `ai.guard.send`（档位闸门 → 出口复检 → `ai_call_log`）；无巡检数据时不调用模型。
 报告只保留一个月左右历史（日报 30 天 / 周报 4 份 / 月报 2 份），过期直接删除。
+
+## 平台健康体检总结（`purpose=inspection_summary`）
+
+`inspector._llm_summary` 只把每个检查项的 `name / status / summary / advice`、总分与聚合指标发给模型；**各检查项的 `data` 明细一律不发**。因此平台健康体检第 13 项「配置体检」的逐条 findings（`target / title / detail / fix`，可能含流名、字段名、配置提示）只在本机页面渲染与跳转修复，不会进入外发报文（`full` 全量档也不改变这一条）。
 
 ## 档位开关
 

@@ -413,6 +413,7 @@ CREATE TABLE IF NOT EXISTS `patrol_run` (
   `summary`         JSON         NULL COMMENT '流状态/规则命中/处置分布/Top IP',
   `steps`           JSON         NULL COMMENT '执行流水：每步做了什么、扫了多少条',
   `ai_analysis`     JSON         NULL COMMENT 'AI 异常研判：状态/风险等级/结论/发现/建议',
+  `credential_ai`   JSON         NULL COMMENT '凭据盗用专属 AI 复核：逐候选结论/依据/置信度/建议（只标注不处置）',
   `error`           TEXT         NULL,
   `created_by`      VARCHAR(64)  NULL,
   `created_at`      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
@@ -430,6 +431,7 @@ CREATE TABLE IF NOT EXISTS `patrol_candidate` (
   `rules`           JSON         NULL COMMENT '[{key,name,count,weight,desc,threshold,evidence}]',
   `samples`         JSON         NULL COMMENT '证据样本：路径 / 账号数 / 载荷片段',
   `evidence`        JSON         NULL COMMENT '{规则key: [证据…]}',
+  `credential_samples` JSON      NULL COMMENT '凭据盗用报文样本（≤3，采集即脱敏，无凭据原文）',
   `decision`        VARCHAR(24)  NOT NULL DEFAULT 'would_block' COMMENT 'would_block / skipped_*',
   `decision_reason` VARCHAR(255) NULL,
   `first_seen`      DATETIME(3) NULL,
@@ -754,3 +756,16 @@ CREATE TABLE IF NOT EXISTS `threat_domain_setting` (
   `updated_at`       DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB COMMENT='恶意域名采集配置与增量水位';
+
+-- 配置备份快照：导入前自动留底与手动保存，供一键回滚（不含任何密钥）
+CREATE TABLE IF NOT EXISTS `config_snapshot` (
+  `id`         BIGINT       NOT NULL AUTO_INCREMENT,
+  `source`     VARCHAR(24)  NOT NULL DEFAULT 'manual' COMMENT 'manual / auto_before_import',
+  `label`      VARCHAR(128) NULL COMMENT '备注/来源说明',
+  `payload`    JSON         NULL COMMENT '配置备份 payload（流配置/巡检策略/规则白名单）',
+  `summary`    JSON         NULL COMMENT '摘要：分组计数与校验和',
+  `created_by` VARCHAR(64)  NULL,
+  `created_at` DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  KEY `idx_config_snapshot_time` (`created_at`)
+) ENGINE=InnoDB COMMENT='配置备份快照（导入留底/手动快照）';

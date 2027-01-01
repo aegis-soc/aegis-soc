@@ -194,12 +194,21 @@ class BasePlugin:            # backend/plugins/base.py
 
 ### 4.4 平台健康体检（原 AI 巡检）
 
-每天 08:30 + 手动触发，12 个检查项加权健康分（ok=100 / warn=55 / fail=0），**安全效果层权重更高**：
+每天 08:30 + 手动触发，13 个检查项加权健康分（ok=100 / warn=55 / fail=0），**安全效果层权重更高**：
 
 | 层 | 检查项（权重） |
 |---|---|
 | 安全效果 | gap 封禁缺口(2.0)、detection 处置率(2.0)、persistent 跨日持续攻击(1.0)、attacks 攻击态势(0.5) |
-| 平台健康 | devices 设备连通(1.5)、expire 到期解封(1.5)、sources 三流覆盖(1.0)、blacklist 黑名单健康(1.0)、tasks 任务队列(1.0)、policies 策略覆盖(1.0)、system 系统风险(1.0)、whitelist(0.5) |
+| 平台健康 | devices 设备连通(1.5)、expire 到期解封(1.5)、config 配置体检(1.5)、sources 三流覆盖(1.0)、blacklist 黑名单健康(1.0)、tasks 任务队列(1.0)、policies 策略覆盖(1.0)、system 系统风险(1.0)、whitelist(0.5) |
+
+**配置体检（`check_config` → `services/config_health.py`，权重 1.5）**：只读本地配置与最近一轮 `patrol_run.summary`（`streams` / `scan`），不联网、不写库，找「配错了、会静默失效」的地方。findings 统一结构 `{level, group, target, code, title, detail, fix, page}`，level 为 `fail / warn / info`：
+- 数据源流（`group=stream`）：复用 `validate_stream`（缺 `ts`/`src_ip`→fail、非契约字段→fail、身份列/query 语法→warn）；启用但 `stream_id` 与 `query` 都为空；多条流 `(stream_id, query)` 相同；字段映射右侧为空 / 左侧不在该流契约 / 多个平台字段映射同一设备列；复核字段被 32 列预算挤掉（对比 `patrol._request_fields` 结果）；最近一轮 `fetched<=0` 且带 error；必填字段缺失比例 ≥99% → fail、>0.5% → warn（附同名列/映射提示）；复核字段被 `optional_skipped` 或 `optional_present==0` → warn；
+- 规则策略（`group=patrol`）：全部规则 enabled=0；`credential_replay` 启用但告警流契约没有凭据四列；`scan.blocked_alert>0 and with_credential==0`；排除条件引用的字段在任何告警流上都取不到值（按 `_exclusion_satisfiable` 判断，rule/threat_type 看别名集合、domain 可退 url）；
+- 巡检接入/通知（`group=patrol`）：未启用→warn；启用但缺 `mcp_url`→fail；鉴权非 none 但缺 token→fail；最近一轮 failed→warn / degraded→info；通知开启无 webhook→warn；未开通知 / dry-run→info；
+- 白名单（`group=whitelist`）：`patrol_rule_whitelist` 的 `rule_key` 不在当前规则表 / IP 非法；流级 `ip_whitelist` 非法网段；
+- AI（`group=ai`）：`ai_external_level=full`→warn；`ai_credential_review` 开但 AI 未配置→warn；AI 未配置→info。
+
+判定与评分：有 fail 则 `check_config` 为 fail（0 分），仅 warn 为 warn（55 分），仅 info 为 ok（100 分）；按 1.5 权重计入整场健康分，任一 fail 使 `overall=fail`。`data` 带 findings 明细供页面逐条渲染并「去处理」跳转（`page` → 路由：`logSources` / `patrol` / `ai`→`ai-access`）；`_llm_summary` 只外发 name/status/summary/advice，**不发 findings 明细**。单项异常由 `run_inspection` 既有 try/except 降级为 fail，不拖垮整场体检。
 
 「设计内豁免不算缺口」原则：如白名单命中、内网地址等按设计被跳过的，不计入处置率缺口。详见 `docs/ai-inspection.md`。
 
@@ -240,7 +249,7 @@ Graylog 原始列 → ① field_mapping(平台字段→厂商列, 页面可配)
 | web_attack_payload | URL 攻击载荷 | 参数含 sqli/xss/rce 载荷特征，**单条即判**（`url_payload.py`） |
 | webshell_access | WebShell 访问 | 请求已知后门文件名（`url_probe.webshell_of`），**单条即判**；泛名只认站点根 |
 | nemesiis_exploit | NemesIIS 漏洞利用（CVE-2026-142748） | URL 路径带 WinSxS 载具页 / VB 注入标记 / 三点或反斜杠穿越，**单条即判**，告警类与访问类三流共用（`url_exploit.py`） |
-| credential_replay | 凭据盗用攻击 | 告警类**已拦截**（block/ban/reject）日志里请求仍带身份凭据（Authorization Basic/Bearer/Digest、JWT、身份/会话 Cookie、token/api-key 头或 URL 参数），**单条即判**并把严重度提升到 5；证据只留载体名+类型+`***`，凭据原文不落库不外发（`credential_probe.py`）；可配 `exclusions` 排除条件（threat_type/rule/rule_id/dst_ip/domain/url × eq/contains/cidr，行 OR、上限 20）滤掉访问控制类拦截等误报，只作用于本规则，`scan.credential_excluded` 单列计数 |
+| credential_replay | 凭据盗用攻击 | 告警类**已拦截**（block/ban/reject）日志里请求仍带身份凭据（Authorization Basic/Bearer/Digest、JWT、身份/会话 Cookie、token/api-key 头或 URL 参数），**单条即判**并把严重度提升到 5；证据只留载体名+类型+`***`，凭据原文不落库不外发（`credential_probe.py`）；可配 `exclusions` 排除条件（threat_type/rule/rule_id/dst_ip/domain/url × eq/contains/cidr，行 OR、上限 20）滤掉访问控制类拦截等误报，只作用于本规则，`scan.credential_excluded` 单列计数；专属 AI 复核（`patrol_credential_ai.py`，开关 `ai_credential_review` 默认关）把采集即脱敏的报文样本（`patrol_candidate.credential_samples` ≤3 条）交模型逐候选判 real_attack/false_positive/uncertain，结论存 `patrol_run.credential_ai`，**只标注不处置**，凭据值永不出网 |
 | slow_scan / slow_bruteforce / persistent_source | 跨窗慢速 | 24h 累计条数/轮次、1h REJECT 累计（`patrol_ip_round`） |
 | ip_multi_account | 同源多账号 | 一个源 IP 对 ≥ 5 个账号发起访问（访问类唯一 IP 侧信号） |
 
@@ -333,6 +342,17 @@ judged, near_miss}}`，用于在「候选 0」时区分「没攻击」与「没�
 
 护栏要点：敏感表（system_user/patrol_setting 等）永不可查；限流 20 次/分/用户；日志查询口径与巡检**完全共用**同一套客户端/字段别名/动作判定，保证「对话查出的未拦截数」与「巡检说漏封的数」一致。详见 `docs/chat-nlq.md`。
 
+### 4.8 配置备份与恢复
+
+`services/config_backup.py` + `api/v1/config.py`，入口「系统设置 → 备份与恢复」页签。备份三块可勾选：`streams`（数据源流全集）、`patrol`（规则阈值含 `exclusions`、节奏、模式、MCP 非密接入参数、通知三个非密开关）、`rule_whitelist`（规则级 IP 白名单）。**密钥永不进文件**（`mcp_token`、飞书 Webhook、AI 密钥、Graylog/设备凭据），导入也不清空本机现值。
+
+- **信封**：`{format:"aegis-soc.config", version:1, exported_at, exported_by, app_version, commit, scope, secrets_included:false, checksum, payload}`，`checksum` = payload 规范 JSON 的 sha256；导入硬校验 format / version（只认 ≤ 当前）/ payload / checksum，不过 400；
+- **预览与应用同一路径**（`_build_plan`）：流走 `normalize_streams` + `validate_stream`（与页面保存同口径），阻断错误整份拒绝；阈值走 `_thresholds(raw, None)` 整份替换（缺项补出厂默认，恢复旧备份得到当时完整策略）；通知只合并三个非密开关、Webhook 保留本机；`keep_mcp_url` 保留本机 MCP 地址；模式 `merge`（同名覆盖、新流追加、本机其它流保留）/ `replace`（以文件为准并删多余流与白名单行）；预览不写库；
+- **快照**：`config_snapshot` 表（`source=manual|auto_before_import`、`label`、`payload` JSON、`summary` 计数、`created_by`、`created_at`），保留最近 10 份；下载时包装为可再导入信封；回滚 = 以快照信封按 `replace` 走 `apply_import`，且回滚前同样先给当前配置留底（可再回滚）；
+- **权限/审计**：导出 `inspection:read`，导入与快照操作 `system:*`；审计 `CONFIG_EXPORT / CONFIG_IMPORT / CONFIG_SNAPSHOT_CREATE / CONFIG_SNAPSHOT_RESTORE / CONFIG_SNAPSHOT_DELETE`。另修 `sysconf._text_of` 对 bool 字符串（`"0"`）的误判，避免新装环境 `ai_credential_review` 被当作开启。
+
+详见 `docs/graylog-patrol.md` §6.3 与 `docs/user-manual.md` §3.6。
+
 ---
 
 ## 5. 数据模型（29 张表）
@@ -349,7 +369,7 @@ judged, near_miss}}`，用于在「候选 0」时区分「没攻击」与「没�
 | 策略 | automation_policy / policy_device_rel | 条件/阈值/目标插件/审批要求 |
 | 任务 | device_task / device_task_log / approval_record | 幂等任务 + 执行留痕 + 审批 |
 | 巡检（AI） | inspection_report | 健康分 + 检查项 JSON |
-| 巡检（日志） | patrol_setting / patrol_run / patrol_candidate | 配置单行 + 批次 + 候选 |
+| 巡检（日志） | patrol_setting / patrol_run / patrol_candidate / config_snapshot | 配置单行 + 批次 + 候选 + 配置快照（备份回滚） |
 | 对话 | chat_session / chat_message | 会话 + 消息（blocks/dsl/trace） |
 | 系统 | system_setting / operation_audit | 运行期配置 + 审计 |
 | LBA | lba_user_hourly / lba_collect_state | 用户×小时预聚合 + 采集水位 |

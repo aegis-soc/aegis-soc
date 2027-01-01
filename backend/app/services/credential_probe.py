@@ -300,3 +300,101 @@ def scan(fields: dict[str, Any] | None) -> list[CredentialHit]:
                 add([CredentialHit("jwt", KIND_LABELS["jwt"], "JWT ***")])
                 break
     return hits
+
+
+# ---------------------------------------------------------------- 报文脱敏
+# 凭据盗用专属 AI 复核要看「具体报文」才能分清访问控制误拦与真攻击，但凭据值
+# 本身依旧永不出网（硬约束）。mask_packet 把原始报文里的凭据**值**抹掉、保留
+# 载体与类型，其余上下文（URL、策略名、动作、UA、正文）原样留给模型。
+#
+# 记法刻意用方括号 ``Authorization[Basic 已脱敏]`` / ``Cookie[JSESSIONID 已脱敏]``
+# 而不是 ``Authorization: Basic ***``：出网复检的凭据键值模式认的是
+# ``关键词[=:]值`` 形状，``Authorization: Basic ***`` 这种**已脱敏**的载体也会
+# 被误命中而拒发。方括号记法既保留「什么载体、什么方案」的判断信息，又不是
+# 键值对——这不是绕过复检，值确实已经没了，复检该拦的是真值不是载体名。
+PACKET_MAX = 1500        # 单条脱敏报文样本上限：够模型看清上下文，又不刷爆 token
+
+# Authorization / Proxy-Authorization 键值（兼容 JSON 引号键与裸头）。
+# 值分两种取法：**引号值**取到闭引号（JSON 单行报文里不会吞掉后面的字段）；
+# **裸值**取到行尾 / 转义换行字面量——Digest 的 username=/response= 等认证
+# 材料整段都在值里，按空白截断会把 response 哈希留在报文里（那是凭据材料）。
+_AUTH_KV = re.compile(
+    r"(?i)[\"']?\b(proxy-authorization|authorization)\b[\"']?\s*[:=]\s*"
+    r"(?:[\"'](?P<quoted>(?:[^\"'\\]|\\.)*)[\"']"
+    r"|(?P<bare>(?:(?!\\r\\n|\\n)[^\r\n])*))")
+
+# Cookie 头键值：同样引号值 / 裸值两路，裸值到行尾或转义换行字面量之前。
+_COOKIE_KV = re.compile(
+    r"(?i)[\"']?\bcookie\b[\"']?\s*[:=]\s*"
+    r"(?:[\"'](?P<quoted>(?:[^\"'\\]|\\.)*)[\"']"
+    r"|(?P<bare>(?:(?!\\r\\n|\\n)[^\r\n])*))")
+
+# 其余凭据键值（令牌头 / URL 参数 / JSON 字段）：名字命中特征词即抹值。
+# 与 _CRED_NAME 同口径但收窄到「带值的键值对」，避免把正文里的单词抹掉。
+_CRED_KV = re.compile(
+    r"(?i)[\"']?\b(password|passwd|pwd|secret|token|sessionid|jsessionid|"
+    r"phpsessid|aspsessionid|session|sessid|sess|sid|auth|authorization|"
+    r"authentication|login|ticket|sso|cas|remember|remember_me|credential|"
+    r"passport|castgc|jwt|api[_\-.]?key|access[_\-.]?key|access_token|"
+    r"auth_token|id_token|refresh_token|x[_\-.]?auth[_\-.]?token|"
+    r"x[_\-.]?access[_\-.]?token|x[_\-.]?api[_\-.]?key)\b[\"']?\s*[:=]\s*"
+    r"[\"']?[^\s,;&\"'\]\}]*[\"']?")
+
+
+def _auth_sub(match: re.Match[str]) -> str:
+    name = "Proxy-Authorization" if match.group(1).lower().startswith("proxy") \
+        else "Authorization"
+    value = match.group("quoted")
+    if value is None:
+        value = match.group("bare") or ""
+    scheme = _AUTH_SCHEME.match(value.strip())
+    label = scheme.group(1)[:24] if scheme else ""
+    return f"{name}[{label} 已脱敏]" if label else f"{name}[已脱敏]"
+
+
+def _cookie_sub(match: re.Match[str]) -> str:
+    """Cookie 值逐对处理：身份/会话类抹值留名，分析/偏好类原样保留。"""
+    value = match.group("quoted")
+    if value is None:
+        value = match.group("bare") or ""
+    pairs: list[str] = []
+    for pair in value.split(";"):
+        name, eq, raw = pair.partition("=")
+        name = name.strip()
+        if not name:
+            continue
+        if eq and _name_is_credential(name) and raw.strip().strip('"').lower() \
+                not in BLANK_VALUES:
+            pairs.append(f"{name[:40]} 已脱敏")
+        else:
+            pairs.append(pair.strip()[:80])
+    return "Cookie[" + "; ".join(pairs) + "]" if pairs else "Cookie[已脱敏]"
+
+
+def _cred_sub(match: re.Match[str]) -> str:
+    name = match.group(1)
+    return f"{name}[已脱敏]"
+
+
+def mask_packet(text: Any) -> tuple[str, int]:
+    """把原始报文里的凭据值抹掉，返回 ``(脱敏报文, 脱敏处数)``。
+
+    顺序：JWT → Authorization → Cookie → 其余凭据键值。调用方随后还要过
+    ``ai.redact.scrub_text``（内网 IP / 邮箱 / 手机号等）与 ``scan_sensitive``
+    复检——复检仍有命中就**丢弃该样本**（fail-closed），绝不落库/外发。
+    本函数不返回任何凭据值；空输入返回 ``("", 0)``。
+    """
+    raw = _text(text)
+    if not raw:
+        return "", 0
+    count = 0
+    value = raw[:MAX_TEXT]
+    value, n = _JWT.subn("{令牌}", value)
+    count += n
+    value, n = _AUTH_KV.subn(_auth_sub, value)
+    count += n
+    value, n = _COOKIE_KV.subn(_cookie_sub, value)
+    count += n
+    value, n = _CRED_KV.subn(_cred_sub, value)
+    count += n
+    return value[:PACKET_MAX], count

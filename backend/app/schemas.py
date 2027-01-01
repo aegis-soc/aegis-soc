@@ -514,6 +514,8 @@ class PatrolCandidateOut(_Out):
     # 证据样本：路径 / 账号数 / 载荷片段。老记录没有这两列时为空，前端隐藏即可
     samples: Any = None
     evidence: Any = None
+    # 凭据盗用报文样本（采集即脱敏）；老记录为空，前端隐藏即可
+    credential_samples: Any = None
     decision: str
     decision_reason: str | None = None
     first_seen: datetime | None = None
@@ -539,6 +541,8 @@ class PatrolRunOut(_Out):
     steps: Any = None
     # AI 异常研判结果（有候选/账号异常时自动生成，可手动重跑）
     ai_analysis: Any = None
+    # 凭据盗用专属 AI 复核结果（只标注不处置；开关 ai_credential_review）
+    credential_ai: Any = None
     error: str | None = None
     created_by: str | None = None
     created_at: datetime
@@ -816,3 +820,16 @@ class TraceConfigIn(BaseModel):
     """搜索模式配置：local=只查本地；full=本地 + Graylog 实时。"""
 
     mode: str = Field(min_length=2, max_length=8)
+
+
+# ---------------- 配置备份（导出/导入/快照） ----------------
+class ConfigImportIn(BaseModel):
+    """导入请求：file 为导出的 JSON 信封（含 format/version/checksum/payload）。"""
+
+    file: dict[str, Any]
+    mode: str = Field(default="merge", pattern="^(merge|replace)$")
+    keep_mcp_url: bool = False
+
+
+class ConfigSnapshotIn(BaseModel):
+    label: str | None = Field(default=None, max_length=128)

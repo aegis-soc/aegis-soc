@@ -28,7 +28,7 @@ from app.schemas import (
     PatrolRuleWhitelistIn,
     PatrolRunOut,
 )
-from app.services import patrol_ai, patrol_report, patrol_settings
+from app.services import patrol_ai, patrol_credential_ai, patrol_report, patrol_settings
 from app.services.audit import write_audit
 from app.services.patrol import (RULES, load_config, mcp_probe, mcp_status,
                                  rule_catalog, run_patrol)
@@ -848,6 +848,38 @@ def rerun_ai_analysis(
     )
     db.commit()
     return ok({"ai_analysis": analysis})
+
+
+@router.post("/patrols/{run_id}/credential-ai")
+def rerun_credential_ai(
+    run_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: SystemUser = Depends(require_perms("inspection:run")),
+):
+    """对该轮凭据盗用候选手动重跑专属 AI 复核（只标注结论，不改变候选/封禁判定）。
+
+    外发的是采集阶段已脱敏的报文样本（凭据值永不出网）；开关
+    ``ai_credential_review`` 未开启时返回 skipped 并提示去 AI 接入页开启。
+    """
+    run = db.get(PatrolRun, run_id)
+    if run is None:
+        raise BizError("巡检记录不存在", 404, 404)
+    analysis = patrol_credential_ai.review_run(db, run, trigger="manual")
+    run.credential_ai = analysis
+    db.commit()
+    write_audit(
+        db, "PATROL_CREDENTIAL_AI", operator=user.username, role_code=user.role_code,
+        target_type="patrol", target_id=str(run.id),
+        content={
+            "status": analysis.get("status"),
+            "candidates": analysis.get("candidates_total"),
+            "model": analysis.get("model"),
+        },
+        client_ip=client_ip(request),
+    )
+    db.commit()
+    return ok({"credential_ai": analysis})
 
 
 @router.get("/patrols/{run_id}")

@@ -648,6 +648,39 @@ IPS / WAF / NTA 的默认复核字段（`DEFAULT_OPTIONAL`）与 `OPTIONAL_PRIOR
 **诚实边界**：这是特征命中，不是盗用确认。命中只说明「拦截日志里有身份凭据」，
 凭据是否真属他人、是否已泄露，要人工去 Graylog 核对原始请求与账号归属。
 
+### 4.6.2 凭据盗用专属 AI 复核（看报文判误报，只标注不处置）
+
+排除条件要运营先知道设备用哪个字段区分访问控制；在那之前（或字段缺失时），
+**专属 AI 复核**是更直接的降噪手段：把命中候选的**原始报文上下文**交给模型，
+逐候选判「真盗凭据攻击 / 访问控制误拦 / 存疑」。与整轮 AI 研判（发脱敏摘要、
+看全局态势）独立：独立开关、独立审计 `purpose=patrol_credential`。
+
+**链路**：
+1. `credential_replay` 启用时，告警流请求清单自动附加 `message` 列（访问类不请求）；
+2. 命中时捕获该条报文，**采集阶段即脱敏**：`credential_probe.mask_packet` 抹凭据值
+   （方括号记法 `Authorization[Basic 已脱敏]` / `Cookie[JSESSIONID 已脱敏]`，保留载体
+   与类型；Digest 的 `response=` 等认证材料整段抹掉），`redact.scrub_text` 再清洗
+   内网 IP / 邮箱等；脱敏 + 清洗后仍被出口复检命中的样本**直接丢弃**（fail-closed）；
+3. 每候选存 ≤3 条样本到 `patrol_candidate.credential_samples`（带 message_id / 时间 /
+   流名，可回 Graylog 核对原文）——**落库的就是脱敏文本，凭据原文不落库**；
+4. 开关 `ai_credential_review`（AI 接入页，**默认关**）开启且本轮有带样本的凭据候选
+   时，自动发「脱敏报文 + 规则上下文」给模型（候选只有 c 编号，无真实 IP），逐候选
+   返回 `verdict / category / confidence / reason / advice`（判误报时附排除条件建议）；
+5. 结论存 `patrol_run.credential_ai`，巡检页「凭据盗用 AI 复核」卡片与候选行标签展示，
+   详情抽屉可看任意历史轮；`POST /api/v1/patrols/{run_id}/credential-ai` 手动重新复核
+   （`inspection:run`，审计 `PATROL_CREDENTIAL_AI`）。
+
+**只标注，不处置**：结论不改候选严重度、不改封禁判定、不自动排除——AI 判错也不能
+放掉真攻击，封不封由人决定。判 `false_positive` 的候选仍按原严重度呈现，运营核对后
+可自行加白 / 配排除条件 / 封禁。
+
+**外发边界**：凭据值永不出网（`full` 档也不放宽）；报文上下文比摘要档多，故须显式
+开启开关；统一走 `guard.send` 出口复检 + `ai_call_log` 审计。详见
+`docs/ai-data-boundary.md`「凭据盗用报文复核」。
+
+**诚实边界**：AI 复核是辅助判断不是裁决——模型看不到凭据值本身，也无法确认凭据
+归属；置信度低的结论务必回 Graylog 核对原始请求。
+
 ## 4.1 账号规则表（仅访问类）
 
 主体是 `username`（零信任真机字段 `employee_id`，由字段映射反写）。没有账号的
@@ -1046,6 +1079,32 @@ Beat 固定每分钟唤醒一次，真正的间隔由任务内部按「距上轮
 **权限**：查看配置需 `inspection:read`；**保存与试连仅管理员**（`system:*`）——token 与日志查询目标都属敏感配置，
 每次保存都会写审计（`PATROL_CONFIG_UPDATE`，记录地址/鉴权/开关/三流，绝不记 token 明文）。
 
+## 6.3 配置备份与恢复
+
+「系统设置 → 备份与恢复」页签（`services/config_backup.py` + `api/v1/config.py`）把「让平台按同样配置跑起来」的人工设置做成可导出/导入的 JSON 信封：
+
+| 范围 | 内容 | 不含 |
+|---|---|---|
+| `streams` | 数据源流全集：`stream_id` / `query`（附加查询）/ `required_fields` / `optional_fields` / `field_mapping` / `value_mapping` / `ip_whitelist` / `max_records` / `source_code` / `log_nature` / `purpose` / `enabled` | 无 |
+| `patrol` | 21 条规则的 `thresholds`（含 `exclusions`）、巡检节奏 6 个整数、`mode`、`mcp_url` / `mcp_auth` / `mcp_tool` / `mcp_stream_tool` / `mcp_args`、`notify` 的 `enabled / min_would_block / max_items` | `mcp_token`、飞书 Webhook |
+| `rule_whitelist` | `patrol_rule_whitelist` 行（`rule_key / ip_value / remark`） | 无 |
+
+**信封**：`{format:"aegis-soc.config", version:1, exported_at, exported_by, app_version, commit, scope, secrets_included:false, checksum, payload}`；`checksum` = payload 规范 JSON（`sort_keys`、无空格）的 sha256。导入先做文件级硬校验（format / version ≤ 当前 / payload 为对象 / checksum 一致），不过即 400。
+
+**导入流程**：`preview_import` 与 `apply_import` 共用 `_build_plan`（同一份校验与差异计算，预览不写库）：
+
+- 流逐条走 `normalize_streams` + `validate_stream`（与页面保存同口径，只校验启用的流），`source_code` 必须为 `ips / waf / ztna / nta`；阻断错误收集后整份拒绝（`BizError` 400），不做部分导入；
+- 模式 `merge`：同名流覆盖、新流追加、本机其它流保留；`replace`：最终流清单 = 文件流清单，并删除文件里没有的规则白名单行；
+- 阈值走 `_thresholds(raw, None)` 整份替换（文件里缺的规则按出厂默认补，不沿用本机现值，保证恢复旧备份得到的是当时那份完整策略）；`notify` 只合并三个非密开关，Webhook 始终保留本机；
+- `keep_mcp_url=true` 时忽略文件里的 `mcp_url`，保留本机地址；导入永不清空本机 `mcp_token` / Webhook；
+- 应用前写一份 `config_snapshot`（`source=auto_before_import`，label 注明操作人）再 `patrol_settings.save` + 白名单 upsert；无变更（`changed=false`）时直接返回 `no_change`，不留快照。
+
+**快照**：`config_snapshot` 表（`payload` JSON + `summary` 计数 + `created_by/source/label/created_at`），保留最近 `SNAPSHOT_KEEP=10` 份（超出的按时间从旧删）。下载时包装成与导出同结构的信封（含新算的 checksum），可直接再导入；回滚 = 以该快照信封按 `replace` 调 `apply_import`（因此回滚前同样先给当前配置留底，回滚可再回滚）。未知 id 一律 404。
+
+**权限与审计**：`GET /config/export` 要 `inspection:read`（文件不含密钥）；`POST /config/import/preview`、`POST /config/import` 与全部 `/config/snapshots*` 要 `system:*`。审计动作：`CONFIG_EXPORT`、`CONFIG_IMPORT`（含 mode / checksum / counts / snapshot_id）、`CONFIG_SNAPSHOT_CREATE`、`CONFIG_SNAPSHOT_RESTORE`、`CONFIG_SNAPSHOT_DELETE`。
+
+**配置体检（`services/config_health.py`）**：平台健康体检第 13 项 `check_config`（权重 1.5）调用 `config_health.collect(db)`，只读本地配置与最近一轮 `patrol_run.summary`（`streams` 统计与 `scan`），不联网不写库；findings 按 `fail/warn/info` 分级、每条带 `group/target/code/title/detail/fix/page`。检查范围见 `docs/design.md` §4.4 与 `docs/user-manual.md` §3.1；`check_config` 的 `data` 含 findings 明细给页面渲染，AI 总结只收到 name/status/summary/advice。
+
 ## 7. 接口与权限
 
 | 方法 | 路径 | 权限 | 说明 |
@@ -1062,6 +1121,13 @@ Beat 固定每分钟唤醒一次，真正的间隔由任务内部按「距上轮
 | GET | `/api/v1/patrols/ip/{ip}/history` | `inspection:read` | 单个 IP 在 `hours`（默认 24）内的逐轮判定 + 黑名单流水 |
 | POST | `/api/v1/patrols/notify/test` | `system:*` | 用已保存的飞书 Webhook 发一张测试卡片 |
 | POST | `/api/v1/patrols/{id}/ai-analysis` | `inspection:run` | 手动重跑该轮 AI 异常研判，返回并保存 `ai_analysis`，写审计 `PATROL_AI_ANALYSIS` |
+| GET | `/api/v1/config/export` | `inspection:read` | 导出配置备份（JSON 附件，`?scope=streams,patrol,rule_whitelist`，不含密钥），审计 `CONFIG_EXPORT` |
+| POST | `/api/v1/config/import/preview` | `system:*` | 导入预览（校验信封 + 返回差异，不写库） |
+| POST | `/api/v1/config/import` | `system:*` | 应用导入（`mode=merge\|replace`、`keep_mcp_url`；先自动快照再落库），审计 `CONFIG_IMPORT` |
+| GET / POST | `/api/v1/config/snapshots` | `system:*` | 快照列表 / 手动创建（`{label}`），审计 `CONFIG_SNAPSHOT_CREATE` |
+| GET | `/api/v1/config/snapshots/{id}/download` | `system:*` | 下载快照为可导入信封（404 不存在） |
+| POST | `/api/v1/config/snapshots/{id}/restore` | `system:*` | 回滚到快照（按 replace，先给当前配置留底），审计 `CONFIG_SNAPSHOT_RESTORE` |
+| DELETE | `/api/v1/config/snapshots/{id}` | `system:*` | 删除快照，审计 `CONFIG_SNAPSHOT_DELETE` |
 
 页面入口：左侧菜单 **AI 巡检**（`/patrol`）。
 

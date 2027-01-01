@@ -342,6 +342,9 @@ SPECS: tuple[Spec, ...] = (
     Spec("ai_llm_model", "ai", "str", "gpt-4o-mini"),
     Spec("ai_external_level", "ai", "select", "summary",
          choices=("none", "summary", "feature", "full")),
+    # 凭据盗用专属 AI 复核：把**脱敏后的原始报文**发给模型逐候选判误报。
+    # 外发内容比摘要档多（报文上下文），默认关，管理员显式开启；凭据值仍永不出网。
+    Spec("ai_credential_review", "ai", "bool", "0"),
     Spec("ai_redact_salt", "ai", "secret", ""),
     Spec("graylog_webhook_secret", "ai", "secret", ""),
     Spec("graylog_bearer_token", "ai", "secret", ""),
@@ -413,13 +416,19 @@ def _coerce(spec: Spec, raw: Any) -> str:
 
 
 def _text_of(spec: Spec, value: Any) -> str:
-    """把 ``.env``/``settings`` 里的原生值归一成存储字符串。
+    """把 ``.env``/``settings``/Spec 默认值归一成存储字符串。
 
     布尔要落 ``1/0`` 而不是 ``True/False``：``_cast`` 只认 ``"1"``，若把
     ``True`` 直接 ``str()`` 成 ``"True"``，读回来会变成 False——功能开关会
     在升级后静默翻转，这类 bug 最难查。
+
+    ``value`` 可能是 Spec 的字符串默认值（如 ``"0"`` / ``"false"``）：直接按
+    真值判断会把字符串 ``"0"`` 误当开启（``ai_credential_review`` 默认关却
+    被判成开），所以字符串按同 ``_coerce`` 的布尔口径解析。
     """
     if spec.kind == "bool":
+        if isinstance(value, str):
+            return "1" if value.strip().lower() in {"1", "true", "yes", "on"} else "0"
         return "1" if value else "0"
     return "" if value is None else str(value)
 
