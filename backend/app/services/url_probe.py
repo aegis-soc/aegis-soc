@@ -20,6 +20,8 @@
 - 普通路径、目录前缀 → 往 :data:`PATH_RULES` 对应类别里加一个字符串；
   匹配规则是「完全相等」或「以该路径 + / 开头」，所以 ``/actuator`` 自动覆盖
   ``/actuator/env``、``/actuator/health``，不必逐条罗列；
+- 只应匹配入口本身、子路径是正常业务 API 的（如 ``/console`` 下的控制台接口）
+  → 再加进 :data:`EXACT_ONLY_PATHS`，前缀遍历时跳过；
 - 带变量的族（``.env.*``、``application-*.yml``、``*.bak``、``adminer-4.8.1.php``）
   → 往 :data:`REGEX_RULES` 里加一条正则；
 - 正常业务永不访问、单条即可判定的 → 再加进 :data:`STRONG_PATHS` /
@@ -55,6 +57,7 @@ SENSITIVE_CATEGORIES = frozenset({"config", "backup"})
 # ---------------------------------------------------------------- 规则库（路径）
 # 键是类别，值是路径（完全相等或以 ``路径 + /`` 开头即命中）。
 # 加特征只改这里；顺序无意义，类别内重复会被去重。
+# 例外：``EXACT_ONLY_PATHS`` 里的路径只认完全相等，不作为前缀匹配子路径。
 PATH_RULES: dict[str, tuple[str, ...]] = {
     # 数据库 & 管理面板：扫描器字典必带的一批
     "db": (
@@ -127,6 +130,15 @@ PATH_RULES: dict[str, tuple[str, ...]] = {
         "/magento", "/discuz", "/supe", "/siteserver",
     ),
 }
+
+# 个别路径只应匹配「入口本身」，不覆盖子路径：默认前缀匹配会把挂在同一前缀下
+# 的整站业务 API 全吞进类别。典型是零信任控制台自己的 ``/console/console/v2/...``
+# 接口——未认证时前端会并发拉十几个，若 ``/console`` 按前缀命中 admin 类，就会把
+# 控制台正常加载误判成「后台探测目录爆破」。这类路径放这里，只认精确相等
+# （``/console``、``/console/``、``/console?x=1`` 仍算 admin，``/console/xxx`` 不算）。
+# 刻意不收 ``/admin``、``/manage``、``/dashboard`` 等：扫描器字典就是拿这些前缀
+# 拼子路径（/admin/login、/admin/index.php）探测的，收窄会漏掉真实后台爆破。
+EXACT_ONLY_PATHS: frozenset[str] = frozenset({"/console"})
 
 # ---------------------------------------------------------------- 规则库（正则族）
 # 带变量的路径、后缀特征放这里：``(类别, 正则)``，正则在归一化路径上 search。
@@ -284,7 +296,10 @@ def query_of(url: str) -> str:
 
 
 def _lookup(path: str) -> set[str]:
-    """完全匹配 + 逐段前缀匹配（一次字典查找一个层级，不做全量遍历）。"""
+    """完全匹配 + 逐段前缀匹配（一次字典查找一个层级，不做全量遍历）。
+
+    ``EXACT_ONLY_PATHS`` 中的路径只参与完全匹配，前缀遍历时跳过。
+    """
     categories: set[str] = set()
     hit = _INDEX.get(path)
     if hit:
@@ -294,9 +309,11 @@ def _lookup(path: str) -> set[str]:
         cut = path.find("/", start)
         if cut == -1:
             break
-        hit = _INDEX.get(path[:cut])
-        if hit:
-            categories.update(hit)
+        key = path[:cut]
+        if key not in EXACT_ONLY_PATHS:
+            hit = _INDEX.get(key)
+            if hit:
+                categories.update(hit)
         start = cut + 1
     return categories
 

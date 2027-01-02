@@ -186,6 +186,22 @@ def test_existing_url_rules_still_fire_alongside(client):
     assert candidate.rule_counts["auth_redirect_scan"] == 6
 
 
+def test_console_api_paths_do_not_fire_dir_bruteforce(client):
+    """回归 2027-01-02 告警：ZTNA_AUTH 11 个不同的 /console/console/v2/... 路径。
+
+    认证重定向扫描只看路径多样性，照常命中；但这些路径是控制台自身接口，
+    不应再被归进 admin 类，目录爆破必须消失。
+    """
+    prefix = "/console/console/v2/"
+    paths = [f"{prefix}app/getapplistbycondition",
+             f"{prefix}appparam/getappparamvaluebycodeext",
+             f"{prefix}mobile/getoftenapp"] + [f"{prefix}mod{i}/list" for i in range(8)]
+    candidate = _scan([_rec(p) for p in paths])[IP]
+    assert candidate.rule_counts["auth_redirect_scan"] == 11
+    assert "scan_dir_bruteforce" not in candidate.rule_counts
+    assert "admin" not in candidate.scan_categories
+
+
 # ---------------------------------------------------------------- 账号维度噪音路径
 def _access(url: str, *, user: str = "emp-1", ip: str = IP,
             rtype: str = "redirect_auth", domain: str = "app.example.com") -> dict:

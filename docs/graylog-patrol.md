@@ -361,6 +361,12 @@ JSON 覆盖全部 21 条 IP 规则 + 4 条账号规则：每条规则 `enabled` 
 | `script` WebShell | 一句话脚本 | `/shell.php` `/cmd.php` `/eval.php` `/c99.php` `/wso.php` `/1.php` |
 | `cms` CMS 探测 | 建站系统固定路径 | `/wp-content` `/xmlrpc.php` `/uc_server` `/kindeditor` `/ecshop` `/discuz` |
 
+> `admin` 类的 `/console` **只精确匹配入口本身**（`/console`、`/console?x=1`），
+> `/console/...` 子路径不归类：零信任控制台自身的业务 API 挂在 `/console/console/v2/...` 下，
+> 未认证时前端会并发拉十几个，按前缀匹配会被误判成「后台探测目录爆破」（2027-01-02 修复）。
+> 其余入口（`/admin`、`/manage`、`/dashboard` 等）仍按目录前缀覆盖子路径，因为扫描器正是
+> 拼这些前缀探测后台路径。
+
 成立条件（四条独立，满足任一即产出规则）：
 
 1. `scan_sensitive_file` 命中**强特征**——`.env*`、`.git/config`、`.svn/entries`、
@@ -405,6 +411,7 @@ JSON 覆盖全部 21 条 IP 规则 + 4 条账号规则：每条规则 `enabled` 
 | 位置 | 用途 | 例子 |
 |---|---|---|
 | `PATH_RULES[类别]` | 普通路径与目录前缀，命中规则是「相等」或「以 `路径/` 开头」 | 加 `"/actuator"` 即覆盖 `/actuator/env`、`/actuator/gateway/routes` |
+| `EXACT_ONLY_PATHS` | 只匹配入口本身、子路径是正常业务 API 的前缀（前缀遍历时跳过） | `"/console"`：只认 `/console`，不认 `/console/console/v2/...` |
 | `REGEX_RULES` | 带变量的族 | `^/\.env(\.[a-z0-9_-]+)*$`、`adminer-4.8.1.php`、`*.bak` |
 | `STRONG_PATHS` / `STRONG_PATTERNS` | 单条即判的强特征 | 只收配置本体与整站备份包，不收 `/phpinfo.php` 这类有真实访问的页 |
 

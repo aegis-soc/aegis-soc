@@ -71,6 +71,29 @@ def test_dir_bruteforce_counts_distinct_paths_in_one_category(client):
     assert "scan_multi_vector" not in candidate.rule_counts   # 只有一类
 
 
+def test_console_prefix_matches_entry_only_not_subpaths(client):
+    """/console 只代表控制台入口本身：子路径是控制台自己的业务 API，不是后台探测。"""
+    assert url_probe.classify("/console") == {"admin"}
+    assert url_probe.classify_url("http://h/console/?x=1") == {"admin"}
+    # 零信任控制台的接口挂在 /console/console/v2/... 下，不能再被算进 admin
+    assert url_probe.classify("/console/console/v2/app/getapplistbycondition") == set()
+    assert url_probe.classify("/console/login") == set()
+    # 其它后台入口仍按目录前缀覆盖子路径（扫描器就是拼 /admin/login 这类子路径探测）
+    assert url_probe.classify("/admin/panel0") == {"admin"}
+    assert url_probe.classify("/manage/login") == {"admin"}
+    assert url_probe.classify("/dashboard/home") == {"admin"}
+
+
+def test_console_api_burst_is_not_dir_bruteforce(client):
+    """回归 2027-01-02 告警：11 个不同的 /console/console/v2/... 路径曾被判目录爆破。"""
+    prefix = "/console/console/v2/"
+    paths = [f"{prefix}app/getapplistbycondition",
+             f"{prefix}appparam/getappparamvaluebycodeext",
+             f"{prefix}mobile/getoftenapp"] + [f"{prefix}mod{i}/list" for i in range(8)]
+    assert len(set(paths)) == 11
+    assert _scan(client, [_rec(p) for p in paths]) == {}
+
+
 def test_repeated_same_path_is_not_bruteforce(client):
     """同一个路径刷 55 次：那是高频访问（high_freq），不是目录爆破。"""
     items = [_rec("/admin/login") for _ in range(55)]
