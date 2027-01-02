@@ -35,7 +35,10 @@
 """
 from __future__ import annotations
 
+import base64
+import json
 import re
+import time
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote
@@ -398,3 +401,451 @@ def mask_packet(text: Any) -> tuple[str, int]:
     value, n = _CRED_KV.subn(_cred_sub, value)
     count += n
     return value[:PACKET_MAX], count
+
+
+# ---------------------------------------------------------------- 凭据画像（解码派生）
+# 报文里凭据值已被抹掉（``Authorization[Basic 已脱敏]``），模型只看载体名没法判
+# 「这是真身份凭据还是自动生成的匿名会话号」。这里在**服务端**把凭据解码成
+# 一组不含原文的派生事实（长度、格式、弱口令/占位符/默认账号布尔、JWT 的
+# alg/声明名/是否过期、Cookie 是否会话型随机串），随报文一起给模型——值本身
+# 依旧永不出网。旧轮次样本没有 ``cred``，模型按「无画像」处理即可。
+
+PROFILE_MAX = 5           # 单条样本最多画像条数（与 MAX_HITS 同档）
+
+_COMMON_USERS = frozenset({
+    "admin", "administrator", "root", "user", "test", "guest", "demo",
+    "oracle", "postgres", "mysql", "sa", "system", "sys", "operator",
+    "manager", "superadmin", "ubuntu", "centos", "ec2-user", "docker",
+    "kube", "svc", "service", "api", "apiuser", "backup", "monitor",
+    "www", "webmaster", "ftp", "tomcat", "weblogic", "jboss", "nagios",
+    "zabbix", "support", "dev", "developer", "qa", "uat", "prod", "training",
+})
+
+_WEAK_SECRETS = frozenset({
+    "pass", "1234", "12345", "123456", "1234567", "12345678", "123456789",
+    "1234567890", "111111", "000000", "888888", "666666", "abc123", "qwerty",
+    "password", "password1", "p@ssw0rd", "passw0rd", "admin", "admin123",
+    "admin@123", "root", "test", "test123", "guest", "changeme", "letmein",
+    "welcome", "default", "iloveyou", "123qwe", "qwe123", "1q2w3e4r",
+    "zxcvbnm", "asdfgh", "abc@123", "aa123456", "secret", "token",
+})
+
+_PLACEHOLDER_VALUES = frozenset({
+    "undefined", "null", "none", "nan", "changeme", "change_me", "change-me",
+    "password", "secret", "token", "jwt", "abc", "abc123", "test", "test123",
+    "dummy", "example", "sample", "placeholder", "redacted", "your-token",
+    "your_token", "your-api-key", "your_api_key", "insert-token", "insert_token",
+})
+
+_SERVICE_USER_TOKENS = (
+    "svc", "service", "api", "bot", "robot", "monitor", "backup", "system",
+    "sys", "auto", "integration", "sync", "agent", "daemon", "app", "client",
+    "proxy", "gateway", "health", "probe", "cron", "job", "batch", "scheduler",
+    "deploy", "ops", "devops", "readonly", "guest", "test", "qa", "uat",
+    "demo", "temp",
+)
+
+_SESSION_COOKIE_NAMES = frozenset({
+    "jsessionid", "phpsessid", "aspsessionid", "aspsessionidacss",
+    "aspsessionidqss", "asp.net_sessionid", "sessionid", "session_id",
+    "sessid", "sess", "sid", "connect.sid", "_session_id", "cfid", "cftoken",
+})
+
+_JWT_CLAIM_KEYS = (
+    "sub", "iss", "aud", "exp", "iat", "nbf", "jti", "scope", "scp",
+    "role", "roles", "groups", "name", "preferred_username", "username",
+    "email", "uid", "user_id", "client_id", "azp", "sid", "tenant", "org",
+)
+_IDENTITY_CLAIMS = (
+    "sub", "preferred_username", "username", "email", "uid", "user_id",
+    "name", "client_id",
+)
+
+_KV_JSON = re.compile(
+    r'["\']([A-Za-z0-9_.\-]+)["\']\s*:\s*["\']([^"\']*)["\']')
+
+
+def _b64_decode(text: str) -> bytes | None:
+    s = (text or "").strip().replace(" ", "")
+    if not s:
+        return None
+    try:
+        return base64.b64decode(s + "=" * (-len(s) % 4), altchars=b"-_",
+                                validate=False)
+    except Exception:
+        return None
+
+
+def _b64_json(part: str) -> dict[str, Any] | None:
+    raw = _b64_decode(part)
+    if raw is None:
+        return None
+    try:
+        obj = json.loads(raw.decode("utf-8", "replace"))
+    except Exception:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _format_of(value: str) -> str:
+    v = value or ""
+    low = v.lower()
+    if re.fullmatch(r"[0-9a-f]{32}", low):
+        return "hex32"
+    if re.fullmatch(r"[0-9a-f]{64}", low):
+        return "hex64"
+    if re.fullmatch(r"[0-9a-f]{40}", low):
+        return "hex40"
+    if re.fullmatch(r"[0-9a-f]{16}", low):
+        return "hex16"
+    if re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                    low):
+        return "uuid"
+    if re.fullmatch(r"[0-9a-f]+", low):
+        return "hex"
+    if re.fullmatch(r"\d+", v):
+        return "numeric"
+    if re.fullmatch(r"[A-Za-z0-9]+", v):
+        return "alnum"
+    if re.fullmatch(r"[A-Za-z0-9_\-]+", v):
+        return "base64url"
+    return "other"
+
+
+def _looks_placeholder(value: str) -> bool:
+    v = (value or "").strip().strip('"').lower()
+    if not v:
+        return True
+    if v in _PLACEHOLDER_VALUES or v in _WEAK_SECRETS:
+        return True
+    if len(set(v)) <= 2:
+        return True
+    return any(tag in v for tag in (
+        "***", "xxxx", "changeme", "${", "{{", "your_", "your-",
+        "placeholder", "example", "dummy", "redacted"))
+
+
+def _looks_random(value: str) -> bool:
+    v = value or ""
+    return len(v) >= 16 and len(set(v)) >= 8 and not _looks_placeholder(v)
+
+
+def _service_user(user: str) -> bool:
+    low = (user or "").strip().lower()
+    return any(tok in low for tok in _SERVICE_USER_TOKENS)
+
+
+def _looks_jwt(text: str) -> bool:
+    """三段式且头部可解出 JSON（含 alg）即按 JWT 解码画像。
+
+    比 ``_jwt_in`` 宽：``alg=none`` 的令牌签名段为空，``_JWT`` 正则要求三段都
+    非空会漏掉——而「无签名 JWT」本身就是重要信号。
+    """
+    value = (text or "").strip()
+    if _jwt_in(value):
+        return True
+    parts = value.split(".")
+    if len(parts) != 3:
+        return False
+    header = _b64_json(parts[0])
+    return bool(header) and ("alg" in header or "typ" in header)
+
+
+def _jwt_profile(token: str) -> dict[str, Any]:
+    """JWT 载荷解码后的非机密事实：只输出 alg、声明**名**、是否过期/有身份。"""
+    out: dict[str, Any] = {
+        "token_type": "jwt", "alg": "", "alg_none": False,
+        "claims": [], "has_identity": False, "expiry": "absent",
+        "payload_decodable": False,
+    }
+    parts = (token or "").strip().split(".")
+    if len(parts) != 3:
+        out["malformed"] = True
+        return out
+    out["signed"] = bool(parts[2])
+    header = _b64_json(parts[0])
+    if header:
+        alg = re.sub(r"[^A-Za-z0-9_\-]", "", str(header.get("alg") or ""))[:16]
+        out["alg"] = alg
+        out["alg_none"] = alg.lower() == "none"
+    payload = _b64_json(parts[1])
+    if payload is not None:
+        out["payload_decodable"] = True
+        claims = [k for k in _JWT_CLAIM_KEYS
+                  if payload.get(k) not in (None, "", [])]
+        out["claims"] = claims[:12]
+        out["has_identity"] = any(
+            payload.get(k) not in (None, "", []) for k in _IDENTITY_CLAIMS)
+        exp = payload.get("exp")
+        if isinstance(exp, (int, float)):
+            out["expiry"] = "expired" if exp < time.time() else "valid"
+    return out
+
+
+def _opaque_profile(value: str) -> dict[str, Any]:
+    text = (value or "").strip().strip('"')
+    return {
+        "token_type": "opaque",
+        "len": len(text),
+        "format": _format_of(text),
+        "looks_random": _looks_random(text),
+        "placeholder": _looks_placeholder(text),
+    }
+
+
+def _basic_profile(body: str) -> dict[str, Any]:
+    """Basic 凭据：只输出能否解码、账号/口令长度与弱口令/默认账号等布尔。
+
+    ``empty_credentials``：解出来是空账号+空口令（如 ``Basic Og==`` 解出 ``:``），
+    等于根本没有携带凭据——扫描器/代理客户端/空配置常见，不是盗用证据。
+    """
+    out: dict[str, Any] = {"decodable": False, "empty_credentials": False}
+    raw = _b64_decode(body)
+    if raw is None:
+        return out
+    text = raw.decode("utf-8", "replace")
+    user, sep, pwd = text.partition(":")
+    out["decodable"] = True
+    out["has_colon"] = bool(sep)
+    out["user_len"] = len(user)
+    out["pass_len"] = len(pwd)
+    out["empty_credentials"] = bool(sep) and not user and not pwd
+    if sep:
+        user_low = user.strip().lower()
+        out["user_common"] = user_low in _COMMON_USERS
+        out["user_service_like"] = _service_user(user)
+        out["pass_weak"] = (
+            not pwd or pwd.lower() in _WEAK_SECRETS or pwd == user
+            or _looks_placeholder(pwd))
+        out["placeholder"] = _looks_placeholder(text)
+    return out
+
+
+def _digest_field_len(body: str, name: str) -> int:
+    match = re.search(rf'(?i)\b{name}\s*=\s*"?([^",\s]*)"?', body or "")
+    return len(match.group(1)) if match else 0
+
+
+def _digest_profile(body: str) -> dict[str, Any]:
+    low = (body or "").lower()
+    return {
+        "user_len": _digest_field_len(body, "username"),
+        "has_username": "username=" in low,
+        "has_response": "response=" in low,
+        "has_nonce": "nonce=" in low,
+    }
+
+
+def _profile_authorization(value: str, carrier: str = "Authorization") -> dict[str, Any] | None:
+    text = (value or "").strip()
+    if not text or text.lower() in BLANK_VALUES:
+        return None
+    match = _AUTH_SCHEME.match(text)
+    if match is None:
+        if text.lower() in {"basic", "bearer", "digest", "negotiate", "ntlm", "token"}:
+            return None
+        kind = "authorization_raw"
+        if _looks_jwt(text):
+            return {"carrier": carrier, "kind": kind, **_jwt_profile(text)}
+        return {"carrier": carrier, "kind": kind, **_opaque_profile(text)}
+    scheme_raw = re.sub(r"[^A-Za-z0-9._\-]", "", match.group(1))[:24]
+    scheme = scheme_raw.lower()
+    body = match.group(2).strip()
+    if not body or body.lower() in BLANK_VALUES:
+        return None
+    if scheme == "basic":
+        return {"carrier": carrier, "kind": "authorization_basic",
+                **_basic_profile(body)}
+    if scheme == "bearer":
+        out = {"carrier": carrier, "kind": "authorization_bearer"}
+        out.update(_jwt_profile(body) if _looks_jwt(body) else _opaque_profile(body))
+        return out
+    if scheme == "digest":
+        return {"carrier": carrier, "kind": "authorization_digest",
+                **_digest_profile(body)}
+    out = {"carrier": carrier, "kind": "authorization_other", "scheme": scheme_raw}
+    out.update(_jwt_profile(body) if _looks_jwt(body) else _opaque_profile(body))
+    return out
+
+
+def _cookie_class(name: str) -> str:
+    low = (name or "").strip().lower()
+    if low in _SESSION_COOKIE_NAMES or any(tok in low for tok in (
+            "jsession", "phpsess", "aspsess", "sessionid", "session_id",
+            "sessid", "connect.sid")):
+        return "session_id"
+    if "remember" in low:
+        return "remember"
+    if any(tok in low for tok in ("sso", "castgc", "ticket", "cas")):
+        return "sso"
+    if any(tok in low for tok in ("token", "jwt")):
+        return "token"
+    if any(tok in low for tok in ("auth", "login", "credential", "passport")):
+        return "auth"
+    return "other"
+
+
+def _profile_cookie(name: str, value: str) -> dict[str, Any]:
+    v = (value or "").strip().strip('"')
+    klass = _cookie_class(name)
+    item: dict[str, Any] = {
+        "carrier": f"Cookie[{name[:40]}]", "kind": "session_cookie",
+        "name_class": klass,
+    }
+    if v.startswith("eyJ") and _looks_jwt(v):
+        item.update(_jwt_profile(v))
+    else:
+        item.update(_opaque_profile(v))
+        # 会话型 Cookie + 随机串：典型是服务端首次访问自动下发的匿名会话号，
+        # 不代表已登录身份（如 JSESSIONID=32 位十六进制）。
+        item["auto_generated_session"] = (klass == "session_id"
+                                          and item["looks_random"])
+    return item
+
+
+def _profile_token_carrier(value: str, carrier: str, kind: str,
+                           name: str = "") -> dict[str, Any] | None:
+    text = (value or "").strip().strip('"')
+    if not _is_value(text):
+        return None
+    item: dict[str, Any] = {"carrier": carrier, "kind": kind}
+    if name:
+        item["name"] = name[:40]
+    item.update(_jwt_profile(text) if _looks_jwt(text) else _opaque_profile(text))
+    return item
+
+
+def _cookie_profiles(value: str) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for pair in (value or "").split(";"):
+        name, sep, raw = pair.partition("=")
+        if not sep:
+            continue
+        name = name.strip()
+        val = raw.strip().strip('"')
+        if not _name_is_credential(name) or not _is_value(val):
+            continue
+        out.append(_profile_cookie(name, val))
+        if len(out) >= MAX_COOKIE_HITS:
+            break
+    return out
+
+
+def _profile_headers_blob(blob: str) -> list[dict[str, Any]]:
+    """请求头原文/JSON 报文 → 分析 Authorization / Cookie / 令牌头。"""
+    out: list[dict[str, Any]] = []
+    for line in _HEADER_SPLIT.split(blob or ""):
+        name, sep, value = line.partition(":")
+        if not sep:
+            continue
+        raw_name = name.strip().strip('"\'')
+        key = raw_name.lower()
+        body = value.strip().strip(",")
+        if not body:
+            continue
+        if key in {"authorization", "proxy-authorization"}:
+            item = _profile_authorization(
+                body.strip('"'),
+                carrier="Proxy-Authorization" if key.startswith("proxy") else "Authorization")
+            if item:
+                out.append(item)
+        elif key == "cookie":
+            out.extend(_cookie_profiles(body.strip('"')))
+        elif key == "set-cookie":
+            continue
+        elif _name_is_credential(key):
+            item = _profile_token_carrier(
+                body.strip('"').strip(","), f"Header[{raw_name[:40]}]",
+                "token_header", raw_name)
+            if item:
+                out.append(item)
+    # JSON 形态（单行、带引号键）走正则补扫，与上面按行解析结果按 carrier 去重。
+    for match in _KV_JSON.finditer(blob or ""):
+        raw_name = match.group(1)
+        key = raw_name.lower()
+        value = match.group(2).strip()
+        if not value:
+            continue
+        if key in {"authorization", "proxy-authorization"}:
+            item = _profile_authorization(
+                value,
+                carrier="Proxy-Authorization" if key.startswith("proxy") else "Authorization")
+            if item:
+                out.append(item)
+        elif key == "cookie":
+            out.extend(_cookie_profiles(value))
+        elif key == "set-cookie":
+            continue
+        elif _name_is_credential(key):
+            item = _profile_token_carrier(
+                value, f"Header[{raw_name[:40]}]", "token_header", raw_name)
+            if item:
+                out.append(item)
+    return out
+
+
+def _query_profiles(query: str) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for pair in (query or "").split("&"):
+        name, sep, raw = pair.partition("=")
+        if not sep:
+            continue
+        pname = unquote(name.strip())
+        value = unquote(raw.strip())
+        if not _name_is_credential(pname) or not _is_value(value):
+            continue
+        item = _profile_token_carrier(
+            value, f"Query[{pname[:40]}]", "token_param", pname)
+        if item:
+            out.append(item)
+    return out
+
+
+def profile_fields(fields: dict[str, Any] | None,
+                   extra_blob: str = "") -> list[dict[str, Any]]:
+    """把一条日志的凭据字段解码成「凭据画像」列表（**不含凭据原文**）。
+
+    与 :func:`scan` 同一份输入（平台契约字段名：authorization / cookie /
+    headers / token / query / url），同一优先级，最多 ``PROFILE_MAX`` 条。
+    ``extra_blob`` 用于再扫一段原始报文（如 message 列）：设备把凭据放在独立
+    列之外、报文体里也带着时，补全画像，按 carrier 去重。
+    输出只含载体名、类型、长度/格式、弱口令/占位符/默认账号布尔、JWT 的
+    alg/声明名/是否过期等派生事实——任何情况下都不返回凭据值本身。
+    """
+    values = {key: _text(value) for key, value in (fields or {}).items()}
+    auth = values.get("authorization", "")
+    cookie = values.get("cookie", "")
+    headers = values.get("headers", "")
+    token = values.get("token", "")
+    url = values.get("url", "")
+    query = _query_of(url, values.get("query", ""))
+    blob = _text(extra_blob)
+    if not any((auth, cookie, headers, token, query, blob)):
+        return []
+
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def add(items: list[dict[str, Any] | None]) -> None:
+        for item in items:
+            if item is None or len(out) >= PROFILE_MAX:
+                return
+            carrier = str(item.get("carrier") or "")
+            if not carrier or carrier in seen:
+                continue
+            seen.add(carrier)
+            out.append(item)
+
+    if auth:
+        add([_profile_authorization(auth)])
+    if headers:
+        add(_profile_headers_blob(headers))
+    if token:
+        add([_profile_token_carrier(token, "Field[token]", "token_field", "token")])
+    if query:
+        add(_query_profiles(query))
+    if cookie:
+        add(_cookie_profiles(cookie))
+    if blob:
+        add(_profile_headers_blob(blob))
+    return out

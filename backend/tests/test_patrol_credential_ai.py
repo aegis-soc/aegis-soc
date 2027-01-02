@@ -131,7 +131,7 @@ def test_capture_stores_masked_samples(client, monkeypatch):
     samples = row.credential_samples
     assert isinstance(samples, list) and len(samples) == 1
     sample = samples[0]
-    assert set(sample) == {"message_id", "ts", "stream", "text"}
+    assert set(sample) == {"message_id", "ts", "stream", "text", "cred"}
     assert sample["message_id"] == "m0" and sample["stream"] == "WAF"
     _assert_no_secret(sample["text"])
     assert "Authorization[Basic 已脱敏]" in sample["text"]
@@ -404,3 +404,115 @@ def test_credential_ai_endpoint_updates_run(client, auth_headers, monkeypatch):
 def test_credential_ai_endpoint_404(client, auth_headers):
     resp = client.post("/api/v1/patrols/999999/credential-ai", headers=auth_headers)
     assert resp.status_code == 404
+
+
+# ------------------------------------------------ 凭据画像（服务端解码，不含原文）
+def _b64(raw: bytes) -> str:
+    import base64
+    return base64.b64encode(raw).decode()
+
+
+def _jwt_raw(header: dict, payload: dict, sig: str = "sig_part_123456") -> str:
+    import base64
+
+    def seg(obj: dict) -> str:
+        raw = json.dumps(obj, separators=(",", ":")).encode()
+        return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+    return f"{seg(header)}.{seg(payload)}.{sig}"
+
+
+def test_profile_fields_decodes_without_leaking_values():
+    admin_basic = _b64(b"admin:admin123")
+    expired_jwt = _jwt_raw({"alg": "HS256"},
+                           {"sub": "u1001", "preferred_username": "alice",
+                            "exp": 1600000000})
+    prof = credential_probe.profile_fields({
+        "authorization": f"Basic {admin_basic}",
+        "cookie": "JSESSIONID=ABCDEF1234567890abcdef1234567890; _ga=GA1.2.3",
+        "headers": "X-Auth-Token: " + expired_jwt + "\nUser-Agent: curl/8.0",
+        "query": "token=changeme", "url": "/portal/home",
+    })
+    by_kind = {p["kind"]: p for p in prof}
+    basic = by_kind["authorization_basic"]
+    assert basic["decodable"] is True and basic["has_colon"] is True
+    assert basic["user_common"] is True and basic["pass_weak"] is True
+    assert basic["user_len"] == 5 and basic["pass_len"] == 8
+    jwt = by_kind["token_header"]
+    assert jwt["alg"] == "HS256" and jwt["expiry"] == "expired"
+    assert "sub" in jwt["claims"] and jwt["has_identity"] is True
+    cookie = by_kind["session_cookie"]
+    assert cookie["format"] == "hex32"
+    assert cookie["auto_generated_session"] is True
+    assert by_kind["token_param"]["placeholder"] is True
+    blob = json.dumps(prof, ensure_ascii=False)
+    for secret in (admin_basic, "admin123", "alice", "u1001",
+                   "ABCDEF1234567890", "_ga=GA1.2.3"):
+        assert secret not in blob
+    assert redact.scan_sensitive(blob) == []
+
+
+def test_profile_fields_alg_none_and_placeholder():
+    none_jwt = _jwt_raw({"alg": "none"}, {"sub": "x"}, sig="")
+    prof = credential_probe.profile_fields({
+        "authorization": "Bearer " + none_jwt,
+        "token": "undefined",
+    })
+    bearer = prof[0]
+    assert bearer["kind"] == "authorization_bearer"
+    assert bearer["token_type"] == "jwt"
+    assert bearer["alg_none"] is True and bearer["signed"] is False
+    field = prof[1]
+    assert field["kind"] == "token_field" and field["placeholder"] is True
+
+
+def test_profile_fields_garbage_basic_and_empty():
+    # 截断/乱码的 Basic：能解出字节但无冒号，不判「默认账号」也不报错
+    prof = credential_probe.profile_fields(
+        {"authorization": "Basic " + _b64(b"not-a-userpass")})
+    assert prof[0]["decodable"] is True and prof[0]["has_colon"] is False
+    assert "user_common" not in prof[0]
+    assert credential_probe.profile_fields({}) == []
+    assert credential_probe.profile_fields({"cookie": "_ga=GA1.2.3; theme=dark"}) == []
+
+
+def test_profile_fields_marks_empty_basic_credentials():
+    """``Proxy-Authorization: Basic Og==`` 解出的是 ``:``（空账号+空口令）：
+    画像明确标 empty_credentials，而不是让模型对着 user_len=0 自己猜。"""
+    raw = ("GET /admin HTTP/1.1\r\nHost: x\r\n"
+           "Proxy-Authorization: Basic Og==\r\nUser-Agent: curl/8.0")
+    prof = credential_probe.profile_fields({"headers": raw})
+    item = prof[0]
+    assert item["carrier"] == "Proxy-Authorization"
+    assert item["kind"] == "authorization_basic"
+    assert item["decodable"] is True and item["has_colon"] is True
+    assert item["empty_credentials"] is True
+    assert item["user_len"] == 0 and item["pass_len"] == 0
+    # 有真实账号口令（哪怕是默认口令）不算空凭据
+    normal = credential_probe.profile_fields(
+        {"authorization": "Basic " + _b64(b"admin:admin123")})
+    assert normal[0]["empty_credentials"] is False
+    # 空凭据仍属凭据载体：规则照常命中、报文照常脱敏（结论交给复核判误报）
+    hits = credential_probe.scan({"headers": raw})
+    assert [h.kind for h in hits] == ["authorization_basic"]
+    assert "Basic 已脱敏" in credential_probe.mask_packet(raw)[0]
+    # 复核指令明确要求模型认得这种「没带凭据」的载体
+    assert "empty_credentials" in pcai.INSTRUCTION
+
+
+def test_run_patrol_attaches_cred_profile_and_payload_carries_it(client, monkeypatch):
+    """采集样本带 cred 画像（覆盖独立列 + 报文里出现的凭据），复核 payload 原样
+    下发；整份 payload 仍通过出口复检且不含凭据原文。"""
+    run, rows = _run_with_message(monkeypatch, [RAW_PACKET])
+    sample = rows[0].credential_samples[0]
+    prof = sample["cred"]
+    kinds = {p["kind"] for p in prof}
+    assert kinds == {"authorization_basic", "session_cookie"}
+    cookie = next(p for p in prof if p["kind"] == "session_cookie")
+    assert cookie["auto_generated_session"] is True
+    payload = pcai.build_payload(run, [rows[0]])
+    packet = payload["candidates"][0]["packets"][0]
+    assert packet["cred"] == prof
+    blob = json.dumps(payload, ensure_ascii=False)
+    _assert_no_secret(blob)
+    assert redact.scan_sensitive(blob) == []

@@ -506,7 +506,7 @@ export default {
   },
   credAi: {
     title: 'Credential-replay AI review',
-    hint: 'Sends the raw packets of credential-replay candidates (redacted at collection: credential values stripped to carrier type, internal IPs etc. replaced with placeholders) to AI to judge per candidate whether it is a real stolen-credential attack or an access-control false positive. Verdicts annotate only — no automatic action; blocking stays a human decision. Toggle lives on the AI Access page.',
+    hint: 'Sends the raw packets of credential-replay candidates (redacted at collection: credential values stripped to carrier type, internal IPs etc. replaced with placeholders) to AI to judge per candidate whether it is a real stolen-credential attack or an access-control false positive. Each packet comes with a server-decoded credential profile (Basic weak/default account flags, JWT alg/claim names/expiry, whether a cookie is an auto-generated anonymous session ID) — credential values never leave the platform. Verdicts annotate only — no automatic action; blocking stays a human decision. Toggle lives on the AI Access page.',
     meta: 'AI reviewed {n} · {model} · {time}',
     reviewed: 'Candidates sent to AI: {n}',
     rerun: 'Re-review',

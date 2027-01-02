@@ -17,6 +17,10 @@ Cookie——这类误报靠规则阈值压不干净，排除条件又要先知�
 - 报文在**采集阶段就已脱敏**（``credential_probe.mask_packet`` 抹凭据值 +
   ``ai.redact.scrub_text`` 清洗内网 IP/邮箱等），落库的 ``credential_samples``
   与这里外发的是同一份脱敏文本——**凭据值永不出网，full 档也不放宽**；
+- 报文另附 ``cred`` **凭据画像**（``credential_probe.profile_fields``）：服务端
+  解码 Basic/JWT/Cookie/令牌后输出的非机密事实（长度、格式、弱口令/默认账号/
+  占位符布尔、JWT alg/声明名/过期、会话 Cookie 是否自动生成的匿名会话号），
+  让模型能判「凭据本身有没有盗用价值」而无需看到值；画像同样不含原文；
 - 候选仍以 ``c1/c2…`` 编号引用，真实 IP 只在解析后回填给页面展示；
 - 独立开关 ``ai_credential_review``（默认关）：报文上下文比摘要档外发内容多，
   须管理员显式开启；档位 ``none`` 或未配置 AI 时同样跳过；
@@ -52,7 +56,7 @@ AI_MAX_PACKETS = 3         # 每候选最多 3 条报文样本（与采集上限
 AUDIT_FIELDS = [
     "window", "totals", "candidates.key", "candidates.severity",
     "candidates.hits", "candidates.streams", "candidates.rules",
-    "candidates.packets",
+    "candidates.packets", "candidates.packets.cred",
 ]
 
 INSTRUCTION = (
@@ -62,23 +66,52 @@ INSTRUCTION = (
     "**已脱敏的原始报文**——凭据值已抹掉（方括号记法如 Authorization[Basic 已脱敏]、"
     "Cookie[JSESSIONID 已脱敏] 只保留载体与类型），内网 IP/邮箱等已换占位符，"
     "其余上下文（URL、策略名、动作、UA、正文）原样保留。\n"
-    "任务：逐候选判断这条「拦截带凭据」到底是——\n"
-    "1) real_attack：攻击者拿盗来的凭据继续打（请求带攻击载荷/探测路径/异常 UA，"
-    "或策略名明确是攻击类签名）；\n"
+    "每条报文可能附 `cred` 数组：平台已在服务端对报文/字段里的 authorization、"
+    "cookie、headers、token（如有）做过解码，给出每份凭据的「画像」，**不含凭据原文**。"
+    "字段含义：\n"
+    "- kind：载体类型（authorization_basic / authorization_bearer / jwt / "
+    "session_cookie / token_header / token_param 等）；carrier 形如 Cookie[JSESSIONID]。\n"
+    "- Basic：decodable=能否 base64 解出 user:pass；user_len / pass_len；"
+    "empty_credentials=true 表示解出来是**空账号+空口令**（如 Basic Og== 的 base64 "
+    "就是 \":\"），等于根本没带凭据；user_common=常见默认账号；"
+    "user_service_like=服务账号形态；pass_weak=弱口令/默认口令或与账号相同；"
+    "placeholder=占位符。\n"
+    "- carrier：Authorization=源站认证头；Proxy-Authorization=代理/网关认证头，"
+    "空凭据（Basic empty_credentials=true）多是扫描器或代理客户端的占位行为。\n"
+    "- JWT/Bearer：alg=签名算法（none 表示无签名）；claims=payload 里的声明**名**"
+    "（不含值）；has_identity=含 sub/preferred_username/email 等身份声明；"
+    "expiry=expired / valid / absent；token_type=opaque 时看 len / format"
+    "（hex32 / uuid / alnum / base64url / numeric 等）/ looks_random / placeholder。\n"
+    "- Cookie：name_class（session_id / remember / sso / token / auth / other）；"
+    "auto_generated_session=true 表示会话型 Cookie 的随机值（如 JSESSIONID 32 位"
+    "十六进制），通常是服务端首次访问自动下发的**匿名会话 ID**，未登录访客也会带，"
+    "不代表已登录身份。\n"
+    "必须先看 cred 判断「这份凭据本身有没有盗用价值」，再判——\n"
+    "1) real_attack：请求带攻击载荷/探测路径/异常 UA，或策略名明确是攻击类签名；"
+    "或凭据画像明显异常（alg=none、JWT 已过期却被重放、Basic 弱口令/默认口令"
+    "或占位符配合探测行为、静态令牌在非业务请求上出现）；\n"
     "2) false_positive：访问控制类误拦或正常业务（策略名/类型是 URL 禁访、禁止外网、"
-    "访问控制等，请求本身是正常页面/接口，员工正常点击也会触发）；\n"
-    "3) uncertain：报文上下文不足以区分。\n"
+    "访问控制等，请求是正常页面/接口）；或凭据本身没有盗用价值——Basic 的 "
+    "empty_credentials=true（如 Proxy-Authorization: Basic Og== 解出 \":\"，"
+    "空账号空口令）、placeholder=true 的垃圾值，请求实际并未携带可用凭据；或凭据只是"
+    "自动生成的匿名会话 ID（auto_generated_session=true）且报文无攻击特征——空凭据、"
+    "占位值、匿名会话号任何访客都会带，不能当作凭据盗用证据；\n"
+    "3) uncertain：报文上下文不足以区分（含报文没有 cred、凭据无法解码判断的情况）。\n"
+    "若 cred 里出现弱口令/默认账号、alg=none、过期 JWT、空凭据等线索，reason 必须"
+    "点明具体线索（如「Proxy-Authorization 的 Basic 解出空账号空口令（Og== → \":\"），"
+    "未携带真实凭据」「Cookie 为自动生成的匿名会话 ID（hex32），请求为正常门户页面」）；"
+    "不要因为缺少 cred 就臆测凭据内容。\n"
     "判 false_positive 时尽量给出可落地的排除条件建议（如「threat_type 全等 访问控制」"
     "「rule 包含 禁止外网」），供运营在规则排除条件里配置。\n"
-    "纪律：只依据给出的报文与上下文推断，不要编造未提供的字段；凭据值已脱敏，"
-    "不要试图还原或猜测凭据内容；引用候选必须用给定的 c 编号；你只给结论与建议，"
+    "纪律：凭据值已脱敏，不要试图还原或猜测凭据内容；只依据给出的报文、cred 与"
+    "上下文推断，不要编造未提供的字段；引用候选必须用给定的 c 编号；你只给结论与建议，"
     "不执行任何封禁或排除操作。\n"
     "严格只输出一个 JSON 对象，不要 markdown 代码块，不要额外解释文字。格式：\n"
     '{"summary":"不超过120字的总体结论",'
     '"findings":[{"candidate":"c1","verdict":"real_attack|false_positive|uncertain",'
     '"category":"access_control|business|attack|unknown",'
     '"confidence":0.0到1.0的小数,'
-    '"reason":"不超过120字的判断依据（引用报文里的具体线索）",'
+    '"reason":"不超过120字的判断依据（引用报文与 cred 里的具体线索）",'
     '"advice":"不超过100字的处置或排除条件建议，无则空字符串"}]}\n'
     "findings 必须覆盖全部给出的候选，每个候选一条。"
 )
@@ -166,8 +199,8 @@ def _rule_names(rules: Any) -> list[str]:
     return out
 
 
-def _packets(samples: Any) -> list[dict[str, str]]:
-    out: list[dict[str, str]] = []
+def _packets(samples: Any) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
     if isinstance(samples, list):
         for item in samples[:AI_MAX_PACKETS]:
             if not isinstance(item, dict):
@@ -175,11 +208,19 @@ def _packets(samples: Any) -> list[dict[str, str]]:
             text = str(item.get("text") or "").strip()
             if not text:
                 continue
-            out.append({
+            entry: dict[str, Any] = {
                 "ts": str(item.get("ts") or "")[:32],
                 "stream": str(item.get("stream") or "")[:32],
                 "text": text,
-            })
+            }
+            # 凭据画像（采集阶段服务端解码所得，不含凭据原文）。旧样本没有
+            # 这个键，模型按「无画像」处理——不补造、不猜。
+            profile = item.get("cred")
+            if isinstance(profile, list):
+                clean = [dict(p) for p in profile[:5] if isinstance(p, dict)]
+                if clean:
+                    entry["cred"] = clean
+            out.append(entry)
     return out
 
 

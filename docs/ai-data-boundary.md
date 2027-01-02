@@ -113,6 +113,7 @@ Cookie）会造成误报。专属 AI 复核（`app/services/patrol_credential_ai
 |---|---|
 | 独立开关，默认关 | `ai_credential_review`（AI 接入页 / 运行配置 ai 分组）；档位 `none` 或未配置 AI 同样跳过 |
 | 凭据值永不出网 | 报文在**采集阶段**经 `credential_probe.mask_packet` 抹掉凭据值（方括号记法 `Authorization[Basic 已脱敏]` / `Cookie[JSESSIONID 已脱敏]` 保留载体与类型），再经 `redact.scrub_text` 清洗内网 IP / 邮箱 / 手机号等；落库的 `patrol_candidate.credential_samples` 与外发是同一份脱敏文本，**`full` 档也不放宽凭据值** |
+| 凭据画像（解码派生） | 每条样本可附 `cred`（`credential_probe.profile_fields`）：服务端对 `authorization` / `cookie` / `headers` / `token` 解码后的**非机密**事实——Basic 能否解码、账号/口令长度、常见默认账号与弱口令/占位符布尔、`empty_credentials`（空账号+空口令，如 `Proxy-Authorization: Basic Og==` 解出 `:`，等于没带凭据）；JWT 的 `alg`（含 `none`）、声明**名**、是否过期、是否含身份声明；Cookie 类别（session_id 等）、值格式/长度、是否随机串、是否自动生成的匿名会话 ID。**不含任何凭据值、用户名、口令或 JWT 声明值**；旧轮次样本无此键 |
 | fail-closed | 采集时脱敏 + 清洗后仍被 `scan_sensitive` 命中的样本**直接丢弃**，不落库；外发统一走 `guard.send` 出口复检，命中即拒发 |
 | 只标注不处置 | 结论随轮次存 `patrol_run.credential_ai`，不改候选严重度 / 封禁判定 / 不自动排除——AI 判错也不能放掉真攻击 |
 | 候选匿名 | 外发只有 `c1/c2…` 编号与报文样本，真实 IP 仅在解析后回填给页面 |
@@ -123,9 +124,21 @@ Cookie）会造成误报。专属 AI 复核（`app/services/patrol_credential_ai
 而拒发。方括号记法不是键值对，既保留「什么载体、什么方案」的判断信息，又不触发
 复检——值确实已经没了，复检该拦的是真值不是载体名。
 
+**为什么还要「凭据画像」**：只给载体名，模型分不清「这是真身份凭据」还是
+「JSESSIONID 这种首次访问就自动下发的匿名会话号」（后者任何未登录访客都会带，
+算不得盗用证据）。但凭据原文不能出网，于是由**服务端**在采集阶段把
+`authorization` / `cookie` / `headers` / `token` 解码成非机密派生事实
+（`profile_fields`：长度、格式、弱口令/默认账号/占位符布尔、JWT 的 `alg`/声明名/
+是否过期、会话 Cookie 是否随机串 → `auto_generated_session`），随样本落库与
+外发。任何画像都不含凭据值或账号原文，解码后的值只用于产出布尔/枚举即丢弃；
+采集时的脱敏/清洗/复检流程不变，画像另外随整体 payload 过一遍出口复检。
+复核指令据此要求模型先判「凭据有没有盗用价值」，自动生成的匿名会话 ID、空凭据
+（`empty_credentials`）或占位值且报文无攻击特征时倾向 `false_positive`。
+
 **取数前提**：`credential_replay` 启用时告警流请求清单自动附加 `message` 列
-（访问类不请求）；设备没有独立凭据列、头整坨在 message 里时，规则判定仍需
-`headers → message` 字段映射（判定只读契约列，报文只作复核上下文）。
+（访问类不请求）；设备没有独立凭据列、头整坨在 message 里时，规则由 `message`
+兜底解析请求头（2027-01-01 起，无需 `headers → message` 映射），报文只作复核
+上下文与画像来源。
 
 ## 首页大盘摘要（`purpose=dashboard_summary`）
 

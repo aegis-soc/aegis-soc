@@ -672,9 +672,22 @@ IPS / WAF / NTA 的默认复核字段（`DEFAULT_OPTIONAL`）与 `OPTIONAL_PRIOR
    内网 IP / 邮箱等；脱敏 + 清洗后仍被出口复检命中的样本**直接丢弃**（fail-closed）；
 3. 每候选存 ≤3 条样本到 `patrol_candidate.credential_samples`（带 message_id / 时间 /
    流名，可回 Graylog 核对原文）——**落库的就是脱敏文本，凭据原文不落库**；
+   样本另附 `cred` **凭据画像**（`credential_probe.profile_fields`）：服务端对
+   `authorization` / `cookie` / `headers` / `token` 解码后的非机密事实——Basic
+   能否解码 / 账号与口令长度 / 默认账号与弱口令布尔 / 占位符 / `empty_credentials`
+   （解出空账号+空口令，如 `Proxy-Authorization: Basic Og==` 的 base64 就是 `:`,
+   等于没带凭据）；JWT 的 `alg`（含 `none`）/ 声明名 / 是否过期 / 是否含身份声明；
+   Cookie 的类别（session_id / remember / sso / token…）/ 值格式（hex32 / uuid /
+   alnum…）/ 是否随机串 / 会话型 Cookie 是否自动生成的匿名会话号
+   （`auto_generated_session`）。画像**不含任何凭据值、用户名或声明值**（`carrier`
+   会标出 `Authorization` 还是 `Proxy-Authorization`），只用来回答「这份凭据有没有
+   盗用价值」；
 4. 开关 `ai_credential_review`（AI 接入页，**默认关**）开启且本轮有带样本的凭据候选
-   时，自动发「脱敏报文 + 规则上下文」给模型（候选只有 c 编号，无真实 IP），逐候选
-   返回 `verdict / category / confidence / reason / advice`（判误报时附排除条件建议）；
+   时，自动发「脱敏报文 + 凭据画像 + 规则上下文」给模型（候选只有 c 编号，无真实 IP），
+   逐候选返回 `verdict / category / confidence / reason / advice`（判误报时附排除
+   条件建议）；指令明确要求：自动生成的匿名会话 ID（如 JSESSIONID 32 位十六进制）
+   或空凭据/占位值（如 `Basic Og==` 解出空账号空口令）且报文无攻击特征时，不能当作
+   盗用证据（倾向 `false_positive`），并须在 `reason` 点明画像里的具体线索；
 5. 结论存 `patrol_run.credential_ai`，巡检页「凭据盗用 AI 复核」卡片与候选行标签展示，
    详情抽屉可看任意历史轮；`POST /api/v1/patrols/{run_id}/credential-ai` 手动重新复核
    （`inspection:run`，审计 `PATROL_CREDENTIAL_AI`）。
@@ -687,8 +700,8 @@ IPS / WAF / NTA 的默认复核字段（`DEFAULT_OPTIONAL`）与 `OPTIONAL_PRIOR
 开启开关；统一走 `guard.send` 出口复检 + `ai_call_log` 审计。详见
 `docs/ai-data-boundary.md`「凭据盗用报文复核」。
 
-**诚实边界**：AI 复核是辅助判断不是裁决——模型看不到凭据值本身，也无法确认凭据
-归属；置信度低的结论务必回 Graylog 核对原始请求。
+**诚实边界**：AI 复核是辅助判断不是裁决——模型看不到凭据值本身（只看脱敏报文与
+服务端解码出的凭据画像），也无法确认凭据归属；置信度低的结论务必回 Graylog 核对原始请求。
 
 ## 4.1 账号规则表（仅访问类）
 

@@ -2023,19 +2023,29 @@ def build_candidates(items: list[dict[str, Any]], window_end: datetime,
                         # 脱敏——凭据值抹掉留载体，内网 IP/邮箱等换占位符；复检
                         # 仍命中就丢弃（fail-closed），绝不把原文落库。每候选≤3条。
                         if len(candidate.credential_samples) < 3:
-                            masked, _cn = credential_probe.mask_packet(
-                                _first(record, FIELD_ALIASES["message"]))
+                            raw_message = _first(record, FIELD_ALIASES["message"])
+                            masked, _cn = credential_probe.mask_packet(raw_message)
                             if masked:
                                 scrubbed, _sn = redact.scrub_text(masked)
                                 if not redact.scan_sensitive(scrubbed):
-                                    candidate.credential_samples.append({
+                                    sample = {
                                         "message_id": str(
                                             _first(record, FIELD_ALIASES["message_id"])
                                             or "")[:64],
                                         "ts": seen_at.isoformat() if seen_at else "",
                                         "stream": stream,
                                         "text": scrubbed,
-                                    })
+                                    }
+                                    # 凭据画像（2027-01-02）：服务端解码 Basic/JWT/
+                                    # Cookie/令牌后的**非机密**派生事实（长度、格式、
+                                    # 弱口令/默认账号/占位符、JWT alg 与过期、会话
+                                    # Cookie 是否自动生成），随样本给 AI 复核；值
+                                    # 本身已在 text 里抹掉，画像也从不含原文。
+                                    profile = credential_probe.profile_fields(
+                                        cred_fields, raw_message)
+                                    if profile:
+                                        sample["cred"] = profile
+                                    candidate.credential_samples.append(sample)
 
         # 「有告警但没拦」的两条规则只做**采集**，判定放到循环后：单条可能是
         # 设备误报，必须看多目标 / 多端口 / 多域名 / 高频这四种形状才判。
